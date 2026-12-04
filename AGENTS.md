@@ -1,0 +1,13 @@
+# Academic portal implementation
+
+Read README.md, docs/SPECIFICATION.md, docs/reference/findings.md and docs/reference/interface-plan.md before implementing. The product has no fixed institutional staff roles; roles are configurable permission bundles, scoped by academic audience. Reading published content is public. Authorization and all validation belong in Django, including when the frontend hides an action.
+
+Prefer maintained permissively licensed components. Retain third-party notices and lock dependencies. BuzzForm requires a version-matched editor and runtime JSON schema. Never use OpnForm's AGPL code as if MIT. Avoid premium components and undeclared hosted services. No Form.io server, self-hosted video, Slack, LMS, results or event-platform integrations.
+
+Build complete flows with persistent data, not placeholder screens or fake successful submissions. Run real Django/API/DB tests and browser flows, plus lint/typecheck/build. Verify fresh installation separately. Database concurrency and transactional checks need PostgreSQL; label SQLite-only evidence accurately. Screenshots must cover student and privileged states. Never claim external email or Meet API worked without a real configured provider/account. Missing credentials should disable those connectors explicitly with documented configuration, not fabricate results.
+
+Keep secrets out of commits, logs, screenshots and fixtures. Use synthetic data only. Public content and private uploaded responses must use separate authorization paths. Anonymous-answer polls must not retain an application-level join from participation to answer, including logs.
+
+On this Mac keep all builds, caches and generated files on mounted /Volumes/Shared, never /Users/capnin/Documents/Codex. Verify the mount first. Do not force-push existing branches, alter unrelated repositories or publish the application publicly. A private GitHub repo is authorized. Do not contact anyone through Slack/email; product email testing must use a controlled test transport.
+
+Use the configured factory harness and workflow. Implement through reviewed, tested pull requests. Do not bypass factory evidence or protected-path checks and do not merge your own factory PR.
