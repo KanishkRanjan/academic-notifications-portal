@@ -78,6 +78,14 @@ Use **Scheduled changes** to replace or cancel a pending roster placement. Recor
 
 For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV imports, staff-account onboarding and SSO remain follow-up work.
 
+## Reports and management controls
+
+Authorized staff use **Reports & controls** for version-specific recipient history, student reports, exemptions and restoration, poll reporting, and failed email retries. Separate permissions govern report access and exports. Anonymous poll participation is visible without revealing individual answers; small-group results remain withheld.
+
+**Rules & permissions** configures category delivery rules and scoped permission overrides. Overrides support Allow, Deny, Inherit and optional expiry. Making an area independent copies its category restrictions. Returning to synchronization uses the category rules. Public announcements remain public. Every mutation requires a reason, and Django enforces delegation limits.
+
+Use **Refresh reports** after a delivery worker runs. A retry queues a delivery; transport acceptance does not prove inbox arrival or reading. The worker skips obsolete reminder obligations. These management screens complete the management phase in [STATUS.md](docs/STATUS.md).
+
 ## Email, uploads and meetings
 
 The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.

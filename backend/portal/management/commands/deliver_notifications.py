@@ -27,6 +27,21 @@ class Command(BaseCommand):
                 if row is None:
                     break
                 revision = row.recipient.revision
+                if row.reason.startswith("reminder:"):
+                    from portal.publishing import operative
+
+                    current = operative(revision.item)
+                    if (
+                        row.recipient.acknowledged_at
+                        or row.recipient.exempt_reason
+                        or not current
+                        or current.pk != revision.pk
+                    ):
+                        row.status = "skipped"
+                        row.error = "Reminder is no longer required."
+                        row.save(update_fields=["status", "error"])
+                        DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
+                        continue
                 row.attempts += 1
                 try:
                     # No unique student tracking links. Provider delivery is not a read receipt.

@@ -51,10 +51,10 @@ import {
   Workspace,
   AccessManager,
   Preferences,
-  Reports,
   Meetings,
 } from "../components/manage";
 
+import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
 import { PasswordDialog } from "../components/password";
 import type { WorkspaceStart } from "../lib/academic";
@@ -205,9 +205,23 @@ export default function Portal() {
     access: "Permissions",
     roster: "Academic administration",
     preferences: "Notification preferences",
-    reports: "Analytics",
+    reports: "Reports & controls",
     inbox: "Your inbox",
   };
+  const canReport =
+    session?.areas.some((a) =>
+      a.permissions.some(
+        (p) =>
+          p === "content.reports" ||
+          /^content\.\w+\.reports$/.test(p) ||
+          [
+            "poll.participation",
+            "notification.retry",
+            "notification.rules.manage",
+            "overwrites.manage",
+          ].includes(p),
+      ),
+    ) ?? false;
   const pageTitle = detail
     ? "Announcement"
     : (navigation.find((n) => n.id === view)?.label ??
@@ -290,7 +304,7 @@ export default function Portal() {
           </>
         )}
         {(canManagePublishing ||
-          can("content.reports") ||
+          canReport ||
           can("roles.manage") ||
           can("academic.manage") ||
           can("accounts.provision") ||
@@ -311,10 +325,10 @@ export default function Portal() {
                 </button>
               </>
             )}
-            {can("content.reports") && (
+            {canReport && (
               <button className="nav-item" onClick={() => navigate("reports")}>
                 <BarChart3 size={19} />
-                Analytics
+                Reports & controls
               </button>
             )}
             {can("roles.manage") && (
@@ -878,7 +892,9 @@ export default function Portal() {
                   changePassword={() => setPasswordOpen(true)}
                 />
               )}
-              {view === "reports" && <Reports />}
+              {view === "reports" && session && (
+                <Reports session={session} changed={refresh} />
+              )}
               {view === "meetings" && session && <Meetings session={session} />}
             </>
           )}

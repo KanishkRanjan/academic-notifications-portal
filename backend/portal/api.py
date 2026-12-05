@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_protect
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from . import access, publishing, roster, forms, polls, files, academic, academic_api
+from . import access, publishing, roster, forms, polls, files, academic, academic_api, management_views
 from .models import (
     Area,
     AccountSecurity,
@@ -491,15 +491,25 @@ def handle(request, route):
             if not poll.audience.filter(pk=request.user.pk).exists():
                 access.require(request.user, "poll.answers", poll.area)
             return Response(polls.aggregate(poll))
+    if route == "management" and method == "GET":
+        return Response(management_views.overview(request.user))
+    if len(parts) == 3 and parts[0] == "management" and parts[1] in {"areas", "people"} and method == "GET":
+        if not parts[2].isdecimal():
+            raise ValidationError("Use a numeric record ID.")
+        record_id = int(parts[2])
+        if parts[1] == "areas":
+            return Response(
+                management_views.area_controls(request.user, get_object_or_404(Area, pk=record_id))
+            )
+        return Response(management_views.person_report(request.user, record_id))
     if route == "notification-rules" and method == "POST":
-        access.require(request.user, "notification.rules.manage", scope=Scope.objects.get(pk=1))
-        category = get_object_or_404(Category, pk=number(data.get("category_id")))
-        rule = data.get("rule")
-        if rule not in {"inherit", "forced", "choice", "optional"}:
-            raise ValidationError("Unknown category notification rule.")
-        category.notification_rule = rule
-        category.save(update_fields=["notification_rule"])
-        access.audit(request.user, "notification.rule", category.pk, text(data, "reason", 500))
+        reason = text(data, "reason", 500)
+        management_views.change_rule(
+            request.user,
+            get_object_or_404(Category, pk=number(data.get("category_id"))),
+            data.get("rule"),
+            reason,
+        )
         return Response({"ok": True})
     if route == "area-sync" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
@@ -528,23 +538,19 @@ def handle(request, route):
             access.audit(request.user, "area.sync", area.pk, reason)
         return Response({"ok": True})
     if route == "recipient-exemption" and method == "POST":
-        recipient = get_object_or_404(Recipient, pk=number(data.get("recipient_id")))
-        access.require_content(
-            request.user, "reports", recipient.revision.item.area, recipient.revision.item.kind
+        reason = text(data, "reason", 500)
+        management_views.exempt(
+            request.user,
+            get_object_or_404(Recipient, pk=number(data.get("recipient_id"))),
+            reason,
+            data.get("exempt", True),
         )
-        recipient.exempt_reason = text(data, "reason", 500)
-        recipient.save(update_fields=["exempt_reason"])
-        access.audit(request.user, "recipient.exempt", recipient.pk, recipient.exempt_reason)
         return Response({"ok": True})
     if route == "notification-retry" and method == "POST":
-        row = get_object_or_404(Outbox, pk=number(data.get("outbox_id")))
-        access.require(request.user, "notification.retry", row.recipient.revision.item.area)
-        if row.status != "failed":
-            raise ValidationError("Only failed deliveries may be retried.")
-        row.status = "retry"
-        row.next_attempt = timezone.now()
-        row.save(update_fields=["status", "next_attempt"])
-        access.audit(request.user, "notification.retry", row.pk, text(data, "reason", 500))
+        reason = text(data, "reason", 500)
+        management_views.retry(
+            request.user, get_object_or_404(Outbox, pk=number(data.get("outbox_id"))), reason
+        )
         return Response({"ok": True})
     if route == "roles":
         access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
@@ -589,7 +595,11 @@ def handle(request, route):
         return Response(access.resolve(target, area))
     if route == "overwrites" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
-        result = access.set_overwrite(request.user, area, {**data, "expires": moment(data.get("expires"))})
+        result = access.set_overwrite(
+            request.user,
+            area,
+            {**data, "reason": text(data, "reason", 500), "expires": moment(data.get("expires"))},
+        )
         return Response({"id": result.pk})
     if route == "roster" and method == "GET":
         access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
@@ -642,7 +652,18 @@ def handle(request, route):
                 {
                     "recipients": list(
                         rev.recipients.values(
-                            "id", "user__username", "opened_at", "acknowledged_at", "exempt_reason"
+                            "id",
+                            "user_id",
+                            "user__username",
+                            "user__first_name",
+                            "user__last_name",
+                            "opened_at",
+                            "acknowledged_at",
+                            "exempt_reason",
+                            "batch_id",
+                            "batch__name",
+                            "batch__year__number",
+                            "batch__period__name",
                         )
                     ),
                     "outbox": list(
@@ -680,6 +701,11 @@ def handle(request, route):
             reports.append(
                 {
                     "revision_id": rev.pk,
+                    "area_id": rev.item.area_id,
+                    "acknowledgement": rev.acknowledgement,
+                    "can_export": access.content_allowed(
+                        request.user, "export", rev.item.area, rev.item.kind
+                    ),
                     "title": rev.title,
                     "number": rev.number,
                     "recipients": records.count(),

@@ -19,7 +19,7 @@ Updated 5 December 2026. This is the first direct implementation after disabling
 | Meetings | Protected Google Meet link sharing and authenticated audience-checked join; no audio/video hosting |
 | Operations | Locked dependencies, migrations, synthetic seed, verification commands, agent instructions, local backup/restore instructions, license inventory and notices |
 
-Some controls remain API/command-only: category notification rules, category sync/independent overwrites, recipient exemptions, retrying failed deliveries, per-user reports and poll participation detail. The backend supports timed assignments and editable form responses; the initial UI does not expose their full configuration. Core role editing, scoped assignment and revocation are available in the UI.
+Category rules, scope overrides and synchronization, recipient exemptions/restoration, per-person reports, delivery retries and poll reporting now have management screens. Timed role assignments and editable form responses still lack full configuration controls in the UI. Core role editing, scoped assignment and revocation are available.
 
 Subject/offering administration is now available in Academic administration. Google connector records still do not imply completed OAuth or attendance workflows.
 
@@ -34,10 +34,23 @@ Subject/offering administration is now available in Academic administration. Goo
 - Ruff passes during development. `scripts/check` consolidates the final revision's checks.
 - CI workflow is configured. A hosted CI result is separate evidence and must be reported as such.
 
+## Delivery phases
+
+These are implementation milestones, not a claim of production readiness. The remaining-work list below groups outstanding work by topic.
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| Core portal | Public content, policies, forms, polls, permissions and notification persistence | Implemented locally |
+| Academic administration | Structure, accounts, progression and pending-schedule corrections | Implemented locally |
+| Management screens | Rules, scoped overrides, reports, exemptions, retries and poll reporting | Complete locally; evidence below |
+| Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Next self-contained phase |
+| Public analytics | Anonymous aggregate views, clearly separated from account opens | Planned |
+| Google Meet connector | Organizer OAuth, space creation and attendance import | Pending; real-account verification requires configuration |
+| Production readiness | Scanner, SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
+
 ## Remaining work
 
 1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
-2. Finish management screens for category rules, overwrite/sync editing, per-person reports/exemptions, failed-delivery retries and poll participation/identified-answer reporting. Policy editing now starts from the current item and delegated lifecycle controls reflect their separate permissions.
 3. Extend manual provisioning with CSV import, nonstudent staff-account onboarding, password reset and college SSO. Academic year/batch/subject setup, student accounts, empty-college initialization and batch-targeted timetable creation are implemented. Pending future roster transfers now support reasoned cancellation and replacement. Do not deploy demo accounts.
 4. Add anonymous aggregate view counters and surface them distinctly from named authenticated opens. Current analytics expose recipient-account opens and acknowledgements only.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
@@ -97,3 +110,24 @@ Corrections use the same roster permission and transaction lock as scheduling. T
 - Migration `0007` ran against the existing local database and the empty PostgreSQL test database. An additional database test exercises linking a legacy confirmed membership to its operation. Dependencies were unchanged; a full clean installation, production upgrade, Docker and external providers were not rerun in this round.
 
 Initial placements from student provisioning are not editable roster transfers. Historical changes remain immutable through this correction workflow. Bulk account import, staff onboarding, password reset/SSO, remaining reporting/rule controls and the production work listed above remain outstanding.
+
+
+## Management screens phase
+
+The former remaining-work item 2 is complete locally. **Reports & controls** exposes content-version recipients, person-level reports, reasoned exemption/restoration, poll participation and authorized identified answers, delivery status and failed-delivery retry. Rules & permissions exposes category notification policies, scoped person/role/everyone Allow-Deny-Inherit overrides, expiry and category synchronization. The role editor and effective-permission inspector remain under Permissions.
+
+Navigation includes narrow type-specific reporting and standalone poll/retry/rule/overwrite permissions. Exports appear only with their separate export capability. API read models enforce scope and privacy independently of the interface. Anonymous polls never return answer-level identity links; small-group aggregates remain suppressed. Published reading remains public.
+
+Category changes apply to future publications. Exemptions retain the original recipients and acknowledgements; requirements can be restored with another reason. Invalid reasons cannot partially save rule or retry changes. Retrying queues work rather than claiming delivery. The delivery worker skips a queued reminder if its obligation has since been acknowledged, exempted or superseded. Reports include an explicit refresh action for worker updates.
+
+### Verification for the management phase
+
+- `scripts/check` passed with **73 PostgreSQL tests**, Ruff, formatting, migration drift, Django checks, TypeScript and the production build. The first full run exposed a new test's assumption that an area always had ID 1; it now uses the actual fixture ID, and the full suite was rerun.
+- New application tests cover scoped type-only reports, independent export permission, guest/student denial, per-person filtering, rule/retry atomicity, exemption restoration, queued-reminder suppression, copy/sync inheritance and both poll privacy modes. An SMTP connection to a closed local port exercised a real transport failure; the retry was accepted by a local file transport. This is not evidence of external SMTP delivery.
+- The invalid-reason regression test failed at its intended assertion against the preceding API implementation and passed with the fix.
+- The live HTTP contract runner validates the actual frontend schemas for management overview, area controls, version recipients, per-person reports and poll reports in addition to the previous contracts.
+- Desktop browser execution covered a policy exemption and restoration with pending count changes, per-person report, failed-delivery retry, worker-processed transport status after refresh, anonymous participation/non-voter filtering and suppression, identified answer reporting, category rule save, copied independent permissions and a scoped person denial. Test data remained synthetic; delivery used local files.
+- A 390-pixel viewport check exercised anonymous poll filtering and reopening the saved scope override, with no horizontal page overflow. These are representative responsive slices, not full keyboard/a11y coverage or a complete mobile management walkthrough.
+- No dependency or database schema changed. Validation used the existing local application and freshly migrated test databases; full clean installation, production deployment and external-provider checks were not rerun.
+
+The next self-contained phase is account onboarding and recovery. Google OAuth/live attendance, college SSO, anonymous view analytics, real scanner/SMTP, deployment and the other production checks remain outstanding. Timed-assignment and editable-response configuration screens remain follow-up interface work outside this completed management list.

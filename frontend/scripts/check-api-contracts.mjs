@@ -33,6 +33,7 @@ async function schemas(name) {
 }
 const client = await schemas("api");
 const academic = await schemas("academic");
+const management = await schemas("management");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -84,9 +85,25 @@ csrf = session.csrf;
 await request("workspace", client.workspaceSchema);
 await request("academic", academic.academicSchema);
 await request("roster/scheduled", academic.scheduledSchema);
+const controls = await request("management", management.managementSchema);
+const reports = await request("reports", management.reportsSchema);
+const people = new Set();
+for (const report of reports) {
+  const detail = await request(
+    "reports/content/" + report.revision_id,
+    management.contentReportSchema,
+  );
+  for (const recipient of detail.recipients) people.add(recipient.user_id);
+}
+for (const id of people)
+  await request("management/people/" + id, management.personalSchema);
+for (const poll of controls.polls)
+  await request("reports/poll/" + poll.id, management.pollReportSchema);
+for (const area of controls.areas)
+  await request("management/areas/" + area.id, management.controlsSchema);
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, forms and polls.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, forms and polls.",
 );

@@ -63,3 +63,10 @@ Meeting notices store a Google Meet link. It is excluded from the listing and re
 ## Granular content capabilities
 
 Broad capabilities such as `content.write` are conveniences for a publishing bundle. Narrow capabilities such as `content.timetable.write` and `content.policy.approve` apply only to that content kind. The same distinction applies to publication, reports and export. `require_content` enforces it at the service boundary. An assignment can be revoked without deleting its history. Resolver queries exclude revoked assignments immediately.
+
+
+## Management reporting
+
+`management_views.py` supplies permission-filtered management read models and transactional rule, exemption and retry services. The content report retains each version's recipient snapshot; the per-person view combines only records whose content type and area the viewer may report on. Export permissions are independent. Poll participation and identified answers retain their separate permissions, and anonymous reports never expose answer-level records.
+
+Rules and permission overrides use the existing category and scope resolver. The interface edits the selected area's scope and shows broader inherited rows for context. Synchronization copies restrictions when becoming independent; synchronizing again uses category rules. Mutations validate reasons before persistence and record audit events. The outbox worker rechecks reminder obligations before sending. Reporting uses actual recorded opens and transport statuses, with no guaranteed-read or guaranteed-delivery claims.

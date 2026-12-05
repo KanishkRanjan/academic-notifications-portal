@@ -17,3 +17,8 @@ Start the database and `scripts/dev`. Open http://127.0.0.1:3100. Use generated 
 13. Link a Google Meet URL as staff. A targeted student can open it through an authenticated join action. There is no hosted video or attendance claim.
 
 Repeat the principal views at mobile width and with keyboard navigation. A build pass does not validate those interactions. Actual execution evidence and unfinished checks belong in STATUS.md.
+
+
+For the management phase, open Reports & controls as owner. Select a published policy version, inspect recipients and a student report, exempt a pending recipient with a reason, and restore the requirement. Verify the pending count changes without deleting the original acknowledgement history. Use a controlled synthetic failed-delivery fixture to queue a retry, run the local file worker, and refresh the report to inspect transport acceptance. Do not use real email recipients.
+
+Inspect poll participation and non-voters in both privacy modes. Anonymous reports must withhold small-group aggregates and must never show identified answers. In Rules & permissions, save a category rule, choose an area, copy category restrictions into independent permissions, and save a scoped test denial with a reason. Confirm only authorized export links appear. Use API tests for security-sensitive delegation combinations, and repeat representative views at mobile width.
