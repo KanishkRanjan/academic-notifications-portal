@@ -157,3 +157,21 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             results = list(pool.map(self.worker, [attempt, attempt]))
         self.assertCountEqual(results, [True, False])
         self.assertEqual(AuthRateLimit.objects.get().count, 1)
+
+    def test_simultaneous_guest_events_do_not_lose_increments(self):
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+        from portal import view_analytics
+        from portal.models import GuestViewDaily
+
+        revision = Revision.objects.filter(state="published").first()
+
+        def record():
+            request = RequestFactory().post("/api/public/revisions/view")
+            request.user = AnonymousUser()
+            view_analytics.record_guest_view(request, revision.pk)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(self.worker, [record] * 12))
+        self.assertEqual(GuestViewDaily.objects.count(), 1)
+        self.assertEqual(GuestViewDaily.objects.get().views, 12)

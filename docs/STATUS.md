@@ -44,7 +44,7 @@ These are implementation milestones, not a claim of production readiness. The re
 | Academic administration | Structure, accounts, progression and pending-schedule corrections | Implemented locally |
 | Management screens | Rules, scoped overrides, reports, exemptions, retries and poll reporting | Complete locally; evidence below |
 | Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Complete locally; evidence below |
-| Public analytics | Anonymous aggregate views, clearly separated from account opens | Next self-contained phase |
+| Public analytics | Anonymous aggregate views, clearly separated from account opens | Complete locally; evidence below |
 | Google Meet connector | Organizer OAuth, space creation and attendance import | Pending; real-account verification requires configuration |
 | Production readiness | Scanner, SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
 
@@ -52,7 +52,6 @@ These are implementation milestones, not a claim of production readiness. The re
 
 1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
 3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
-4. Add anonymous aggregate view counters and surface them distinctly from named authenticated opens. Current analytics expose recipient-account opens and acknowledgements only.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
 6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. API login and recovery now have shared database limits. Configure proxy/admin login controls and operational backup/retention policies before production.
 7. Expand mobile and keyboard verification, error recovery and accessibility checks across management screens. The initial frontend uses custom CSS, not Bootstrap, Tailwind or shadcn UI. BuzzForm's core operations are reused with a portal-specific adapter; its complete upstream builder/renderer application is not embedded.
@@ -152,4 +151,23 @@ Account mail has a persistent worker, failure/backoff state, credential-state ch
 - Fresh database smoke: migrated a separate empty PostgreSQL database through `0008`, bootstrapped the owner with `DEBUG=0`, then ran loopback HTTP with development cookie settings. Created the academic structure, previewed/confirmed/retried an import, delivered a private file invitation, checked and consumed the token, rejected reuse, signed in as the student, verified private administration denial and queued recovery. This proves new-database initialization and the exercised HTTP path, not a new dependency installation, production HTTPS or Docker.
 - No dependency was added. External SMTP, college SSO, Google account access and production deployment remain unverified. Local mail transport acceptance is not inbox delivery evidence.
 
-The next self-contained phase is anonymous aggregate view analytics, with authenticated opens kept distinct. College SSO, production mail/scanning/deployment, broader mobile/keyboard verification and capacity testing remain outstanding.
+Anonymous aggregate view analytics is now complete locally, as recorded below. College SSO, production mail/scanning/deployment, broader mobile/keyboard verification and capacity testing remain outstanding.
+
+
+## Public analytics phase
+
+Account onboarding and recovery was already marked complete before this phase. Public analytics is now complete locally. Signed-out detail views have separate version-specific daily buckets, lifetime totals, a 30-day UTC chart, an expandable daily table and a permission-protected CSV export. Named recipient opens and acknowledgements retain their existing meaning and denominator.
+
+Counting accepts an explicit empty CSRF-protected POST. Public feed, search and detail GETs do not count. Authenticated requests, Do Not Track, Global Privacy Control and disabled collection do not count. Drafts, future-effective versions and withdrawn items are excluded. Deliberately opened historic versions retain separate counts. PostgreSQL atomic increments preserve concurrent events.
+
+The counter stores no visitor identity, IP, fingerprint or individual event timestamp. The browser suppresses repeat openings within its mounted page; reloads may count again. Counts are not unique people or student-read evidence. Bots can inflate them; privacy controls, blocked requests and errors can reduce them. There is no historical backfill. `ANONYMOUS_VIEWS_ENABLED=0` stops collection after Django restarts and retains reports. Reverse-proxy and server logs require separate operational retention configuration.
+
+### Verification for public analytics
+
+- `scripts/check` passed with **95 PostgreSQL tests**, Ruff, formatting, migration drift, Django checks, TypeScript and the production build. New tests cover CSRF, rejected personal payloads, opt-outs, disabled collection, exact historic versions, publication eligibility, private reports, independent export permission, UTC midnight and the zero-filled window. Twelve concurrent events produced one bucket with twelve views.
+- The live HTTP contract runner passed against Django with the actual frontend Zod schemas, including the extended version report.
+- The existing local database migrated through `0009`. Fresh test databases also applied the migration. No dependency was added; a full clean dependency installation, production upgrade and Docker were not rerun.
+- Browser execution inspected the private report with named opens and signed-out counts displayed separately, expanded daily totals and recorded a real signed-out policy view. Returning to the feed and reopening that version kept the database total at one; reloading the page increased it to two. No synthetic count was inserted into the local demo database.
+- At a 390-pixel viewport, the report had no horizontal page overflow. Desktop and mobile layouts were visually inspected. This is a representative responsive check, not a full keyboard or accessibility audit.
+
+The next planned phase is the Google Meet connector. Organizer OAuth, encrypted token storage, automatic space creation and attendance import still require implementation and real-account verification. Production scanner/SMTP/deployment, college SSO, wider accessibility checks and capacity testing remain outstanding.

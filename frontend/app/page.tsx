@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { z } from "zod";
 import {
   Bell,
@@ -166,6 +166,7 @@ export default function Portal() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+  const guestViewsRecorded = useRef(new Set<number>());
   const openPost = useCallback(async (id: number, revision?: number) => {
     try {
       const post = await api(
@@ -181,6 +182,16 @@ export default function Portal() {
       const s = await loadSession();
       if (s.user && !s.user.must_change_password)
         await api(`revisions/${post.revision_id}/open`, okSchema, {});
+      if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
+        guestViewsRecorded.current.add(post.revision_id);
+        void api(
+          `public/revisions/${post.revision_id}/view`,
+          okSchema,
+          {},
+        ).catch(() => {
+          guestViewsRecorded.current.delete(post.revision_id);
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not open announcement.");
     }

@@ -79,3 +79,12 @@ Rules and permission overrides use the existing category and scope resolver. The
 `account_recovery.py` uses Django's default token generator and SetPasswordForm. Tokens are bound to account credentials, email and login state, expire according to Django's timeout and are invalidated by resetting. Confirmation locks the user row so two requests cannot consume the same token successfully. Existing Django sessions become invalid through their authentication hash. Recovery does not automatically sign the user in.
 
 `AccountMail` stores purpose, status and an HMAC credential stamp, not raw links or tokens. The worker generates a link at delivery, checks for inactive/stale accounts and records generic failures. Recovery uses a configured trusted origin and URL fragments that are cleared before normal navigation; the server does not receive tokens in page URLs. Public recovery requests are generic and queued asynchronously. PostgreSQL rate counters store only hashed identifiers. They use the actual connection IP rather than trusting forwarding headers.
+
+
+## Signed-out view aggregates
+
+`view_analytics.py` records explicit CSRF-protected guest detail-view POSTs. Empty payloads prevent caller-supplied visitor data. Authenticated requests, DNT/GPC opt-outs and disabled collection do not increment. Only published, effective versions of nonwithdrawn items qualify.
+
+`GuestViewDaily` has one unique revision/date bucket. PostgreSQL atomic increments preserve concurrent events without the portal-wide transaction lock. The frontend uses an in-memory version set to suppress repeated openings within one mounted page. It does not persist a visitor ID. Feed/detail GETs have no counter side effect.
+
+Permission-protected version reports expose a lifetime total and zero-filled last 30 UTC days; separate export permission exposes daily aggregates. Counts never enter recipient denominators, per-person reports or named opened-at timestamps. Historic versions retain independent buckets. Disabling collection preserves history. No unique-visitor or bot-detection guarantee is made.

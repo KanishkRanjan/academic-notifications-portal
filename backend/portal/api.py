@@ -25,6 +25,7 @@ from . import (
     management_views,
     onboarding,
     account_recovery,
+    view_analytics,
 )
 from .models import (
     Area,
@@ -331,6 +332,20 @@ def handle(request, route):
         if not rev:
             return Response({"detail": "No published revision."}, status=404)
         return Response(revision_data(rev, request, True))
+    if len(parts) == 4 and parts[:2] == ["public", "revisions"] and parts[3] == "view" and method == "POST":
+
+        @csrf_protect
+        def guest_view(raw):
+            if data != {}:
+                raise ValidationError("View counting accepts no visitor data.")
+            if not parts[2].isdecimal():
+                raise ValidationError("Use a numeric revision ID.")
+            view_analytics.record_guest_view(request, int(parts[2]))
+            response = Response({"ok": True})
+            response["Cache-Control"] = "no-store"
+            return response
+
+        return guest_view(request._request)
     if len(parts) == 2 and parts[0] == "files" and method == "GET":
         return files.download(request.user, get_object_or_404(Upload, pk=parts[1]))
     signed_in(request)
@@ -720,6 +735,7 @@ def handle(request, route):
             access.require_content(request.user, "reports", rev.item.area, rev.item.kind)
             return Response(
                 {
+                    "guest_views": view_analytics.report(rev),
                     "recipients": list(
                         rev.recipients.values(
                             "id",
@@ -799,6 +815,20 @@ def handle(request, route):
             )
         )
     if len(parts) == 3 and parts[0] == "export" and method == "GET":
+        if parts[1] == "views":
+            if not parts[2].isdecimal():
+                raise ValidationError("Use a numeric revision ID.")
+            rev = get_object_or_404(Revision, pk=int(parts[2]))
+            access.require_content(request.user, "export", rev.item.area, rev.item.kind)
+            from .models import GuestViewDaily
+
+            return safe_csv(
+                [["Revision", "UTC date", "Signed-out detail views"]]
+                + [
+                    [rev.number, b.day.isoformat(), b.views]
+                    for b in GuestViewDaily.objects.filter(revision=rev).order_by("day")
+                ]
+            )
         if parts[1] == "content":
             rev = get_object_or_404(Revision, pk=parts[2])
             access.require_content(request.user, "export", rev.item.area, rev.item.kind)

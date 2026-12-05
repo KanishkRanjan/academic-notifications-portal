@@ -49,7 +49,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 - Public, searchable general, subject and exam announcements, policies and a native class card.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
-- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports.
+- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
@@ -148,3 +148,11 @@ Agents should start with [AGENTS.md](AGENTS.md). More focused instructions live 
 The application source is publicly available in this repository. No open-source license has been selected for the original application code; third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
 
 Published text and post attachments are public even when labeled for a batch. Personal inboxes, responses, poll participation, reports and response uploads require authorization. Audience targeting is not private access control for public content.
+
+## Signed-out view analytics
+
+Open **Reports & controls**, then choose a published version. Signed-out views have a separate total, a 30-day UTC chart and daily table. The export uses the separate content export permission. Counts belong to the exact version, including deliberately opened historical versions.
+
+The browser records a version once during its current page lifecycle. Reloads can add another view. These are view events, not unique people or evidence that students read the content. Feeds and search do not count. Collection respects Do Not Track and Global Privacy Control request headers. No earlier views are backfilled.
+
+`ANONYMOUS_VIEWS_ENABLED=0` stops new counts after restarting Django and retains existing reports. The counter stores only a version, UTC date and total. It stores no visitor identifier, IP address, fingerprint or per-event timestamp. This does not configure reverse-proxy or server log retention. Bots and repeated loads can inflate counts; blocked or failed requests can reduce them.

@@ -218,7 +218,7 @@ function ContentReports() {
               <strong>
                 {detail.recipients.filter((r) => r.opened_at).length}
               </strong>
-              <span>Recorded opens</span>
+              <span>Named recipient opens</span>
             </div>
             <div className="panel">
               <strong>
@@ -235,6 +235,11 @@ function ContentReports() {
               </span>
             </div>
           </div>
+          <GuestViewReport
+            data={detail.guest_views}
+            revision={selected.revision_id}
+            canExport={selected.can_export}
+          />
           {selected.can_export && (
             <a
               className="button"
@@ -718,6 +723,89 @@ function PollReports({ data }: { data: Management }) {
             </p>
           )}
         </>
+      )}
+    </section>
+  );
+}
+
+function GuestViewReport({
+  data,
+  revision,
+  canExport,
+}: {
+  data: z.infer<typeof contentReportSchema>["guest_views"];
+  revision: number;
+  canExport: boolean;
+}) {
+  const max = Math.max(1, ...data.daily.map((d) => d.views));
+  return (
+    <section className="panel guest-analytics section-spaced">
+      <div className="guest-analytics-heading">
+        <div>
+          <div className="eyebrow">SIGNED-OUT READING</div>
+          <h3>{data.total.toLocaleString()} recorded detail views</h3>
+        </div>
+        <span className="badge purple">
+          {data.enabled ? "Counting enabled" : "Counting disabled"}
+        </span>
+      </div>
+      <p>
+        These are unattributed views, not unique people or student reads.
+        Repeated page loads and bots can increase them. Privacy settings,
+        blocked requests and failed requests can reduce them. Earlier reading is
+        not backfilled.
+      </p>
+      <p className="fine-print">
+        No visitor identity, IP, fingerprint or per-view timestamp is stored in
+        this counter. The browser counts a version once per page load; reloading
+        can count it again. Do Not Track and Global Privacy Control requests are
+        excluded.
+      </p>
+      <h4>Last 30 days · UTC</h4>
+      <div
+        className="guest-view-chart"
+        role="img"
+        aria-label={`Signed-out detail views over the last 30 UTC days. ${data.daily.reduce((sum, d) => sum + d.views, 0)} recorded views. Exact daily values are available below.`}
+      >
+        {data.daily.map((d) => (
+          <div
+            key={d.day}
+            title={`${d.day}: ${d.views}`}
+            className={d.views ? "has-views" : ""}
+            style={{ height: `${Math.max(3, (d.views / max) * 100)}%` }}
+          />
+        ))}
+      </div>
+      <details className="guest-view-details">
+        <summary>Daily signed-out views</summary>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>UTC date</th>
+                <th>Detail views</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.daily.map((d) => (
+                <tr key={d.day}>
+                  <td>{d.day}</td>
+                  <td>{d.views}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      {data.first_day && (
+        <p className="fine-print">
+          First recorded day for this version: {data.first_day} UTC.
+        </p>
+      )}
+      {canExport && (
+        <a className="button" href={`/api/export/views/${revision}`}>
+          Export signed-out views
+        </a>
       )}
     </section>
   );

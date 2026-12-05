@@ -437,3 +437,12 @@ class AuthRateLimit(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     starts = models.DateTimeField(default=timezone.now)
     count = models.PositiveIntegerField(default=0)
+
+
+class GuestViewDaily(models.Model):
+    revision = models.ForeignKey(Revision, on_delete=models.PROTECT)
+    day = models.DateField()
+    views = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["revision", "day"], name="guest_view_revision_day")]

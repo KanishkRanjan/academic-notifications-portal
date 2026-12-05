@@ -66,7 +66,17 @@ export const recipientSchema = z.object({
   batch__year__number: z.number().nullable(),
   batch__period__name: z.string().nullable(),
 });
+export const guestViewsSchema = z.object({
+  enabled: z.boolean(),
+  total: z.number().int().nonnegative(),
+  first_day: z.string().nullable(),
+  timezone: z.literal("UTC"),
+  daily: z.array(
+    z.object({ day: z.string(), views: z.number().int().nonnegative() }),
+  ),
+});
 export const contentReportSchema = z.object({
+  guest_views: guestViewsSchema,
   recipients: z.array(recipientSchema),
   outbox: z.array(
     z.object({
