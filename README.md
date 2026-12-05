@@ -103,6 +103,6 @@ Agents should start with [AGENTS.md](AGENTS.md). More focused instructions live 
 
 ## Licenses and privacy
 
-The application remains private. Third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
+The application source is publicly available in this repository. No open-source license has been selected for the original application code; third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
 
 Published text and post attachments are public even when labeled for a batch. Personal inboxes, responses, poll participation, reports and response uploads require authorization. Audience targeting is not private access control for public content.
