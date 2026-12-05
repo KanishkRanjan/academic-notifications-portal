@@ -10,4 +10,4 @@ Keep secrets out of commits, logs, screenshots and fixtures. Use synthetic data 
 
 On this Mac keep all builds, caches and generated files on mounted /Volumes/Shared, never /Users/capnin/Documents/Codex. Verify the mount first. Do not force-push existing branches, alter unrelated repositories or publish the application publicly. A private GitHub repo is authorized. Do not contact anyone through Slack/email; product email testing must use a controlled test transport.
 
-Use the configured factory harness and workflow. Implement through reviewed, tested pull requests. Do not bypass factory evidence or protected-path checks and do not merge your own factory PR.
+Use direct development in this repository. Do not start software-factory jobs or subagents unless the user asks. Read docs/STATUS.md before work and update it with actual verification evidence. Use scripts/manage for Django and npm commands in frontend. Do not expose or commit .env or runtime files.

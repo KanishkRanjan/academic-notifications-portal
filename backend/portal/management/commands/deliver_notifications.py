@@ -1,0 +1,49 @@
+from datetime import timedelta
+from django.core.mail import send_mail
+from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.utils import timezone
+from portal.models import Outbox, DeliveryAttempt
+
+
+class Command(BaseCommand):
+    help = "Deliver due email outbox records. Default transport writes local files."
+
+    def handle(self, *args, **kwargs):
+        delivered = 0
+        while True:
+            with transaction.atomic():
+                row = (
+                    Outbox.objects.select_for_update(skip_locked=True)
+                    .filter(
+                        status__in=["queued", "retry"],
+                        next_attempt__lte=timezone.now(),
+                        recipient__revision__effective_at__lte=timezone.now(),
+                        recipient__revision__item__withdrawn=False,
+                    )
+                    .select_related("recipient__user", "recipient__revision__item")
+                    .first()
+                )
+                if row is None:
+                    break
+                revision = row.recipient.revision
+                row.attempts += 1
+                try:
+                    # No unique student tracking links. Provider delivery is not a read receipt.
+                    send_mail(
+                        revision.title, revision.body, None, [row.recipient.user.email], fail_silently=False
+                    )
+                    row.status = "sent"
+                    row.error = ""
+                    delivered += 1
+                except Exception:
+                    row.status = "failed" if row.attempts >= 5 else "retry"
+                    row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
+                    row.error = (
+                        "Email transport failed. Check provider logs without logging message contents."
+                    )
+                row.save()
+                DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
+        self.stdout.write(
+            f"{delivered} messages accepted by the configured transport. This does not confirm inbox arrival."
+        )

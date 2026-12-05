@@ -1,22 +1,108 @@
-# Academic Notifications Portal
+# Campus · Academic Notifications Portal
 
-A private college portal for B.Tech CSIM, implemented from the findings report in `docs/reference/` and the product specification in `docs/SPECIFICATION.md`.
+A Django and Next.js application for B.Tech CSIM announcements, policies, student acknowledgements, forms and polls. Published information is public. Responding and viewing personal information require a college account.
 
-## Product direction
+This repository is developed directly. The software factory has been disabled for this project and its hooks have been removed. No factory service, subscription or orchestration UI is needed to run it.
 
-- Next.js, React, TypeScript, Tailwind CSS and shadcn/ui for a professional, modern student experience.
-- Django, Django REST framework, Django Admin and PostgreSQL own identity, permission enforcement, data and background processing.
-- Public published content; authenticated acknowledgements, forms, polls, private files and reports.
-- Configurable Discord-inspired permission bundles with scoped assignments and explicit overwrites.
-- Native policy version history. Google Meet hosts meetings; no self-hosted video.
-- BuzzForm is a reusable MIT candidate, subject to integration verification. Never substitute a hard-coded form for an end-user form creator.
+**Current state:** a working local demonstration with persistent PostgreSQL data. See [feature status and verification](docs/STATUS.md) for the exact implemented scope and remaining work. This is not yet a production release of the entire specification.
 
-The factory must deliver reproducible installation, migrations, seeded synthetic demonstration data, real application tests, browser screenshots and deployment documentation. No claim of readiness is implied by this initial specification-only commit.
+## Run locally
 
-## Source of truth
+Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22 and PostgreSQL 18. The Python and npm dependencies are locked. On the owner's Mac, the checkout, dependencies, database and build caches must be on mounted `/Volumes/Shared`.
 
-`docs/SPECIFICATION.md` is the normalized implementation contract. The source findings report supplies additional domain detail. The current visual direction supersedes older Bootstrap/Form.io/Frappe proposals. Do not integrate the college's other platforms.
+```sh
+cd /Volumes/Shared/academic-notifications-portal
+./scripts/bootstrap
+```
 
-## Storage
+The bootstrap creates `.env` with a random local secret if needed, installs dependencies and applies migrations. PostgreSQL must already be running at the `DATABASE_URL` in `.env`. The checked-in default is port **55482**. See [local database setup](docs/OPERATIONS.md#local-postgresql) if you need to start one.
 
-On the owner's Mac, checkouts, worktrees, builds, generated outputs, dependency caches and database files belong on mounted `/Volumes/Shared`. Never build under Codex document storage. Cloud sandboxes use their own ephemeral storage.
+```sh
+./scripts/manage seed_demo
+./scripts/dev
+```
+
+Open **[http://127.0.0.1:3100](http://127.0.0.1:3100)**. Use the same hostname throughout; do not alternate between `localhost` and `127.0.0.1` during sign-in.
+
+The demo command creates synthetic accounts named `owner`, `publisher`, `student` and `student2`. It writes randomly generated passwords to `.runtime/demo-credentials.txt`, readable only by the local owner. It preserves existing data on repeat runs. Never use demo accounts or `DEBUG=1` in production.
+
+- `student`: acknowledge policies, respond to forms, vote and set notification preferences.
+- `publisher`: write announcements, manage forms and polls, and review authorized reports.
+- `owner`: manage permissions and the academic roster; inspect records in [Django Admin](http://127.0.0.1:3100/admin/).
+
+These are example permission assignments, not hard-coded institutional roles. One person can hold several scoped roles.
+
+To run the servers separately:
+
+```sh
+# Terminal 1, repository root
+./scripts/manage runserver 127.0.0.1:8100 --noreload
+
+# Terminal 2
+cd frontend
+npm run dev
+```
+
+The Next.js development server forwards `/api/` and `/admin/` to Django. Django's direct port is intended for local development. Next.js owns no authentication or database records.
+
+## What works
+
+- Public, searchable general, subject and exam announcements, policies and a native class card.
+- Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
+- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports.
+- Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
+- Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
+- Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
+- Protected file storage with file validation and quarantine, public published attachments, inline images and native PDF previews. Word and Excel documents download.
+- Authenticated Google Meet link sharing. Calls run on Google, never on this server.
+
+Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
+
+## Verification
+
+```sh
+./scripts/check
+```
+
+This runs Ruff, formatting checks, Django checks, migration drift checks, the PostgreSQL application tests, TypeScript checks and the production frontend build. It creates and destroys a separate test database. The database user needs permission to create test databases. Tests use synthetic identities and temporary private file/mail storage.
+
+Browser validation is separate from these checks. [The demo walkthrough](docs/DEMO.md) describes the real interactions to exercise. [STATUS.md](docs/STATUS.md) records what was actually run. GitHub Actions is configured; local results must not be represented as a passing hosted CI run.
+
+## Email, uploads and meetings
+
+The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.
+
+Uploads stay quarantined unless `UPLOAD_SCAN_COMMAND` names a trusted scanner executable that returns zero for a clean file. Unscanned files cannot be published or submitted as response uploads. Do not disable this check to make a demo appear successful.
+
+Meet link sharing works. Google OAuth, automatic space creation and attendance import are still pending. The application says so explicitly and does not fabricate attendance.
+
+## Project map
+
+```text
+backend/config/               Django settings and URL entry point
+backend/portal/models.py      Database records and constraints
+backend/portal/access.py      Permission resolution and delegation guards
+backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
+backend/portal/roster.py      Preview/confirm membership changes
+backend/portal/forms.py       Schema and response validation
+backend/portal/polls.py       Participation, answers and aggregate protection
+backend/portal/files.py       Validation, quarantine and downloads
+backend/portal/api.py         HTTP boundary and secured endpoints
+backend/portal/management/    Demo seed and notification commands
+backend/tests/               PostgreSQL application tests
+frontend/app/                Student interface and styling
+frontend/components/         Form editor, responses and management interfaces
+frontend/lib/api.ts          Zod boundary schemas, session and CSRF client
+scripts/                     Setup, development, verification and license inventory
+docs/                        Architecture, operations, status and research
+```
+
+Documentation lives in [`docs/`](docs/). Start with [architecture](docs/ARCHITECTURE.md), [operations](docs/OPERATIONS.md), [feature status](docs/STATUS.md) and the [implementation contract](docs/SPECIFICATION.md). Research reports are retained under [docs/reference](docs/reference/). Earlier Bootstrap and Form.io proposals are superseded. The first interface uses custom CSS rather than Bootstrap, Tailwind or shadcn components; the design is independent of the Django admin.
+
+Agents should start with [AGENTS.md](AGENTS.md). More focused instructions live in [backend/AGENTS.md](backend/AGENTS.md), [frontend/AGENTS.md](frontend/AGENTS.md) and [.agents/README.md](.agents/README.md). Keep status and validation evidence current when handing work to another agent.
+
+## Licenses and privacy
+
+The application remains private. Third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
+
+Published text and post attachments are public even when labeled for a batch. Personal inboxes, responses, poll participation, reports and response uploads require authorization. Audience targeting is not private access control for public content.

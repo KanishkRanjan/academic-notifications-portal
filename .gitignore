@@ -15,3 +15,9 @@ media/
 private-media/
 *.sqlite3
 .DS_Store
+.runtime/
+*.egg-info/
+
+*.tsbuildinfo
+*.log
+staticfiles/

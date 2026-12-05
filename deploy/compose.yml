@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: academic_portal
+      POSTGRES_USER: portal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password}
+    volumes:
+      - ${PORTAL_DATA_ROOT:?Set an absolute data path}/postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U portal -d academic_portal]
+      interval: 5s
+      retries: 12
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+    env_file: ../.env
+    environment:
+      DEBUG: '0'
+      DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
+    volumes:
+      - ${PORTAL_DATA_ROOT}/private:/app/.runtime/private
+      - ${PORTAL_DATA_ROOT}/static:/app/.runtime/static
+      - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
+    depends_on:
+      db:
+        condition: service_healthy
+  frontend:
+    build:
+      context: ..
+      dockerfile: deploy/frontend.Dockerfile
+    depends_on: [backend]
+  gateway:
+    image: caddy:2
+    ports: ['127.0.0.1:8080:8080']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PORTAL_DATA_ROOT}/static:/srv/static:ro
+    depends_on: [backend, frontend]

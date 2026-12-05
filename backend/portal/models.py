@@ -1,0 +1,389 @@
+import uuid
+from django.conf import settings
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+
+USER = settings.AUTH_USER_MODEL
+
+
+class AcademicPeriod(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    starts = models.DateField()
+    ends = models.DateField()
+
+    def __str__(self):
+        return self.name
+
+
+class StudyYear(models.Model):
+    number = models.PositiveSmallIntegerField(unique=True)
+
+    def __str__(self):
+        return f"Year {self.number}"
+
+
+class Batch(models.Model):
+    name = models.CharField(max_length=40)
+    year = models.ForeignKey(StudyYear, on_delete=models.PROTECT)
+    period = models.ForeignKey(AcademicPeriod, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["name", "year", "period"], name="unique_batch")]
+
+    def __str__(self):
+        return f"{self.period} · {self.year} · {self.name}"
+
+
+class AdmissionCohort(models.Model):
+    name = models.CharField(max_length=40, unique=True)
+
+
+class Subject(models.Model):
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=30, unique=True)
+
+
+class Student(models.Model):
+    user = models.OneToOneField(USER, on_delete=models.PROTECT)
+    registration = models.CharField(max_length=40, unique=True)
+    admission_cohort = models.ForeignKey(AdmissionCohort, on_delete=models.PROTECT)
+    degree = models.CharField(max_length=30, default="B.Tech CSIM", editable=False)
+
+
+class Membership(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.PROTECT)
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(
+        max_length=15,
+        choices=[(x, x) for x in ["active", "repeat", "defer", "leave", "withdraw", "graduate"]],
+        default="active",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(ends__isnull=True) | Q(ends__gt=models.F("starts")),
+                name="membership_positive_interval",
+            )
+        ]
+
+
+class Offering(models.Model):
+    subject = models.ForeignKey(Subject, on_delete=models.PROTECT)
+    period = models.ForeignKey(AcademicPeriod, on_delete=models.PROTECT)
+    batches = models.ManyToManyField(Batch)
+
+
+class Enrolment(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.PROTECT)
+    offering = models.ForeignKey(Offering, on_delete=models.PROTECT)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField(null=True, blank=True)
+
+
+class Scope(models.Model):
+    name = models.CharField(max_length=120)
+    period = models.ForeignKey(AcademicPeriod, null=True, blank=True, on_delete=models.PROTECT)
+    year = models.ForeignKey(StudyYear, null=True, blank=True, on_delete=models.PROTECT)
+    batch = models.ForeignKey(Batch, null=True, blank=True, on_delete=models.PROTECT)
+    offering = models.ForeignKey(Offering, null=True, blank=True, on_delete=models.PROTECT)
+
+    def __str__(self):
+        return self.name
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    notification_rule = models.CharField(
+        max_length=12, choices=[(x, x) for x in ["inherit", "forced", "choice", "optional"]], default="choice"
+    )
+
+    def __str__(self):
+        return self.name
+
+
+class Area(models.Model):
+    name = models.CharField(max_length=100)
+    category = models.ForeignKey(Category, on_delete=models.PROTECT)
+    scope = models.ForeignKey(Scope, on_delete=models.PROTECT)
+    synced = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.name
+
+
+class Role(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    rank = models.PositiveIntegerField(default=1)
+    capabilities = models.JSONField(default=list, blank=True)
+    baseline = models.BooleanField(default=False)
+
+
+class Assignment(models.Model):
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    role = models.ForeignKey(Role, on_delete=models.PROTECT)
+    scope = models.ForeignKey(Scope, on_delete=models.PROTECT)
+    starts = models.DateTimeField(default=timezone.now)
+    ends = models.DateTimeField(null=True, blank=True)
+    assigned_by = models.ForeignKey(USER, related_name="assigned_roles", on_delete=models.PROTECT)
+    reason = models.CharField(max_length=300)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+
+class Overwrite(models.Model):
+    category = models.ForeignKey(Category, null=True, blank=True, on_delete=models.CASCADE)
+    area = models.ForeignKey(Area, null=True, blank=True, on_delete=models.CASCADE)
+    role = models.ForeignKey(Role, null=True, blank=True, on_delete=models.CASCADE)
+    member = models.ForeignKey(USER, null=True, blank=True, on_delete=models.CASCADE)
+    scope = models.ForeignKey(Scope, on_delete=models.PROTECT)
+    allows = models.JSONField(default=list)
+    denies = models.JSONField(default=list)
+    expires = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(category__isnull=False, area__isnull=True)
+                    | Q(category__isnull=True, area__isnull=False)
+                ),
+                name="overwrite_one_container",
+            ),
+            models.CheckConstraint(
+                condition=~Q(role__isnull=False, member__isnull=False), name="overwrite_one_subject"
+            ),
+        ]
+
+
+class PortalState(models.Model):
+    owner = models.OneToOneField(USER, on_delete=models.PROTECT)
+
+
+class Audit(models.Model):
+    actor = models.ForeignKey(USER, null=True, on_delete=models.PROTECT)
+    action = models.CharField(max_length=80)
+    target = models.CharField(max_length=100)
+    reason = models.TextField(blank=True)
+    at = models.DateTimeField(default=timezone.now)
+
+
+class RosterOperation(models.Model):
+    id = models.UUIDField(primary_key=True)
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    payload = models.JSONField()
+    confirmed = models.BooleanField(default=False)
+    created = models.DateTimeField(default=timezone.now)
+
+
+class ContentItem(models.Model):
+    title = models.CharField(max_length=200)
+    kind = models.CharField(
+        max_length=20, choices=[(x, x) for x in ["general", "subject", "exam", "policy", "timetable"]]
+    )
+    area = models.ForeignKey(Area, on_delete=models.PROTECT)
+    withdrawn = models.BooleanField(default=False)
+
+
+class Revision(models.Model):
+    item = models.ForeignKey(ContentItem, related_name="revisions", on_delete=models.PROTECT)
+    number = models.PositiveIntegerField()
+    title = models.CharField(max_length=200)
+    body = models.TextField()
+    links = models.JSONField(default=list, blank=True)
+    author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
+    summary = models.CharField(max_length=500)
+    state = models.CharField(
+        max_length=12, choices=[(x, x) for x in ["draft", "review", "approved", "published"]], default="draft"
+    )
+    effective_at = models.DateTimeField(default=timezone.now)
+    published_at = models.DateTimeField(null=True, blank=True)
+    acknowledgement = models.BooleanField(default=False)
+    deadline = models.DateTimeField(null=True, blank=True)
+    mandatory = models.BooleanField(default=False)
+    mandatory_reason = models.CharField(max_length=500, blank=True)
+    resolved_rule = models.CharField(max_length=12, blank=True)
+    fingerprint = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["item", "number"], name="unique_revision_number")]
+
+
+class Approval(models.Model):
+    revision = models.ForeignKey(Revision, on_delete=models.PROTECT)
+    approver = models.ForeignKey(USER, on_delete=models.PROTECT)
+    fingerprint = models.CharField(max_length=64)
+    at = models.DateTimeField(default=timezone.now)
+
+
+class Recipient(models.Model):
+    revision = models.ForeignKey(Revision, related_name="recipients", on_delete=models.PROTECT)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    batch = models.ForeignKey(Batch, null=True, on_delete=models.PROTECT)
+    inbox = models.BooleanField(default=True)
+    opened_at = models.DateTimeField(null=True)
+    acknowledged_at = models.DateTimeField(null=True)
+    exempt_reason = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["revision", "user"], name="unique_recipient")]
+
+
+class PublicView(models.Model):
+    revision = models.OneToOneField(Revision, on_delete=models.PROTECT)
+    count = models.PositiveBigIntegerField(default=0)
+
+
+class Preference(models.Model):
+    user = models.ForeignKey(USER, on_delete=models.CASCADE)
+    category = models.ForeignKey(Category, on_delete=models.CASCADE)
+    inbox = models.BooleanField(default=True)
+    email = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "category"], name="unique_preference")]
+
+
+class Outbox(models.Model):
+    recipient = models.ForeignKey(Recipient, on_delete=models.PROTECT)
+    reason = models.CharField(max_length=80, default="publication")
+    status = models.CharField(max_length=12, default="queued")
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    error = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["recipient", "reason"], name="unique_delivery")]
+
+
+class DeliveryAttempt(models.Model):
+    outbox = models.ForeignKey(Outbox, on_delete=models.PROTECT)
+    at = models.DateTimeField(default=timezone.now)
+    outcome = models.CharField(max_length=15)
+    detail = models.CharField(max_length=200, blank=True)
+
+
+class Form(models.Model):
+    title = models.CharField(max_length=200)
+    area = models.ForeignKey(Area, on_delete=models.PROTECT)
+    author = models.ForeignKey(USER, on_delete=models.PROTECT)
+
+
+class FormVersion(models.Model):
+    form = models.ForeignKey(Form, related_name="versions", on_delete=models.PROTECT)
+    number = models.PositiveIntegerField()
+    title = models.CharField(max_length=200, blank=True, default="")
+    schema = models.JSONField()
+    published = models.BooleanField(default=False)
+    deadline = models.DateTimeField()
+    editable = models.BooleanField(default=False)
+    audience = models.ManyToManyField(USER, related_name="eligible_forms")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["form", "number"], name="unique_form_version")]
+
+
+class Submission(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(FormVersion, on_delete=models.PROTECT)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["version", "user"], name="one_form_response")]
+
+
+class SubmissionRevision(models.Model):
+    submission = models.ForeignKey(Submission, related_name="revisions", on_delete=models.PROTECT)
+    data = models.JSONField()
+    at = models.DateTimeField(default=timezone.now)
+
+
+class Upload(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(USER, on_delete=models.PROTECT)
+    filename = models.CharField(max_length=150)
+    mime = models.CharField(max_length=100)
+    size = models.PositiveIntegerField()
+    digest = models.CharField(max_length=64)
+    scan = models.CharField(max_length=15, default="quarantined")
+    scan_detail = models.CharField(max_length=200, blank=True)
+    revision = models.ForeignKey(
+        Revision, null=True, blank=True, related_name="attachments", on_delete=models.PROTECT
+    )
+    form_version = models.ForeignKey(FormVersion, null=True, blank=True, on_delete=models.PROTECT)
+    submission = models.ForeignKey(Submission, null=True, blank=True, on_delete=models.PROTECT)
+    public = models.BooleanField(default=False)
+    alt = models.CharField(max_length=200, blank=True)
+
+
+class Poll(models.Model):
+    title = models.CharField(max_length=200)
+    area = models.ForeignKey(Area, on_delete=models.PROTECT)
+    author = models.ForeignKey(USER, on_delete=models.PROTECT)
+    mode = models.CharField(
+        max_length=12, choices=[("identified", "Identified"), ("anonymous", "Anonymous answers")]
+    )
+    options = models.JSONField()
+    opened = models.BooleanField(default=False)
+    deadline = models.DateTimeField()
+    threshold = models.PositiveSmallIntegerField(default=5)
+    audience = models.ManyToManyField(USER, related_name="eligible_polls")
+
+
+class Participation(models.Model):
+    poll = models.ForeignKey(Poll, on_delete=models.PROTECT)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["poll", "user"], name="one_poll_participation")]
+
+
+class IdentifiedAnswer(models.Model):
+    participation = models.OneToOneField(Participation, on_delete=models.PROTECT)
+    choice = models.PositiveSmallIntegerField()
+
+
+class AnonymousAnswer(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    poll = models.ForeignKey(Poll, on_delete=models.PROTECT)
+    choice = models.PositiveSmallIntegerField()
+
+
+class GoogleIdentity(models.Model):
+    user = models.OneToOneField(USER, on_delete=models.PROTECT)
+    subject = models.CharField(max_length=200, unique=True)
+
+
+class Organizer(models.Model):
+    user = models.OneToOneField(USER, on_delete=models.PROTECT)
+    token_ciphertext = models.TextField()
+
+
+class Meeting(models.Model):
+    title = models.CharField(max_length=200)
+    area = models.ForeignKey(Area, on_delete=models.PROTECT)
+    organizer = models.ForeignKey(USER, on_delete=models.PROTECT)
+    starts = models.DateTimeField()
+    space = models.CharField(max_length=200, blank=True)
+    join_uri = models.URLField(blank=True)
+    status = models.CharField(max_length=20, default="unavailable")
+    error = models.CharField(max_length=300, blank=True)
+
+
+class Conference(models.Model):
+    meeting = models.ForeignKey(Meeting, on_delete=models.PROTECT)
+    resource = models.CharField(max_length=200, unique=True)
+    status = models.CharField(max_length=20, default="unavailable")
+    imported_at = models.DateTimeField(null=True)
+
+
+class AttendanceSession(models.Model):
+    conference = models.ForeignKey(Conference, on_delete=models.PROTECT)
+    resource = models.CharField(max_length=250, unique=True)
+    google_subject = models.CharField(max_length=200, blank=True)
+    display_name = models.CharField(max_length=200)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField()

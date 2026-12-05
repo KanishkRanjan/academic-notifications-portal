@@ -1,0 +1,24 @@
+[project]
+name = "academic-portal"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "Django>=5.2,<5.3",
+    "djangorestframework>=3.16,<3.17",
+    "psycopg[binary]>=3.2,<4",
+    "Pillow>=11,<13",
+    "cryptography>=44",
+    "httpx>=0.28",
+    "gunicorn>=23",
+    "python-dotenv>=1,<2",
+]
+[dependency-groups]
+dev = ["ruff>=0.11", "pytest>=8", "pytest-django>=4.10"]
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+pythonpath = ["backend"]
+testpaths = ["backend/tests"]
+[tool.ruff]
+line-length = 110
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

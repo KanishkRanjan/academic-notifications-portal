@@ -1,0 +1,765 @@
+[
+  {
+    "ecosystem": "npm",
+    "name": "@buildnbuzz/form-builder-core",
+    "version": "0.1.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@buildnbuzz/form-core",
+    "version": "0.1.12",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@emnapi/runtime",
+    "version": "1.11.3",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@fontsource-variable/dm-sans",
+    "version": "5.3.0",
+    "license": "OFL-1.1",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@fontsource-variable/manrope",
+    "version": "5.3.0",
+    "license": "OFL-1.1",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/colour",
+    "version": "1.1.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-darwin-arm64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-darwin-x64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-freebsd-wasm32",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-darwin-arm64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-darwin-x64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-arm",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-arm64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-ppc64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-riscv64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-s390x",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linux-x64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linuxmusl-arm64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-libvips-linuxmusl-x64",
+    "version": "1.3.5",
+    "license": "LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-arm",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-arm64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-ppc64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-riscv64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-s390x",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linux-x64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linuxmusl-arm64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-linuxmusl-x64",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-wasm32",
+    "version": "0.35.6",
+    "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-webcontainers-wasm32",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-win32-arm64",
+    "version": "0.35.6",
+    "license": "Apache-2.0 AND LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-win32-ia32",
+    "version": "0.35.6",
+    "license": "Apache-2.0 AND LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@img/sharp-win32-x64",
+    "version": "0.35.6",
+    "license": "Apache-2.0 AND LGPL-3.0-or-later",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/env",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-darwin-arm64",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-darwin-x64",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-freebsd-wasm",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-linux-arm64-gnu",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-linux-arm64-musl",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-linux-riscv64-gnu",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-linux-x64-gnu",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-linux-x64-musl",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-webcontainers-wasm",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-win32-arm64-msvc",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/safe-image-optimization-win32-x64-msvc",
+    "version": "0.0.5",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-darwin-arm64",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-darwin-x64",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-linux-arm64-gnu",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-linux-arm64-musl",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-linux-x64-gnu",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-linux-x64-musl",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-win32-arm64-msvc",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@next/swc-win32-x64-msvc",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@swc/helpers",
+    "version": "0.5.24",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@types/node",
+    "version": "22.20.7",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@types/react",
+    "version": "19.3.3",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@types/react-dom",
+    "version": "19.3.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "baseline-browser-mapping",
+    "version": "2.11.42",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "caniuse-lite",
+    "version": "1.0.30001830",
+    "license": "CC-BY-4.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "client-only",
+    "version": "0.0.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "csstype",
+    "version": "3.2.4",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "detect-libc",
+    "version": "2.1.2",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "immer",
+    "version": "11.2.14",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "lucide-react",
+    "version": "0.468.0",
+    "license": "ISC",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "nanoid",
+    "version": "5.1.16",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "next",
+    "version": "16.5.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "picocolors",
+    "version": "1.1.1",
+    "license": "ISC",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "postcss",
+    "version": "8.5.23",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "nanoid",
+    "version": "3.3.20",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "prettier",
+    "version": "3.10.2",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "react",
+    "version": "19.3.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "react-dom",
+    "version": "19.3.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "scheduler",
+    "version": "0.28.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "semver",
+    "version": "7.8.6",
+    "license": "ISC",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "sharp",
+    "version": "0.35.6",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "source-map-js",
+    "version": "1.3.0",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "styled-jsx",
+    "version": "5.1.6",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "tslib",
+    "version": "2.9.1",
+    "license": "0BSD",
+    "installed": false
+  },
+  {
+    "ecosystem": "npm",
+    "name": "typescript",
+    "version": "5.9.3",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "undici-types",
+    "version": "6.21.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "zod",
+    "version": "4.6.7",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "zundo",
+    "version": "2.3.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "npm",
+    "name": "zustand",
+    "version": "5.1.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "anyio",
+    "version": "4.16.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "asgiref",
+    "version": "3.13.0",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "certifi",
+    "version": "2026.11.20",
+    "license": "MPL-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "cffi",
+    "version": "2.1.1",
+    "license": "MIT-0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "cryptography",
+    "version": "51.0.1",
+    "license": "Apache-2.0 OR BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "Django",
+    "version": "5.2.20",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "djangorestframework",
+    "version": "3.16.1",
+    "license": "BSD",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "gunicorn",
+    "version": "27.0.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "h11",
+    "version": "0.16.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "httpcore",
+    "version": "1.0.9",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "httpx",
+    "version": "0.29.0",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "idna",
+    "version": "3.21",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "iniconfig",
+    "version": "2.3.1",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "packaging",
+    "version": "26.4",
+    "license": "Apache-2.0 OR BSD-2-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pillow",
+    "version": "12.3.0",
+    "license": "MIT-CMU",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pluggy",
+    "version": "1.7.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "psycopg",
+    "version": "3.3.9",
+    "license": "LGPL-3.0-only",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "psycopg-binary",
+    "version": "3.3.9",
+    "license": "LGPL-3.0-only",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pycparser",
+    "version": "3.12",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "Pygments",
+    "version": "2.21.0",
+    "license": "BSD-2-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pytest",
+    "version": "9.2.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pytest-django",
+    "version": "4.14.0",
+    "license": "pytest-django is released under the BSD (3-clause) license\n----------------------------------------------------------\nCopyright (c) 2015-2018, pytest-django authors (see AUTHORS file)\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n * Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n * Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n * The names of its contributors may not be used to endorse or promote products\n   derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND\nANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED\nWARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR\nANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES\n(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;\nLOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON\nANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT\n(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS\nSOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n\nThis version of pytest-django is a fork of pytest_django created by Ben Firshman.\n---------------------------------------------------------------------------------\nCopyright (c) 2009, Ben Firshman\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n * Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n * Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n * The names of its contributors may not be used to endorse or promote products\n   derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND\nANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED\nWARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR\nANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES\n(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;\nLOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON\nANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT\n(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS\nSOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "python-dotenv",
+    "version": "1.2.4",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "ruff",
+    "version": "0.17.6",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "sqlparse",
+    "version": "0.6.1",
+    "license": "License :: OSI Approved :: BSD License",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "typing_extensions",
+    "version": "4.16.0",
+    "license": "PSF-2.0",
+    "installed": true
+  }
+]

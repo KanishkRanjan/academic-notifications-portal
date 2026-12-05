@@ -1,0 +1,112 @@
+import math
+from datetime import date
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+from .access import lock_portal
+from .models import Submission, SubmissionRevision, Upload, FormVersion
+
+FIELD_TYPES = {"text", "textarea", "number", "date", "select", "radio", "checkbox", "multi", "upload"}
+
+
+def validate_schema(schema):
+    if (
+        not isinstance(schema, dict)
+        or set(schema) != {"fields"}
+        or not isinstance(schema["fields"], list)
+        or not 1 <= len(schema["fields"]) <= 50
+    ):
+        raise ValidationError("A form requires 1–50 fields.")
+    ids = set()
+    for field in schema["fields"]:
+        if not isinstance(field, dict) or set(field) - {"id", "type", "label", "required", "options"}:
+            raise ValidationError("Unsupported field configuration.")
+        if (
+            field.get("type") not in FIELD_TYPES
+            or not isinstance(field.get("label"), str)
+            or not field["label"].strip()
+            or len(field["label"]) > 200
+        ):
+            raise ValidationError("Invalid field type or label.")
+        ident = field.get("id")
+        if not isinstance(ident, str) or not ident.isidentifier() or ident in ids or len(ident) > 80:
+            raise ValidationError("Field IDs must be unique identifiers.")
+        ids.add(ident)
+        if not isinstance(field.get("required", False), bool):
+            raise ValidationError("Required must be a boolean.")
+        if field["type"] in {"select", "radio", "multi"}:
+            options = field.get("options")
+            if (
+                not isinstance(options, list)
+                or not 2 <= len(options) <= 30
+                or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in options)
+                or len(set(options)) != len(options)
+            ):
+                raise ValidationError("Choice fields need 2–30 unique options.")
+    return schema
+
+
+def validate_answers(version, data, user):
+    if not isinstance(data, dict) or set(data) - {f["id"] for f in version.schema["fields"]}:
+        raise ValidationError("Unexpected response fields.")
+    for f in version.schema["fields"]:
+        value = data.get(f["id"])
+        empty = value is None or value == "" or value == [] or (f["type"] == "checkbox" and value is False)
+        if empty:
+            if f.get("required"):
+                raise ValidationError(f"{f['label']} is required.")
+            continue
+        kind = f["type"]
+        valid = True
+        if kind in {"text", "textarea"}:
+            valid = isinstance(value, str) and len(value) <= 10000
+        elif kind == "number":
+            valid = type(value) in {int, float} and math.isfinite(value)
+        elif kind == "date":
+            try:
+                date.fromisoformat(value)
+            except (TypeError, ValueError):
+                valid = False
+        elif kind in {"select", "radio"}:
+            valid = isinstance(value, str) and value in f["options"]
+        elif kind == "multi":
+            valid = (
+                isinstance(value, list)
+                and all(isinstance(x, str) and x in f["options"] for x in value)
+                and len(value) == len(set(value))
+            )
+        elif kind == "checkbox":
+            valid = isinstance(value, bool)
+        elif kind == "upload":
+            valid = (
+                isinstance(value, str)
+                and Upload.objects.filter(
+                    pk=value, owner=user, form_version=version, scan="clean", submission=None
+                ).exists()
+            )
+        if not valid:
+            raise ValidationError(f"Invalid answer for {f['label']}.")
+    return data
+
+
+@transaction.atomic
+def submit(user, version, data):
+    lock_portal()
+    if (
+        not version.published
+        or version.deadline <= timezone.now()
+        or not version.audience.filter(pk=user.pk).exists()
+    ):
+        raise ValidationError("This form is closed or you are outside its audience.")
+    if FormVersion.objects.filter(form=version.form, published=True, number__gt=version.number).exists():
+        raise ValidationError("This version was replaced. Open the current form.")
+    validate_answers(version, data, user)
+    previous = Submission.objects.filter(version=version, user=user).first()
+    if previous and not version.editable:
+        raise ValidationError("A response has already been recorded.")
+    submission = previous or Submission.objects.create(version=version, user=user)
+    SubmissionRevision.objects.create(submission=submission, data=data)
+    for field in version.schema["fields"]:
+        if field["type"] == "upload" and data.get(field["id"]):
+            Upload.objects.filter(pk=data[field["id"]], owner=user).update(submission=submission)
+    return submission

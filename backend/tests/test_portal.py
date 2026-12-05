@@ -1,0 +1,472 @@
+import uuid
+import tempfile
+from datetime import timedelta
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.test import TestCase, Client, override_settings
+from django.utils import timezone
+from django.contrib.auth.models import User
+from portal.models import (
+    AnonymousAnswer,
+    Area,
+    Assignment,
+    Batch,
+    ContentItem,
+    DeliveryAttempt,
+    FormVersion,
+    IdentifiedAnswer,
+    Meeting,
+    Membership,
+    Outbox,
+    Overwrite,
+    Participation,
+    Poll,
+    Preference,
+    Recipient,
+    Revision,
+    Role,
+    Scope,
+    Submission,
+)
+from portal import publishing, access, forms, polls, roster
+
+
+@override_settings(DEBUG=True)
+class PortalTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+
+    def setUp(self):
+        self.storage = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage.cleanup)
+        self.storage_override = override_settings(
+            PRIVATE_STORAGE=self.storage.name, EMAIL_FILE_PATH=self.storage.name
+        )
+        self.storage_override.enable()
+        self.addCleanup(self.storage_override.disable)
+        self.owner = User.objects.get(username="owner")
+        self.publisher = User.objects.get(username="publisher")
+        self.student = User.objects.get(username="student")
+        self.student2 = User.objects.get(username="student2")
+        self.policy = ContentItem.objects.get(kind="policy")
+        self.rev = publishing.operative(self.policy)
+        self.area = Area.objects.get(name="General")
+        self.global_scope = Scope.objects.get(pk=1)
+
+    def client_for(self, user=None):
+        c = Client()
+        if user:
+            c.force_login(user)
+        return c
+
+    def create_revision(self, **overrides):
+        return publishing.write_revision(
+            self.publisher,
+            {
+                "area": self.area,
+                "kind": "general",
+                "title": "Test update",
+                "body": "A real body.",
+                "summary": "Test creation",
+                **overrides,
+            },
+        )
+
+    def test_public_read_is_current_only(self):
+        c = Client()
+        result = c.get("/api/public/posts").json()
+        self.assertEqual(len(result), 5)
+        policy = next(p for p in result if p["kind"] == "policy")
+        self.assertEqual(policy["number"], 2)
+        self.assertNotIn("recipients", policy)
+        self.assertEqual(c.get("/api/roster").status_code, 403)
+        self.assertEqual(c.get("/api/forms").status_code, 403)
+
+    def test_historical_warning_and_ack_denial(self):
+        old = self.policy.revisions.get(number=1)
+        result = Client().get(f"/api/public/posts/{self.policy.pk}?revision={old.pk}").json()
+        self.assertTrue(result["historical"])
+        self.assertEqual(result["current_revision"], self.rev.pk)
+        with self.assertRaises(ValidationError):
+            publishing.acknowledge(self.student, old)
+
+    def test_future_policy_keeps_current(self):
+        future = publishing.write_revision(
+            self.publisher,
+            {
+                "kind": "policy",
+                "title": "New policy",
+                "body": "Future body",
+                "summary": "Future version",
+                "effective_at": timezone.now() + timedelta(days=2),
+            },
+            self.policy,
+        )
+        publishing.transition(self.publisher, future, "review")
+        publishing.transition(self.owner, future, "approve")
+        publishing.transition(self.publisher, future, "publish")
+        self.assertEqual(publishing.operative(self.policy).pk, self.rev.pk)
+        response = Client().get(f"/api/public/posts/{self.policy.pk}?revision={future.pk}")
+        self.assertEqual(response.status_code, 404)
+
+    def test_acknowledgement_idempotent(self):
+        first = publishing.acknowledge(self.student, self.rev)
+        second = publishing.acknowledge(self.student, self.rev)
+        self.assertEqual(first.acknowledged_at, second.acknowledged_at)
+        self.assertEqual(Recipient.objects.filter(revision=self.rev, user=self.student).count(), 1)
+
+    def test_self_approval_denied_even_owner(self):
+        revision = publishing.write_revision(
+            self.owner,
+            {"kind": "policy", "title": "Owner policy", "body": "Body", "summary": "New"},
+            self.policy,
+        )
+        publishing.transition(self.owner, revision, "review")
+        with self.assertRaises(ValidationError):
+            publishing.transition(self.owner, revision, "approve")
+
+    def test_approval_fingerprint_detects_change(self):
+        revision = publishing.write_revision(
+            self.publisher,
+            {"kind": "policy", "title": "Policy next", "body": "Body", "summary": "Change"},
+            self.policy,
+        )
+        publishing.transition(self.publisher, revision, "review")
+        publishing.transition(self.owner, revision, "approve")
+        Revision.objects.filter(pk=revision.pk).update(body="Tampered")
+        with self.assertRaises(ValidationError):
+            publishing.transition(self.publisher, revision, "publish")
+
+    def test_student_cannot_write_direct_api_or_export(self):
+        c = self.client_for(self.student)
+        response = c.post(
+            "/api/posts",
+            {"area_id": self.area.pk, "title": "Bypass", "body": "No", "summary": "No", "kind": "general"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(c.get(f"/api/export/content/{self.rev.pk}").status_code, 403)
+        self.assertEqual(c.get("/api/roles").status_code, 403)
+
+    def test_mandatory_overrides_opt_out_publication_retry(self):
+        Preference.objects.create(user=self.student, category=self.area.category, inbox=False, email=False)
+        r = self.create_revision(mandatory=True, mandatory_reason="Time-sensitive safety update")
+        publishing.transition(self.publisher, r, "publish")
+        publishing.transition(self.publisher, r, "publish")
+        recipient = Recipient.objects.get(revision=r, user=self.student)
+        self.assertTrue(recipient.inbox)
+        self.assertEqual(Outbox.objects.filter(recipient=recipient).count(), 1)
+
+    def test_optional_respects_preferences(self):
+        Preference.objects.create(user=self.student, category=self.area.category, inbox=False, email=False)
+        r = self.create_revision()
+        publishing.transition(self.publisher, r, "publish")
+        recipient = Recipient.objects.get(revision=r, user=self.student)
+        self.assertFalse(recipient.inbox)
+        self.assertFalse(Outbox.objects.filter(recipient=recipient).exists())
+
+    def test_form_server_validation_receipt_duplicates(self):
+        version = FormVersion.objects.first()
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, version, {"progress": "Research"})
+        with self.assertRaises(ValidationError):
+            forms.submit(
+                self.student, version, {"project_name": "X", "progress": "Research", "injected": "x"}
+            )
+        response = forms.submit(self.student, version, {"project_name": "X", "progress": "Research"})
+        self.assertIsInstance(response.pk, uuid.UUID)
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, version, {"project_name": "Y", "progress": "Research"})
+        self.assertEqual(Submission.objects.count(), 1)
+
+    def test_form_schema_rejects_executable_settings(self):
+        with self.assertRaises(ValidationError):
+            forms.validate_schema(
+                {"fields": [{"id": "x", "type": "text", "label": "X", "expression": "fetch(secret)"}]}
+            )
+
+    def test_form_closed_or_outside_audience(self):
+        version = FormVersion.objects.first()
+        with self.assertRaises(ValidationError):
+            forms.submit(self.owner, version, {"project_name": "X", "progress": "Research"})
+        version.deadline = timezone.now() - timedelta(seconds=1)
+        version.save()
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, version, {"project_name": "X", "progress": "Research"})
+
+    def test_both_poll_modes_and_duplicate_guard(self):
+        for mode in ["anonymous", "identified"]:
+            poll = Poll.objects.get(mode=mode)
+            polls.vote(self.student, poll, 1)
+            with self.assertRaises(ValidationError):
+                polls.vote(self.student, poll, 0)
+        self.assertEqual(IdentifiedAnswer.objects.get().participation.user, self.student)
+        anonymous = AnonymousAnswer.objects.get()
+        self.assertEqual(set(f.name for f in AnonymousAnswer._meta.fields), {"id", "poll", "choice"})
+        self.assertEqual(anonymous.choice, 1)
+        self.assertTrue(polls.aggregate(Poll.objects.get(mode="anonymous"))["suppressed"])
+
+    def test_poll_eligibility_and_invalid_choice(self):
+        poll = Poll.objects.get(mode="anonymous")
+        with self.assertRaises(ValidationError):
+            polls.vote(self.owner, poll, 0)
+        with self.assertRaises(ValidationError):
+            polls.vote(self.student, poll, 99)
+        self.assertEqual(Participation.objects.count(), 0)
+
+    def test_roster_preserves_previous_recipient(self):
+        student = self.student.student
+        old = roster.current_membership(student, timezone.now())
+        target = Batch.objects.filter(year__number=3).first()
+        operation = roster.prepare(
+            self.owner,
+            uuid.uuid4(),
+            [{"student_id": student.pk, "batch_id": target.pk, "status": "active"}],
+            timezone.now(),
+        )
+        roster.confirm(self.owner, operation)
+        roster.confirm(self.owner, operation)
+        self.assertEqual(Membership.objects.filter(student=student).count(), 2)
+        old.refresh_from_db()
+        self.assertIsNotNone(old.ends)
+        self.assertEqual(Recipient.objects.get(revision=self.rev, user=self.student).batch_id, old.batch_id)
+        self.assertEqual(publishing.audience(Scope.objects.get(batch=target)), {self.student.pk: target.pk})
+
+    def test_role_allow_wins_member_deny_last(self):
+        scope = self.global_scope
+        r1 = Role.objects.create(name="Allows", rank=1, capabilities=["content.write"])
+        r2 = Role.objects.create(name="Denies", rank=2, capabilities=[])
+        for role in [r1, r2]:
+            Assignment.objects.create(
+                user=self.student, role=role, scope=scope, assigned_by=self.owner, reason="Test"
+            )
+        Overwrite.objects.create(
+            category=self.area.category, scope=scope, role=r1, allows=["content.publish"]
+        )
+        Overwrite.objects.create(
+            category=self.area.category, scope=scope, role=r2, denies=["content.publish"]
+        )
+        self.assertIn("content.publish", access.resolve(self.student, self.area)["permissions"])
+        Overwrite.objects.create(
+            category=self.area.category, scope=scope, member=self.student, denies=["content.publish"]
+        )
+        self.assertNotIn("content.publish", access.resolve(self.student, self.area)["permissions"])
+
+    def test_expired_assignment_and_scoped_write(self):
+        batch = Batch.objects.first()
+        scope = Scope.objects.get(batch=batch)
+        area = Area.objects.create(name="Batch messages", category=self.area.category, scope=scope)
+        role = Role.objects.create(name="Batch poster", capabilities=["content.write"])
+        assignment = Assignment.objects.create(
+            user=self.student, role=role, scope=scope, assigned_by=self.owner, reason="Test"
+        )
+        self.assertIn("content.write", access.resolve(self.student, area)["permissions"])
+        self.assertNotIn("content.write", access.resolve(self.student, self.area)["permissions"])
+        assignment.ends = timezone.now() - timedelta(seconds=1)
+        assignment.save()
+        self.assertNotIn("content.write", access.resolve(self.student, area)["permissions"])
+
+    def test_login_requires_csrf(self):
+        c = Client(enforce_csrf_checks=True)
+        self.assertEqual(
+            c.post(
+                "/api/login", {"username": "student", "password": "anything"}, content_type="application/json"
+            ).status_code,
+            403,
+        )
+        c.get("/api/session")
+        self.assertEqual(
+            c.post(
+                "/api/login",
+                {"username": "student", "password": "anything"},
+                content_type="application/json",
+                HTTP_X_CSRFTOKEN=c.cookies["csrftoken"].value,
+            ).status_code,
+            400,
+        )
+
+    def test_private_cache_and_meet_link_not_public(self):
+        self.assertIn("no-store", self.client_for(self.student).get("/api/inbox")["Cache-Control"])
+        Meeting.objects.create(
+            title="Private viva",
+            area=self.area,
+            organizer=self.owner,
+            starts=timezone.now(),
+            join_uri="https://meet.google.com/abc-defg-hij",
+            status="linked",
+        )
+        self.assertEqual(Client().get("/api/meetings").status_code, 403)
+        listing = self.client_for(self.student).get("/api/meetings").json()
+        self.assertNotIn("join_uri", listing[0])
+
+    def test_unscanned_file_is_private_and_blocks_publish(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from portal.files import store, download
+
+        r = self.create_revision()
+        upload = store(self.publisher, SimpleUploadedFile("guidance.pdf", b"%PDF-1.4 test"), revision=r)
+        self.assertEqual(upload.scan, "quarantined")
+        with self.assertRaises(ValidationError):
+            publishing.transition(self.publisher, r, "publish")
+        with self.assertRaises(PermissionDenied):
+            download(self.student, upload)
+
+    def test_email_test_transport_and_retry_idempotence(self):
+        call_command("deliver_notifications", verbosity=0)
+        count = DeliveryAttempt.objects.count()
+        self.assertGreater(count, 0)
+        call_command("deliver_notifications", verbosity=0)
+        self.assertEqual(DeliveryAttempt.objects.count(), count)
+
+    def test_non_owner_cannot_grant_admin_or_edit_own_role(self):
+        role = Role.objects.get(name="Publishing team")
+        role.capabilities = ["roles.manage", "roles.assign", "content.write"]
+        role.save()
+        with self.assertRaises(PermissionDenied):
+            access.save_role(
+                self.publisher,
+                {
+                    "scope_id": 1,
+                    "name": role.name,
+                    "rank": 1,
+                    "capabilities": ["administrator"],
+                    "reason": "Escalate",
+                },
+                role.pk,
+            )
+        with self.assertRaises(PermissionDenied):
+            access.assign_role(
+                self.publisher,
+                {
+                    "scope_id": 1,
+                    "role_id": role.pk,
+                    "user_id": self.publisher.pk,
+                    "starts": timezone.now(),
+                    "reason": "Self grant",
+                },
+            )
+
+    def test_anonymous_report_never_returns_individual_answers(self):
+        poll = Poll.objects.get(mode="anonymous")
+        polls.vote(self.student, poll, 0)
+        response = self.client_for(self.owner).get(f"/api/reports/poll/{poll.pk}").json()
+        self.assertTrue(any(person["voted"] for person in response["people"]))
+        self.assertNotIn("answers", response)
+        self.assertTrue(response["aggregate"]["suppressed"])
+
+    def test_replaced_form_version_cannot_receive_new_answers(self):
+        from portal.models import FormVersion
+
+        old = FormVersion.objects.first()
+        newer = FormVersion.objects.create(
+            form=old.form, number=2, schema=old.schema, published=True, deadline=old.deadline
+        )
+        newer.audience.set(old.audience.all())
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, old, {"project_name": "Old version", "progress": "Research"})
+        listing = self.client_for(self.student).get("/api/forms").json()
+        self.assertEqual([f["version_id"] for f in listing], [newer.pk])
+
+    def test_private_response_upload_never_becomes_public(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from portal.files import store
+
+        version = FormVersion.objects.first()
+        upload = store(
+            self.student, SimpleUploadedFile("response.pdf", b"%PDF-1.4 private"), form_version=version
+        )
+        # Simulate scanner outcome to exercise authorization, not scanner integration.
+        upload.scan = "clean"
+        upload.save()
+        self.assertEqual(Client().get(f"/api/files/{upload.pk}").status_code, 403)
+        self.assertEqual(self.client_for(self.student2).get(f"/api/files/{upload.pk}").status_code, 403)
+        self.assertEqual(self.client_for(self.student).get(f"/api/files/{upload.pk}").status_code, 200)
+
+    def test_category_rules_exemption_and_daily_reminders(self):
+        c = self.client_for(self.owner)
+        self.assertEqual(
+            c.post(
+                "/api/notification-rules",
+                {"category_id": self.area.category_id, "rule": "optional", "reason": "Local test"},
+                content_type="application/json",
+            ).status_code,
+            200,
+        )
+        recipient = Recipient.objects.get(revision=self.rev, user=self.student)
+        self.assertEqual(
+            c.post(
+                "/api/recipient-exemption",
+                {"recipient_id": recipient.pk, "reason": "Equivalent requirement completed"},
+                content_type="application/json",
+            ).status_code,
+            200,
+        )
+        call_command("queue_reminders", verbosity=0)
+        count = Outbox.objects.filter(reason__startswith="reminder:").count()
+        self.assertEqual(count, 1)
+        call_command("queue_reminders", verbosity=0)
+        self.assertEqual(Outbox.objects.filter(reason__startswith="reminder:").count(), count)
+
+    def test_timetable_capability_does_not_allow_general_announcements(self):
+        role = Role.objects.create(
+            name="Timetable editor", capabilities=["content.timetable.write", "content.timetable.publish"]
+        )
+        Assignment.objects.create(
+            user=self.student,
+            role=role,
+            scope=self.global_scope,
+            assigned_by=self.owner,
+            reason="Limited timetable responsibility",
+        )
+        c = self.client_for(self.student)
+        body = {
+            "area_id": self.area.pk,
+            "title": "Schedule update",
+            "body": "Classes at 9 AM.",
+            "summary": "Schedule",
+            "kind": "timetable",
+        }
+        response = c.post("/api/posts", body, content_type="application/json")
+        self.assertEqual(response.status_code, 201)
+        revision_id = response.json()["revision_id"]
+        self.assertEqual(
+            c.post(f"/api/revisions/{revision_id}/publish", {}, content_type="application/json").status_code,
+            200,
+        )
+        self.assertEqual(
+            c.post("/api/posts", {**body, "kind": "general"}, content_type="application/json").status_code,
+            403,
+        )
+
+    def test_assignment_revocation_removes_permissions_without_erasing_history(self):
+        assignment = Assignment.objects.get(user=self.publisher)
+        self.assertTrue(access.content_allowed(self.publisher, "write", self.area, "general"))
+        access.revoke_assignment(self.owner, assignment, "Responsibility changed")
+        access.revoke_assignment(self.owner, assignment, "Retry")
+        self.assertFalse(access.content_allowed(self.publisher, "write", self.area, "general"))
+        self.assertTrue(Assignment.objects.filter(pk=assignment.pk).exists())
+        response = self.client_for(self.owner).get("/api/roles").json()
+        self.assertNotIn(assignment.pk, [a["id"] for a in response["assignments"]])
+
+    def test_form_titles_are_saved_per_version(self):
+        version = FormVersion.objects.first()
+        new_title = "Revised checkpoint request"
+        response = self.client_for(self.owner).post(
+            "/api/forms",
+            {
+                "form_id": version.form_id,
+                "area_id": version.form.area_id,
+                "title": new_title,
+                "schema": version.schema,
+                "deadline": version.deadline.isoformat(),
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        revised = FormVersion.objects.get(pk=response.json()["version_id"])
+        self.assertEqual(revised.title, new_title)
+        from portal.api import form_data
+
+        self.assertEqual(form_data(revised, self.student)["title"], new_title)
+        self.assertNotEqual(form_data(version, self.student)["title"], new_title)

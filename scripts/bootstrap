@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+if [ "$(uname)" = Darwin ]; then
+  case "$PWD" in /Volumes/Shared/*) mount | grep -q ' on /Volumes/Shared ' || exit 1;; *) echo 'Keep this checkout and builds on mounted /Volumes/Shared.' >&2; exit 1;; esac
+  export UV_CACHE_DIR=/Volumes/Shared/academic-portal-cache/uv
+  export npm_config_cache=/Volumes/Shared/academic-portal-cache/npm
+fi
+command -v uv >/dev/null
+command -v node >/dev/null
+python3 - <<'PY'
+from pathlib import Path
+import secrets
+p=Path('.env')
+if not p.exists():
+    p.write_text(Path('.env.example').read_text().replace('replace-with-a-long-random-development-secret',secrets.token_urlsafe(48)))
+    p.chmod(0o600)
+Path('.runtime/tmp').mkdir(parents=True,exist_ok=True)
+PY
+uv sync --locked
+(cd frontend && npm ci --no-audit --no-fund)
+scripts/manage migrate
+scripts/manage check
+printf '%s\n' 'Installed. Run scripts/manage seed_demo for synthetic data, then scripts/dev.'

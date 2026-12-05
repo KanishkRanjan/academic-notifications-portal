@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+.venv/bin/ruff check backend
+.venv/bin/ruff format --check backend
+scripts/manage makemigrations --check --dry-run
+scripts/manage check
+scripts/manage test backend/tests --verbosity 1
+cd frontend
+npm run typecheck
+npm run build

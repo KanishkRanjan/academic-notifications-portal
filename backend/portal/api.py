@@ -1,0 +1,719 @@
+import csv
+import io
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
+from django.db import transaction, IntegrityError
+from django.http import HttpResponse
+from django.middleware.csrf import get_token
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from django.views.decorators.csrf import csrf_protect
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from . import access, publishing, roster, forms, polls, files
+from .models import (
+    Area,
+    Scope,
+    Category,
+    ContentItem,
+    Revision,
+    Recipient,
+    Preference,
+    Form,
+    FormVersion,
+    Submission,
+    Poll,
+    Participation,
+    Role,
+    Assignment,
+    Student,
+    Batch,
+    RosterOperation,
+    Upload,
+    Meeting,
+    Audit,
+    Outbox,
+)
+
+
+def moment(value, default=None):
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValidationError("Expected an ISO date and time.")
+    result = parse_datetime(value)
+    if result is None or timezone.is_naive(result):
+        raise ValidationError("Use an ISO date and time with a timezone.")
+    return result
+
+
+def signed_in(request):
+    if not request.user.is_authenticated:
+        raise PermissionDenied("Sign in to continue.")
+
+
+def text(data, key, max_length=200):
+    value = data.get(key, "")
+    if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+        raise ValidationError(f"{key} requires 1–{max_length} characters.")
+    return value.strip()
+
+
+def number(value):
+    if type(value) is not int:
+        raise ValidationError("Expected an integer ID.")
+    return value
+
+
+def area_for(request, data, capability):
+    area = get_object_or_404(Area, pk=number(data.get("area_id")))
+    access.require(request.user, capability, area)
+    return area
+
+
+def current_items():
+    return ContentItem.objects.filter(withdrawn=False).select_related("area__scope", "area__category")
+
+
+def revision_data(revision, request, detail=False):
+    item = revision.item
+    record = (
+        Recipient.objects.filter(revision=revision, user_id=request.user.pk).first()
+        if request.user.is_authenticated
+        else None
+    )
+    result = {
+        "id": item.pk,
+        "revision_id": revision.pk,
+        "number": revision.number,
+        "kind": item.kind,
+        "title": revision.title,
+        "body": revision.body,
+        "summary": revision.summary,
+        "area_id": item.area_id,
+        "area": item.area.name,
+        "audience": item.area.scope.name,
+        "category_id": item.area.category_id,
+        "category": item.area.category.name,
+        "author": revision.author.get_full_name() or revision.author.username,
+        "effective_at": revision.effective_at.isoformat(),
+        "published_at": revision.published_at.isoformat() if revision.published_at else None,
+        "acknowledgement": revision.acknowledgement,
+        "mandatory": revision.mandatory,
+        "acknowledged": bool(record and record.acknowledged_at),
+        "eligible": bool(record),
+        "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "state": revision.state,
+    }
+    if detail:
+        current = publishing.operative(item)
+        result.update(
+            links=revision.links,
+            current_revision=current.pk if current else None,
+            historical=not current or current.pk != revision.pk,
+            history=[
+                {
+                    "id": r.pk,
+                    "number": r.number,
+                    "summary": r.summary,
+                    "effective_at": r.effective_at.isoformat(),
+                    "author": r.author.get_full_name() or r.author.username,
+                }
+                for r in item.revisions.filter(state="published", effective_at__lte=timezone.now()).order_by(
+                    "-number"
+                )
+            ],
+            attachments=[
+                {"id": str(u.pk), "filename": u.filename, "mime": u.mime, "scan": u.scan}
+                for u in revision.attachments.all()
+            ],
+        )
+    return result
+
+
+def allowed_forms(request):
+    return [
+        v
+        for v in FormVersion.objects.filter(published=True).select_related("form__area")
+        if not FormVersion.objects.filter(form=v.form, published=True, number__gt=v.number).exists()
+        and (
+            v.audience.filter(pk=request.user.pk).exists()
+            or "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
+        )
+    ]
+
+
+def form_data(version, user):
+    submission = Submission.objects.filter(version=version, user=user).first()
+    return {
+        "id": version.form_id,
+        "version_id": version.pk,
+        "number": version.number,
+        "title": version.title or version.form.title,
+        "area_id": version.form.area_id,
+        "audience": version.form.area.scope.name,
+        "schema": version.schema,
+        "published": version.published,
+        "deadline": version.deadline.isoformat(),
+        "editable": version.editable,
+        "submitted": bool(submission),
+        "receipt": str(submission.pk) if submission else None,
+    }
+
+
+def poll_data(poll, user):
+    return {
+        "id": poll.pk,
+        "title": poll.title,
+        "area_id": poll.area_id,
+        "audience": poll.area.scope.name,
+        "options": poll.options,
+        "mode": poll.mode,
+        "deadline": poll.deadline.isoformat(),
+        "opened": poll.opened,
+        "threshold": poll.threshold,
+        "voted": Participation.objects.filter(poll=poll, user=user).exists(),
+    }
+
+
+def safe_csv(rows):
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    for row in rows:
+        writer.writerow(
+            ["'" + str(v) if str(v).lstrip().startswith(("=", "+", "-", "@")) else str(v) for v in row]
+        )
+    response = HttpResponse(stream.getvalue(), content_type="text/csv")
+    response["Content-Disposition"] = 'attachment; filename="report.csv"'
+    return response
+
+
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def dispatch(request, route=""):
+    try:
+        return handle(request, route.strip("/"))
+    except (ObjectDoesNotExist, ValueError, TypeError, KeyError):
+        return Response({"detail": "Invalid or missing request data."}, status=400)
+    except IntegrityError:
+        return Response({"detail": "This operation conflicts with an existing record."}, status=409)
+
+
+def handle(request, route):
+    method = request.method
+    data = request.data if method == "POST" else {}
+    if route == "session" and method == "GET":
+        user = request.user
+        return Response(
+            {
+                "csrf": get_token(request._request),
+                "user": {
+                    "id": user.pk,
+                    "name": user.get_full_name() or user.username,
+                    "username": user.username,
+                }
+                if user.is_authenticated
+                else None,
+                "areas": [
+                    {
+                        "id": a.pk,
+                        "name": a.name,
+                        "scope": a.scope.name,
+                        "category_id": a.category_id,
+                        "permissions": access.resolve(user, a)["permissions"],
+                    }
+                    for a in Area.objects.select_related("scope", "category")
+                ],
+                "categories": list(Category.objects.values("id", "name", "notification_rule")),
+                "integrations": {
+                    "email": "local file transport"
+                    if "filebased" in __import__("django.conf", fromlist=["settings"]).settings.EMAIL_BACKEND
+                    else "configured SMTP; delivery unverified",
+                    "meet": "not configured",
+                },
+            }
+        )
+    if route == "login" and method == "POST":
+        # DRF's session authentication omits CSRF for anonymous users. Protect login explicitly.
+        @csrf_protect
+        def login_view(raw):
+            user = authenticate(request, username=data.get("username", ""), password=data.get("password", ""))
+            if user is None:
+                return Response({"detail": "Incorrect username or password."}, status=400)
+            login(request, user)
+            return Response({"ok": True})
+
+        return login_view(request._request)
+    if route == "logout" and method == "POST":
+        signed_in(request)
+        logout(request)
+        return Response({"ok": True})
+    if route == "public/posts" and method == "GET":
+        results = []
+        query = request.query_params.get("q", "").lower()
+        kind = request.query_params.get("kind", "")
+        area = request.query_params.get("area", "")
+        for item in current_items():
+            rev = publishing.operative(item)
+            if (
+                rev
+                and (not kind or item.kind == kind)
+                and (not area or str(item.area_id) == area)
+                and (not query or query in (rev.title + " " + rev.body).lower())
+            ):
+                results.append(revision_data(rev, request))
+        return Response(sorted(results, key=lambda r: r["published_at"] or "", reverse=True))
+    parts = route.split("/")
+    if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
+        item = get_object_or_404(current_items(), pk=parts[2])
+        rev_id = request.query_params.get("revision")
+        rev = (
+            get_object_or_404(item.revisions, state="published", effective_at__lte=timezone.now(), pk=rev_id)
+            if rev_id
+            else publishing.operative(item)
+        )
+        if not rev:
+            return Response({"detail": "No published revision."}, status=404)
+        return Response(revision_data(rev, request, True))
+    if len(parts) == 2 and parts[0] == "files" and method == "GET":
+        return files.download(request.user, get_object_or_404(Upload, pk=parts[1]))
+    signed_in(request)
+    if route == "workspace" and method == "GET":
+        revisions = [
+            revision_data(r, request)
+            for r in Revision.objects.select_related(
+                "item__area__scope", "item__area__category", "author"
+            ).exclude(state="published")
+            if any(
+                access.content_allowed(request.user, action, r.item.area, r.item.kind)
+                for action in ["write", "review", "approve", "publish"]
+            )
+        ]
+        versions = [
+            form_data(v, request.user)
+            for v in FormVersion.objects.select_related("form__area__scope")
+            if "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
+        ]
+        return Response({"drafts": revisions, "forms": versions})
+    if route == "inbox" and method == "GET":
+        return Response(
+            [
+                revision_data(r.revision, request)
+                for r in Recipient.objects.filter(
+                    user=request.user,
+                    inbox=True,
+                    revision__effective_at__lte=timezone.now(),
+                    revision__item__withdrawn=False,
+                )
+                .select_related("revision__item__area__scope", "revision__item__area__category")
+                .order_by("-pk")
+            ]
+        )
+    if route == "preferences":
+        if method == "GET":
+            return Response(
+                list(Preference.objects.filter(user=request.user).values("category_id", "inbox", "email"))
+            )
+        cat = get_object_or_404(Category, pk=number(data.get("category_id")))
+        if type(data.get("inbox")) is not bool or type(data.get("email")) is not bool:
+            raise ValidationError("Choose inbox and email settings.")
+        Preference.objects.update_or_create(
+            user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
+        )
+        return Response({"ok": True})
+    if route == "posts" and method == "POST":
+        area = get_object_or_404(Area, pk=number(data.get("area_id")))
+        values = {
+            **data,
+            "area": area,
+            "title": text(data, "title"),
+            "body": text(data, "body", 50000),
+            "summary": text(data, "summary", 500),
+            "effective_at": moment(data.get("effective_at"), timezone.now()),
+            "deadline": moment(data.get("deadline")),
+        }
+        if values.get("kind") not in {"general", "subject", "exam", "policy", "timetable"}:
+            raise ValidationError("Invalid content type.")
+        for field in ["acknowledgement", "mandatory"]:
+            if type(values.get(field, False)) is not bool:
+                raise ValidationError("Flags must be boolean.")
+        item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
+        rev = publishing.write_revision(request.user, values, item)
+        return Response({"id": rev.item_id, "revision_id": rev.pk}, status=201)
+    if len(parts) == 3 and parts[0] == "revisions" and method == "POST":
+        rev = get_object_or_404(Revision, pk=parts[1])
+        action = parts[2]
+        if action in {"review", "approve", "publish"}:
+            publishing.transition(request.user, rev, action)
+        elif action == "acknowledge":
+            publishing.acknowledge(request.user, rev)
+        elif action == "open":
+            Recipient.objects.filter(
+                revision=rev,
+                user=request.user,
+                opened_at=None,
+                revision__state="published",
+                revision__effective_at__lte=timezone.now(),
+            ).update(opened_at=timezone.now())
+        elif action == "upload":
+            access.require_content(request.user, "write", rev.item.area, rev.item.kind)
+            if rev.state != "draft":
+                raise ValidationError("Only draft attachments may change.")
+            upload = files.store(request.user, request.FILES["file"], revision=rev)
+            return Response({"id": str(upload.pk), "scan": upload.scan})
+        else:
+            raise ValidationError("Unknown revision action.")
+        return Response({"ok": True})
+    if route == "forms" and method == "GET":
+        return Response([form_data(v, request.user) for v in allowed_forms(request)])
+    if route == "forms" and method == "POST":
+        area = area_for(request, data, "form.manage")
+        schema = forms.validate_schema(data.get("schema"))
+        with transaction.atomic():
+            access.lock_portal()
+            form = (
+                get_object_or_404(Form, pk=number(data["form_id"]))
+                if data.get("form_id")
+                else Form.objects.create(title=text(data, "title"), area=area, author=request.user)
+            )
+            access.require(request.user, "form.manage", form.area)
+            previous = form.versions.order_by("-number").first()
+            version = FormVersion.objects.create(
+                form=form,
+                title=text(data, "title"),
+                number=previous.number + 1 if previous else 1,
+                schema=schema,
+                deadline=moment(data.get("deadline")),
+                editable=data.get("editable") is True,
+            )
+            access.audit(request.user, "form.version", version.pk)
+        return Response({"id": form.pk, "version_id": version.pk}, status=201)
+    if len(parts) >= 3 and parts[0] == "forms" and method == "POST":
+        version = get_object_or_404(FormVersion, pk=parts[1])
+        if parts[2] == "publish":
+            access.require(request.user, "form.manage", version.form.area)
+            with transaction.atomic():
+                access.lock_portal()
+                version = FormVersion.objects.select_for_update().get(pk=version.pk)
+                if not version.published:
+                    if version.deadline <= timezone.now():
+                        raise ValidationError("Choose a future deadline.")
+                    version.audience.set(publishing.audience(version.form.area.scope).keys())
+                    version.published = True
+                    version.save()
+            return Response({"ok": True})
+        if parts[2] == "submit":
+            result = forms.submit(request.user, version, data.get("answers"))
+            return Response({"receipt": str(result.pk)})
+        if parts[2] == "upload":
+            if (
+                not version.published
+                or version.deadline <= timezone.now()
+                or not version.audience.filter(pk=request.user.pk).exists()
+            ):
+                raise PermissionDenied("You cannot upload to this form.")
+            upload = files.store(request.user, request.FILES["file"], form_version=version)
+            return Response({"id": str(upload.pk), "scan": upload.scan})
+    if route == "polls" and method == "GET":
+        return Response(
+            [
+                poll_data(p, request.user)
+                for p in Poll.objects.filter(opened=True).select_related("area__scope")
+                if p.audience.filter(pk=request.user.pk).exists()
+                or "poll.manage" in access.resolve(request.user, p.area)["permissions"]
+            ]
+        )
+    if route == "polls" and method == "POST":
+        area = area_for(request, data, "poll.manage")
+        options = data.get("options")
+        if (
+            data.get("mode") not in {"identified", "anonymous"}
+            or not isinstance(options, list)
+            or not 2 <= len(options) <= 20
+            or any(not isinstance(o, str) or not o.strip() or len(o) > 200 for o in options)
+            or len(set(options)) != len(options)
+        ):
+            raise ValidationError("Choose a mode and 2–20 unique options.")
+        deadline = moment(data.get("deadline"))
+        if not deadline or deadline <= timezone.now():
+            raise ValidationError("Choose a future deadline.")
+        with transaction.atomic():
+            access.lock_portal()
+            poll = Poll.objects.create(
+                title=text(data, "title"),
+                area=area,
+                author=request.user,
+                mode=data["mode"],
+                options=options,
+                deadline=deadline,
+                opened=True,
+                threshold=5,
+            )
+            poll.audience.set(publishing.audience(area.scope).keys())
+        return Response({"id": poll.pk}, status=201)
+    if len(parts) == 3 and parts[0] == "polls":
+        poll = get_object_or_404(Poll, pk=parts[1])
+        if parts[2] == "vote" and method == "POST":
+            polls.vote(request.user, poll, data.get("choice"))
+            return Response({"ok": True})
+        if parts[2] == "results" and method == "GET":
+            if not poll.audience.filter(pk=request.user.pk).exists():
+                access.require(request.user, "poll.answers", poll.area)
+            return Response(polls.aggregate(poll))
+    if route == "notification-rules" and method == "POST":
+        access.require(request.user, "notification.rules.manage", scope=Scope.objects.get(pk=1))
+        category = get_object_or_404(Category, pk=number(data.get("category_id")))
+        rule = data.get("rule")
+        if rule not in {"inherit", "forced", "choice", "optional"}:
+            raise ValidationError("Unknown category notification rule.")
+        category.notification_rule = rule
+        category.save(update_fields=["notification_rule"])
+        access.audit(request.user, "notification.rule", category.pk, text(data, "reason", 500))
+        return Response({"ok": True})
+    if route == "area-sync" and method == "POST":
+        area = area_for(request, data, "overwrites.manage")
+        if type(data.get("synced")) is not bool:
+            raise ValidationError("Choose synchronized or independent permissions.")
+        area.synced = data["synced"]
+        area.save(update_fields=["synced"])
+        access.audit(request.user, "area.sync", area.pk, text(data, "reason", 500))
+        return Response({"ok": True})
+    if route == "recipient-exemption" and method == "POST":
+        recipient = get_object_or_404(Recipient, pk=number(data.get("recipient_id")))
+        access.require_content(
+            request.user, "reports", recipient.revision.item.area, recipient.revision.item.kind
+        )
+        recipient.exempt_reason = text(data, "reason", 500)
+        recipient.save(update_fields=["exempt_reason"])
+        access.audit(request.user, "recipient.exempt", recipient.pk, recipient.exempt_reason)
+        return Response({"ok": True})
+    if route == "notification-retry" and method == "POST":
+        row = get_object_or_404(Outbox, pk=number(data.get("outbox_id")))
+        access.require(request.user, "notification.retry", row.recipient.revision.item.area)
+        if row.status != "failed":
+            raise ValidationError("Only failed deliveries may be retried.")
+        row.status = "retry"
+        row.next_attempt = timezone.now()
+        row.save(update_fields=["status", "next_attempt"])
+        access.audit(request.user, "notification.retry", row.pk, text(data, "reason", 500))
+        return Response({"ok": True})
+    if route == "roles":
+        access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
+        if method == "GET":
+            return Response(
+                {
+                    "roles": list(Role.objects.values("id", "name", "rank", "capabilities", "baseline")),
+                    "capabilities": sorted(access.CAPABILITIES),
+                    "scopes": list(Scope.objects.values("id", "name")),
+                    "users": list(
+                        User.objects.filter(is_active=True).values(
+                            "id", "username", "first_name", "last_name"
+                        )
+                    ),
+                    "assignments": list(
+                        Assignment.objects.filter(revoked_at=None).values(
+                            "id", "user_id", "role_id", "scope_id", "starts", "ends"
+                        )
+                    ),
+                }
+            )
+        role = access.save_role(request.user, data, data.get("id"))
+        return Response({"id": role.pk})
+    if route == "assignments/revoke" and method == "POST":
+        assignment = get_object_or_404(Assignment, pk=number(data.get("id")))
+        access.revoke_assignment(request.user, assignment, text(data, "reason", 500))
+        return Response({"ok": True})
+    if route == "assignments" and method == "POST":
+        values = {
+            **data,
+            "starts": moment(data.get("starts"), timezone.now()),
+            "ends": moment(data.get("ends")),
+        }
+        result = access.assign_role(request.user, values)
+        return Response({"id": result.pk})
+    if route == "permissions" and method == "GET":
+        area = get_object_or_404(Area, pk=request.query_params.get("area"))
+        target = request.user
+        if request.query_params.get("user"):
+            access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
+            target = get_object_or_404(User, pk=request.query_params["user"])
+        return Response(access.resolve(target, area))
+    if route == "overwrites" and method == "POST":
+        area = area_for(request, data, "overwrites.manage")
+        result = access.set_overwrite(request.user, area, {**data, "expires": moment(data.get("expires"))})
+        return Response({"id": result.pk})
+    if route == "roster" and method == "GET":
+        access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
+        return Response(
+            {
+                "students": [
+                    {
+                        "id": s.pk,
+                        "name": s.user.get_full_name() or s.user.username,
+                        "registration": s.registration,
+                        "batch": str(m.batch)
+                        if (m := roster.current_membership(s, timezone.now()))
+                        else None,
+                    }
+                    for s in Student.objects.select_related("user")
+                ],
+                "batches": [
+                    {"id": b.pk, "name": str(b)} for b in Batch.objects.select_related("year", "period")
+                ],
+            }
+        )
+    if route == "roster/preview" and method == "POST":
+        import uuid
+
+        result = roster.prepare(
+            request.user, uuid.UUID(data["operation_id"]), data["moves"], moment(data.get("at"))
+        )
+        return Response({"id": str(result.pk), "payload": result.payload, "confirmed": result.confirmed})
+    if route == "roster/confirm" and method == "POST":
+        result = roster.confirm(request.user, get_object_or_404(RosterOperation, pk=data["operation_id"]))
+        return Response({"confirmed": result.confirmed})
+    if len(parts) == 3 and parts[0] == "reports" and method == "GET":
+        if parts[1] == "content":
+            rev = get_object_or_404(Revision, pk=parts[2])
+            access.require_content(request.user, "reports", rev.item.area, rev.item.kind)
+            return Response(
+                {
+                    "recipients": list(
+                        rev.recipients.values(
+                            "id", "user__username", "opened_at", "acknowledged_at", "exempt_reason"
+                        )
+                    ),
+                    "outbox": list(
+                        Outbox.objects.filter(recipient__revision=rev).values(
+                            "id", "recipient_id", "status", "attempts", "error"
+                        )
+                    ),
+                }
+            )
+        if parts[1] == "poll":
+            poll = get_object_or_404(Poll, pk=parts[2])
+            access.require(request.user, "poll.participation", poll.area)
+            voters = set(poll.participation_set.values_list("user_id", flat=True))
+            people = [
+                {"id": u.pk, "username": u.username, "voted": u.pk in voters} for u in poll.audience.all()
+            ]
+            response = {"mode": poll.mode, "people": people}
+            if "poll.answers" in access.resolve(request.user, poll.area)["permissions"]:
+                response["aggregate"] = polls.aggregate(poll)
+                if poll.mode == "identified":
+                    from .models import IdentifiedAnswer
+
+                    response["answers"] = list(
+                        IdentifiedAnswer.objects.filter(participation__poll=poll).values(
+                            "participation__user__username", "choice"
+                        )
+                    )
+            return Response(response)
+    if route == "reports" and method == "GET":
+        reports = []
+        for rev in Revision.objects.filter(state="published").select_related("item__area"):
+            if not access.content_allowed(request.user, "reports", rev.item.area, rev.item.kind):
+                continue
+            records = rev.recipients.all()
+            reports.append(
+                {
+                    "revision_id": rev.pk,
+                    "title": rev.title,
+                    "number": rev.number,
+                    "recipients": records.count(),
+                    "opened": records.exclude(opened_at=None).count(),
+                    "acknowledged": records.exclude(acknowledged_at=None).count(),
+                    "pending": records.filter(acknowledged_at=None, exempt_reason="").count()
+                    if rev.acknowledgement
+                    else 0,
+                    "failed_email": Outbox.objects.filter(recipient__revision=rev, status="failed").count(),
+                }
+            )
+        return Response(reports)
+    if route == "audit" and method == "GET":
+        if not access.is_owner(request.user):
+            raise PermissionDenied("Only the portal owner can inspect the global audit log.")
+        return Response(
+            list(
+                Audit.objects.order_by("-pk").values(
+                    "id", "actor__username", "action", "target", "reason", "at"
+                )[:200]
+            )
+        )
+    if len(parts) == 3 and parts[0] == "export" and method == "GET":
+        if parts[1] == "content":
+            rev = get_object_or_404(Revision, pk=parts[2])
+            access.require_content(request.user, "export", rev.item.area, rev.item.kind)
+            return safe_csv(
+                [["Student", "Opened at", "Acknowledged at", "Exemption"]]
+                + [
+                    [r.user.username, r.opened_at or "", r.acknowledged_at or "", r.exempt_reason]
+                    for r in rev.recipients.select_related("user")
+                ]
+            )
+        if parts[1] == "form":
+            version = get_object_or_404(FormVersion, pk=parts[2])
+            access.require(request.user, "form.export", version.form.area)
+            import json
+
+            return safe_csv(
+                [["Student", "Receipt", "Answers"]]
+                + [
+                    [s.user.username, s.pk, json.dumps(s.revisions.latest("at").data)]
+                    for s in version.submission_set.select_related("user")
+                ]
+            )
+        if parts[1] == "poll":
+            poll = get_object_or_404(Poll, pk=parts[2])
+            access.require(request.user, "poll.export", poll.area)
+            # Anonymous exports contain participation only, never answer-level records.
+            rows = [["Student", "Participated"]]
+            for user in poll.audience.all():
+                rows.append([user.username, Participation.objects.filter(poll=poll, user=user).exists()])
+            return safe_csv(rows)
+    if route == "meetings" and method == "GET":
+        return Response(
+            [
+                {
+                    "id": m.pk,
+                    "title": m.title,
+                    "starts": m.starts.isoformat(),
+                    "status": m.status,
+                    "area_id": m.area_id,
+                }
+                for m in Meeting.objects.select_related("area")
+                if request.user.pk in publishing.audience(m.area.scope)
+                or "meeting.manage" in access.resolve(request.user, m.area)["permissions"]
+            ]
+        )
+    if route == "meetings" and method == "POST":
+        area = area_for(request, data, "meeting.create")
+        from urllib.parse import urlparse
+
+        url = data.get("join_uri", "")
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "meet.google.com"
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValidationError("Use a valid https://meet.google.com meeting link.")
+        meeting = Meeting.objects.create(
+            title=text(data, "title"),
+            starts=moment(data.get("starts")),
+            area=area,
+            organizer=request.user,
+            join_uri=url,
+            status="linked",
+        )
+        return Response({"id": meeting.pk})
+    if len(parts) == 3 and parts[0] == "meetings" and parts[2] == "join" and method == "POST":
+        meeting = get_object_or_404(Meeting, pk=parts[1])
+        if request.user.pk not in publishing.audience(meeting.area.scope):
+            access.require(request.user, "meeting.manage", meeting.area)
+        return Response({"url": meeting.join_uri})
+    return Response({"detail": "Endpoint not found."}, status=404)

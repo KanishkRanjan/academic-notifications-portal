@@ -1,0 +1,201 @@
+import hashlib
+import json
+from urllib.parse import urlparse
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from .access import audit, lock_portal, require, require_content
+from .models import Approval, ContentItem, Enrolment, Membership, Outbox, Preference, Recipient, Revision
+
+
+def audience(scope, at=None):
+    at = at or timezone.now()
+    memberships = (
+        Membership.objects.filter(
+            starts__lte=at, status__in=["active", "repeat"], student__user__is_active=True
+        )
+        .filter(Q(ends__isnull=True) | Q(ends__gt=at))
+        .select_related("student", "batch")
+    )
+    if scope.batch_id:
+        memberships = memberships.filter(batch_id=scope.batch_id)
+    if scope.year_id:
+        memberships = memberships.filter(batch__year_id=scope.year_id)
+    if scope.period_id:
+        memberships = memberships.filter(batch__period_id=scope.period_id)
+    if scope.offering_id:
+        ids = (
+            Enrolment.objects.filter(offering_id=scope.offering_id, starts__lte=at)
+            .filter(Q(ends__isnull=True) | Q(ends__gt=at))
+            .values_list("student_id", flat=True)
+        )
+        memberships = memberships.filter(student_id__in=ids)
+    return {m.student.user_id: m.batch_id for m in memberships}
+
+
+def operative(item, at=None):
+    return (
+        item.revisions.filter(state="published", effective_at__lte=at or timezone.now())
+        .order_by("-effective_at", "-number")
+        .first()
+    )
+
+
+def fingerprint(revision):
+    value = {
+        k: str(getattr(revision, k))
+        for k in [
+            "title",
+            "body",
+            "summary",
+            "effective_at",
+            "deadline",
+            "acknowledgement",
+            "mandatory",
+            "mandatory_reason",
+        ]
+    }
+    value["links"] = revision.links
+    value["area"] = revision.item.area_id
+    value["files"] = sorted(revision.attachments.values_list("digest", flat=True))
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def notification_rule(category):
+    seen = set()
+    while category:
+        if category.pk in seen:
+            raise ValidationError("Category inheritance contains a cycle.")
+        seen.add(category.pk)
+        if category.notification_rule != "inherit":
+            return category.notification_rule
+        category = category.parent
+    return "choice"
+
+
+def validate_links(links):
+    if not isinstance(links, list) or len(links) > 20:
+        raise ValidationError("Use at most 20 links.")
+    for link in links:
+        if (
+            not isinstance(link, str)
+            or len(link) > 2000
+            or urlparse(link).scheme not in {"https", "http"}
+            or not urlparse(link).hostname
+        ):
+            raise ValidationError("Links must be complete HTTP or HTTPS URLs.")
+
+
+@transaction.atomic
+def write_revision(actor, data, item=None):
+    lock_portal()
+    area = item.area if item else data["area"]
+    require_content(actor, "write", area, item.kind if item else data["kind"])
+    if item:
+        item = ContentItem.objects.select_for_update().get(pk=item.pk)
+    else:
+        item = ContentItem.objects.create(title=data["title"], kind=data["kind"], area=area)
+    validate_links(data.get("links", []))
+    revision = Revision(
+        item=item,
+        number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
+        author=actor,
+        **{
+            k: data[k]
+            for k in [
+                "title",
+                "body",
+                "summary",
+                "effective_at",
+                "acknowledgement",
+                "deadline",
+                "mandatory",
+                "mandatory_reason",
+            ]
+            if k in data
+        },
+        links=data.get("links", []),
+    )
+    revision.full_clean(exclude=["fingerprint", "resolved_rule"])
+    revision.save()
+    audit(actor, "revision.create", revision.pk, revision.summary)
+    return revision
+
+
+@transaction.atomic
+def transition(actor, revision, action):
+    lock_portal()
+    revision = Revision.objects.select_for_update().select_related("item__area__category").get(pk=revision.pk)
+    require_content(actor, action, revision.item.area, revision.item.kind)
+    if action == "publish" and revision.state == "published":
+        return revision
+    if action == "review":
+        if revision.state != "draft":
+            raise ValidationError("Only a draft can enter review.")
+        revision.state = "review"
+    elif action == "approve":
+        if revision.state != "review":
+            raise ValidationError("Review the revision before approval.")
+        if revision.author_id == actor.pk:
+            raise ValidationError("Authors cannot approve their own revision, including administrators.")
+        if revision.attachments.exclude(scan="clean").exists():
+            raise ValidationError("All attachments must pass the configured scanner before approval.")
+        revision.fingerprint = fingerprint(revision)
+        Approval.objects.create(revision=revision, approver=actor, fingerprint=revision.fingerprint)
+        revision.state = "approved"
+    else:
+        if revision.item.kind == "policy" and (
+            revision.state != "approved"
+            or not revision.approval_set.filter(fingerprint=fingerprint(revision)).exists()
+        ):
+            raise ValidationError("Publish only an approved exact policy revision.")
+        if revision.attachments.exclude(scan="clean").exists():
+            raise ValidationError("Unscanned or rejected attachments cannot be published.")
+        rule = notification_rule(revision.item.area.category)
+        if revision.mandatory and rule != "forced":
+            require(actor, "notification.mandatory", revision.item.area)
+            if not revision.mandatory_reason.strip():
+                raise ValidationError("A mandatory override needs a reason.")
+        revision.mandatory = revision.mandatory or rule == "forced"
+        revision.resolved_rule = rule
+        revision.state, revision.published_at = "published", timezone.now()
+        revision.fingerprint = fingerprint(revision)
+        targets = audience(revision.item.area.scope)
+        for user_id, batch_id in targets.items():
+            preference = Preference.objects.filter(
+                user_id=user_id, category=revision.item.area.category
+            ).first()
+            recipient = Recipient.objects.create(
+                revision=revision,
+                user_id=user_id,
+                batch_id=batch_id,
+                inbox=revision.mandatory or preference is None or preference.inbox,
+            )
+            if revision.mandatory or preference is None or preference.email:
+                Outbox.objects.create(recipient=recipient)
+        from .files import publish_files
+
+        publish_files(revision)
+    revision.save()
+    audit(actor, f"revision.{action}", revision.pk)
+    return revision
+
+
+@transaction.atomic
+def acknowledge(user, revision):
+    lock_portal()
+    item = ContentItem.objects.select_for_update().get(pk=revision.item_id)
+    if item.withdrawn or revision.state != "published" or operative(item).pk != revision.pk:
+        raise ValidationError("Acknowledge the current operative revision only.")
+    if not revision.acknowledgement:
+        raise ValidationError("This revision does not request acknowledgement.")
+    recipient = Recipient.objects.select_for_update().filter(revision=revision, user=user).first()
+    if not recipient:
+        raise ValidationError("You are not in this publication's recipient snapshot.")
+    if recipient.exempt_reason:
+        raise ValidationError("This obligation is exempt.")
+    if not recipient.acknowledged_at:
+        recipient.acknowledged_at = timezone.now()
+        recipient.save(update_fields=["acknowledged_at"])
+    return recipient

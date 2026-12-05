@@ -1,0 +1,59 @@
+# Architecture
+
+## Runtime boundaries
+
+Next.js serves a client application and forwards development API requests to Django. Published content is fetched from public endpoints. Private requests use the same Django session cookie, explicit CSRF headers and `cache: no-store`. The static frontend shell contains no private data. There is no Next.js database or second identity system.
+
+Django owns PostgreSQL, permissions, publication, recipients, form validation and private downloads. The HTTP boundary parses dates, choices, field schemas and identifiers. Services enforce permissions and transaction rules even when called independently of the frontend. Django Admin is an owner-only, read-only data inspector. Stock user/group editors are removed to prevent them becoming a delegation bypass.
+
+Production configuration puts Caddy in front of both servers and serves collected Django static assets. PostgreSQL and Django have no public port in the supplied Compose file. The container path has not yet been executed here. See OPERATIONS.md.
+
+## Identity and audiences
+
+`Student` is a stable identity. `AdmissionCohort` is the intake. `StudyYear` is the current curricular year. `AcademicPeriod` is the teaching period. `Batch` belongs to a study year and period. `Membership` records effective intervals and exceptions. Subject offerings and effective-dated enrolments are separate records.
+
+Publication records a deduplicated `Recipient` snapshot with the batch at that moment. Forms and polls snapshot eligible people when opened. Moving a student changes future targeting and preserves old denominators, responses and obligations. Roster preview includes the old membership ID and end time; confirmation checks for changes and is idempotent by operation UUID.
+
+Most mutation services currently lock the singleton `PortalState` row. This simple approach serializes conflicting operations in the first version. It is intentionally conservative and must be profiled before a large rollout.
+
+## Permission evaluation
+
+The initial interface uses custom CSS and bundled fonts. No Bootstrap or hosted form service is required.
+
+There are no hard-coded academic board or operations manager roles. Named roles carry capabilities. Assignments add scope and effective dates. One user may have several assignments.
+
+`access.resolve` combines baseline signed-in and applicable role permissions, then applies baseline overwrites, aggregated role overwrites and member overwrites. Allow wins within the same aggregated role stage. Member overwrites run last. Synced areas use category overwrites; independent areas use their own. Rank limits delegation rather than determining content overwrite precedence.
+
+The portal owner and a college-wide Administrator bypass capability checks. Domain invariants still apply. Authors cannot approve their own policy revisions, and anonymous answers do not gain identity joins for administrators. Delegation guards prevent non-owners from changing their own authority, editing equal/higher roles or granting capabilities and scope they do not possess.
+
+## Policies and notifications
+
+`ContentItem` is the stable identity. `Revision` is the version. Public links use `/?post=<item-id>`; deliberate history links add `revision=<revision-id>`. `publishing.operative` selects the latest published version whose effective time has arrived. Drafts and future versions are excluded from public reads and search. Historical pages show a superseded warning and current-policy link.
+
+Policy publication requires an independent approver and a fingerprint of the exact revision, links and file digests. Published content is never updated through a content edit endpoint; edits create a new revision. Admin mutations are disabled. Direct database maintenance can still change records and must be treated as privileged operational access.
+
+Mandatory delivery overrides optional preferences within the posting audience. Category configuration is resolved through inheritance and captured on publication. Existing obligations do not change when configuration later changes.
+
+Outbox records are unique by recipient and delivery reason. The delivery command locks records, records attempts, backs off failures and supports explicit retry. A crash after a provider accepts an email but before the database commits can cause a duplicate email on retry. This is at-least-once delivery, not exactly-once email. An authenticated open is not proof of reading. Acknowledgement records the exact policy version.
+
+## Forms
+
+BuzzForm builder-core supplies immutable field insertion, removal and ordering. The portal supplies the UI, restricted field adapter and renderer. It does not embed the full BuzzForm hosted builder or execute its expression system.
+
+The stored portal schema has `fields`, each containing `id`, `type`, `label`, `required` and optional `options`. The server rejects unknown keys/types and unexpected response fields. It validates choices, finite numbers, dates, checkbox values, required answers and file ownership. Published versions retain their schema, eligibility and responses. Default policy allows one response; the backend also supports editable responses with revisions.
+
+Uploads use UUID storage names outside web roots. Public post files and private response files use different authorization paths. Uploaded files are validated and quarantined. Only a configured scanner can mark them clean. PDFs currently use browser-native preview, not PDF.js.
+
+## Poll privacy
+
+Identified polls link an answer to a participation record. Anonymous-answer polls store participation and answers in separate tables without shared person IDs, tokens or timestamps. Anonymous answer-level records are not exported. Mode is set when opened and has no edit endpoint. Aggregates are withheld until the threshold is reached.
+
+This is application-level separation. Database administrators, transaction observers and people monitoring a very small group may infer answers. It is not cryptographic anonymity. Keep request-body logging off, and do not add timestamps or transaction-level analytics that join participation to anonymous answers.
+
+## Meetings
+
+Meeting notices store a Google Meet link. It is excluded from the listing and returned only through an authenticated, audience-checked join action. The server does not carry video, audio or recordings. Automatic Google API creation, OAuth and attendance import remain unfinished; existing connector models do not imply implemented functionality.
+
+## Granular content capabilities
+
+Broad capabilities such as `content.write` are conveniences for a publishing bundle. Narrow capabilities such as `content.timetable.write` and `content.policy.approve` apply only to that content kind. The same distinction applies to publication, reports and export. `require_content` enforces it at the service boundary. An assignment can be revoked without deleting its history. Resolver queries exclude revoked assignments immediately.

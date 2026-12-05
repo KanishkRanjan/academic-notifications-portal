@@ -1,0 +1,1424 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { z } from "zod";
+import {
+  Bell,
+  BookOpen,
+  CalendarDays,
+  Check,
+  ChevronRight,
+  FileText,
+  GraduationCap,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Megaphone,
+  Menu,
+  Plus,
+  Search,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Users,
+  Vote,
+  X,
+  ExternalLink,
+  BarChart3,
+  History,
+  Inbox,
+  Sparkles,
+} from "lucide-react";
+import {
+  api,
+  contentAllowed,
+  loadSession,
+  sessionSchema,
+  postSchema,
+  detailSchema,
+  formSchema,
+  pollSchema,
+  okSchema,
+  type Session,
+  type Post,
+  type Detail,
+  type PortalForm,
+  type Poll,
+  dateLabel,
+} from "../lib/api";
+import { FormBuilder, ResponseForm } from "../components/forms";
+import {
+  Workspace,
+  AccessManager,
+  RosterManager,
+  Preferences,
+  Reports,
+  Meetings,
+} from "../components/manage";
+
+type View =
+  | "overview"
+  | "general"
+  | "subject"
+  | "exam"
+  | "policy"
+  | "timetable"
+  | "forms"
+  | "polls"
+  | "inbox"
+  | "workspace"
+  | "builder"
+  | "access"
+  | "roster"
+  | "preferences"
+  | "reports"
+  | "meetings";
+const navigation = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "general", label: "Announcements", icon: Megaphone },
+  { id: "subject", label: "Subject updates", icon: BookOpen },
+  { id: "exam", label: "Examinations", icon: GraduationCap },
+  { id: "policy", label: "Policies", icon: ShieldCheck },
+  { id: "timetable", label: "Class card", icon: CalendarDays },
+  { id: "forms", label: "Forms", icon: FileText },
+  { id: "polls", label: "Polls", icon: Vote },
+  { id: "meetings", label: "Meetings", icon: CalendarDays },
+] satisfies { id: View; label: string; icon: typeof Bell }[];
+const kindLabel: Record<string, string> = {
+  general: "General",
+  subject: "Academics",
+  exam: "Examinations",
+  policy: "Policy",
+  timetable: "Class card",
+};
+export default function Portal() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [inbox, setInbox] = useState<Post[]>([]);
+  const [forms, setForms] = useState<PortalForm[]>([]);
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [view, setView] = useState<View>("overview");
+  const [query, setQuery] = useState("");
+  const [areaId, setAreaId] = useState("");
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
+  const [editForm, setEditForm] = useState<PortalForm | undefined>();
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [mobile, setMobile] = useState(false);
+  const refresh = useCallback(async () => {
+    const current = await loadSession();
+    setSession(current);
+    setPosts(await api("public/posts", z.array(postSchema)));
+    if (current.user) {
+      const [i, f, p] = await Promise.all([
+        api("inbox", z.array(postSchema)),
+        api("forms", z.array(formSchema)),
+        api("polls", z.array(pollSchema)),
+      ]);
+      setInbox(i);
+      setForms(f);
+      setPolls(p);
+    } else {
+      setInbox([]);
+      setForms([]);
+      setPolls([]);
+    }
+  }, []);
+  const openPost = useCallback(async (id: number, revision?: number) => {
+    try {
+      const post = await api(
+        `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
+        detailSchema,
+      );
+      setDetail(post);
+      window.history.pushState(
+        {},
+        "",
+        `/?post=${id}${revision ? `&revision=${revision}` : ""}`,
+      );
+      const s = await loadSession();
+      if (s.user) await api(`revisions/${post.revision_id}/open`, okSchema, {});
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not open announcement.");
+    }
+  }, []);
+  useEffect(() => {
+    void (async () => {
+      try {
+        await refresh();
+        const p = new URLSearchParams(window.location.search);
+        if (p.get("post"))
+          await openPost(
+            Number(p.get("post")),
+            p.get("revision") ? Number(p.get("revision")) : undefined,
+          );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Unable to connect.");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [refresh, openPost]);
+  function navigate(next: View) {
+    setView(next);
+    setDetail(null);
+    setActiveForm(null);
+    setMobile(false);
+    window.history.pushState({}, "", "/");
+  }
+  const latest = posts.find((p) => p.kind !== "timetable");
+  const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
+  const can = (permission: string) =>
+    session?.areas.some(
+      (a) =>
+        a.permissions.includes(permission) ||
+        (permission.startsWith("content.") &&
+          contentAllowed(a, permission.split(".")[1])),
+    ) ?? false;
+  const filtered = posts.filter(
+    (p) =>
+      (view === "overview" || view === "inbox" || p.kind === view) &&
+      (!areaId || String(p.area_id) === areaId) &&
+      (!query ||
+        (p.title + " " + p.body).toLowerCase().includes(query.toLowerCase())),
+  );
+  const extraTitles: Partial<Record<View, string>> = {
+    workspace: "Publishing workspace",
+    builder: "Form studio",
+    access: "Permissions",
+    roster: "Academic roster",
+    preferences: "Notification preferences",
+    reports: "Analytics",
+    inbox: "Your inbox",
+  };
+  const pageTitle = detail
+    ? "Announcement"
+    : (navigation.find((n) => n.id === view)?.label ??
+      extraTitles[view] ??
+      "Campus");
+  const privateView = [
+    "forms",
+    "polls",
+    "inbox",
+    "workspace",
+    "builder",
+    "access",
+    "roster",
+    "preferences",
+    "reports",
+    "meetings",
+  ].includes(view);
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <aside
+        inert={loginOpen}
+        className={`sidebar ${mobile ? "mobile-open" : ""}`}
+      >
+        <a className="brand" href="/" aria-label="Campus home">
+          <span className="brand-mark">
+            <GraduationCap size={24} />
+          </span>
+          <span>
+            campus<span className="brand-period">.</span>
+            <small>ACADEMIC NOTIFICATIONS</small>
+          </span>
+        </a>
+        <div className="college-switch">
+          <span className="college-avatar">CS</span>
+          <div>
+            <strong>B.Tech CSIM</strong>
+            <small>Academic community</small>
+          </div>
+          <SlidersHorizontal size={15} />
+        </div>
+        <div className="nav-label">YOUR CAMPUS</div>
+        <nav>
+          {navigation.map((n) => (
+            <button
+              key={n.id}
+              className={`nav-item ${view === n.id && !detail ? "active" : ""}`}
+              onClick={() => navigate(n.id)}
+            >
+              <n.icon size={19} />
+              <span>{n.label}</span>
+              {n.id === "policy" && pending.length > 0 && (
+                <span className="nav-count">{pending.length}</span>
+              )}
+            </button>
+          ))}
+        </nav>
+        {session?.user && (
+          <>
+            <div className="nav-label">PERSONAL</div>
+            <button
+              className={`nav-item ${view === "inbox" ? "active" : ""}`}
+              onClick={() => navigate("inbox")}
+            >
+              <Inbox size={19} />
+              <span>Your inbox</span>
+              {pending.length > 0 && (
+                <span className="nav-count">{pending.length}</span>
+              )}
+            </button>
+            <button
+              className="nav-item"
+              onClick={() => navigate("preferences")}
+            >
+              <Settings2 size={19} />
+              Preferences
+            </button>
+          </>
+        )}
+        {(session?.areas.some((a) =>
+          ["write", "review", "approve", "publish"].some((action) =>
+            contentAllowed(a, action),
+          ),
+        ) ||
+          can("form.manage")) && (
+          <>
+            <div className="nav-label">MANAGE</div>
+            <button
+              className={`nav-item ${view === "workspace" ? "active" : ""}`}
+              onClick={() => navigate("workspace")}
+            >
+              <FileText size={19} />
+              Workspace
+            </button>
+            {can("content.reports") && (
+              <button className="nav-item" onClick={() => navigate("reports")}>
+                <BarChart3 size={19} />
+                Analytics
+              </button>
+            )}
+            {can("roles.manage") && (
+              <button className="nav-item" onClick={() => navigate("access")}>
+                <ShieldCheck size={19} />
+                Permissions
+              </button>
+            )}
+            {can("roster.manage") && (
+              <button className="nav-item" onClick={() => navigate("roster")}>
+                <Users size={19} />
+                Academic roster
+              </button>
+            )}
+          </>
+        )}
+        <div className="sidebar-bottom">
+          <div className="public-note">
+            <BookOpen size={18} />
+            <p>
+              Open to read.
+              <br />
+              <strong>Yours to stay informed.</strong>
+            </p>
+          </div>
+          {session?.user ? (
+            <div className="account">
+              <span className="avatar">{session.user.name.charAt(0)}</span>
+              <div>
+                <strong>{session.user.name}</strong>
+                <small>{session.user.username}</small>
+              </div>
+              <button
+                title="Sign out"
+                aria-label="Sign out"
+                onClick={async () => {
+                  await api("logout", okSchema, {});
+                  await refresh();
+                  navigate("overview");
+                }}
+              >
+                <LogOut size={17} />
+              </button>
+            </div>
+          ) : (
+            <button
+              className="button sign-in"
+              onClick={() => setLoginOpen(true)}
+            >
+              <LogIn size={17} />
+              Sign in to your account
+            </button>
+          )}
+        </div>
+      </aside>
+      <div className="main-shell" inert={loginOpen}>
+        <header className="topbar">
+          <div className="breadcrumb">
+            <button
+              className="mobile-menu"
+              aria-label="Toggle navigation"
+              onClick={() => setMobile((v) => !v)}
+            >
+              <Menu size={22} />
+            </button>
+            <span>Campus</span>
+            <ChevronRight size={14} />
+            <strong>{pageTitle}</strong>
+          </div>
+          <div className="topbar-actions">
+            <span className="public-badge">Public reading</span>
+            <button
+              className="icon-button"
+              aria-label="Open your inbox"
+              onClick={() =>
+                session?.user ? navigate("inbox") : setLoginOpen(true)
+              }
+            >
+              <Bell size={20} />
+              {pending.length > 0 && <i />}
+            </button>
+            {session?.user ? (
+              <span className="avatar small-avatar">
+                {session.user.name.charAt(0)}
+              </span>
+            ) : (
+              <button
+                className="button compact"
+                onClick={() => setLoginOpen(true)}
+              >
+                Sign in
+              </button>
+            )}
+          </div>
+        </header>
+        <main id="main" tabIndex={-1}>
+          {error && (
+            <div role="alert" className="error alert">
+              {error}
+              <button aria-label="Dismiss error" onClick={() => setError("")}>
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          {loading ? (
+            <div className="loading">
+              <span className="spinner" />
+              Opening your campus…
+            </div>
+          ) : detail ? (
+            <PostDetail
+              post={detail}
+              session={session}
+              login={() => setLoginOpen(true)}
+              back={() => {
+                setDetail(null);
+                window.history.pushState({}, "", "/");
+              }}
+              history={(revision) => void openPost(detail.id, revision)}
+              changed={async () => {
+                await refresh();
+                await openPost(detail.id);
+              }}
+            />
+          ) : privateView && !session?.user ? (
+            <div className="sign-in-state panel">
+              <span className="large-icon">
+                <LogIn />
+              </span>
+              <h1>Make it your campus.</h1>
+              <p>
+                Sign in to respond to forms, vote in polls, and keep track of
+                your notifications.
+              </p>
+              <button
+                className="button primary"
+                onClick={() => setLoginOpen(true)}
+              >
+                Sign in
+              </button>
+            </div>
+          ) : (
+            <>
+              {view === "overview" ? (
+                <>
+                  <div className="page-heading">
+                    <div>
+                      <div className="eyebrow">YOUR ACADEMIC COMPANION</div>
+                      <h1>
+                        {session?.user
+                          ? `Welcome back, ${session.user.name.split(" ")[0]}.`
+                          : "Stay in the know."}
+                      </h1>
+                      <p>
+                        Important updates. Clear next steps. All in one place.
+                      </p>
+                    </div>
+                    <span className="date-chip">
+                      <CalendarDays size={16} />
+                      {new Date().toLocaleDateString("en-IN", {
+                        weekday: "short",
+                        day: "numeric",
+                        month: "short",
+                      })}
+                    </span>
+                  </div>
+                  <section className="hero">
+                    <div className="hero-copy">
+                      <div className="hero-label">
+                        <Sparkles size={15} />
+                        LATEST FROM YOUR CAMPUS
+                      </div>
+                      <h2>{latest?.title ?? "Your campus, in focus."}</h2>
+                      <p>
+                        {latest?.body.slice(0, 160) ??
+                          "Published academic updates will appear here."}
+                      </p>
+                      {latest && (
+                        <button
+                          className="button hero-button"
+                          onClick={() => void openPost(latest.id)}
+                        >
+                          <FileText size={17} />
+                          Read the latest update
+                        </button>
+                      )}
+                    </div>
+                    <div className="hero-art" aria-hidden="true">
+                      <div className="orbit orbit-one" />
+                      <div className="orbit orbit-two" />
+                      <div className="art-card art-main">
+                        <span className="art-icon">
+                          <Check />
+                        </span>
+                        <span className="art-line wide" />
+                        <span className="art-line" />
+                        <span className="art-line short" />
+                        <div className="art-tags">
+                          <i />
+                          <i />
+                        </div>
+                      </div>
+                      <div className="art-bubble bubble-book">
+                        <BookOpen size={25} />
+                      </div>
+                      <div className="art-bubble bubble-bell">
+                        <Bell size={23} />
+                      </div>
+                      <div className="art-caption">
+                        <span />
+                        Everything, in its place.
+                      </div>
+                    </div>
+                  </section>
+                  <div className="quick-grid">
+                    <button
+                      className="quick-card"
+                      onClick={() => navigate("timetable")}
+                    >
+                      <span className="quick-icon lavender">
+                        <CalendarDays />
+                      </span>
+                      <div>
+                        <strong>Your class card</strong>
+                        <small>Find your weekly schedule</small>
+                      </div>
+                      <ChevronRight size={18} />
+                    </button>
+                    <button
+                      className="quick-card"
+                      onClick={() =>
+                        navigate(session?.user ? "inbox" : "policy")
+                      }
+                    >
+                      <span className="quick-icon amber">
+                        <ShieldCheck />
+                      </span>
+                      <div>
+                        <strong>
+                          {pending.length
+                            ? `${pending.length} acknowledgement${pending.length > 1 ? "s" : ""} pending`
+                            : "College policies"}
+                        </strong>
+                        <small>
+                          {pending.length
+                            ? "Take a moment to review"
+                            : "The current rules, clearly explained"}
+                        </small>
+                      </div>
+                      <ChevronRight size={18} />
+                    </button>
+                    <button
+                      className="quick-card"
+                      onClick={() => navigate("forms")}
+                    >
+                      <span className="quick-icon mint">
+                        <FileText />
+                      </span>
+                      <div>
+                        <strong>Forms & responses</strong>
+                        <small>
+                          {forms.filter((f) => !f.submitted).length || "View"}{" "}
+                          open requests
+                        </small>
+                      </div>
+                      <ChevronRight size={18} />
+                    </button>
+                  </div>
+                </>
+              ) : [
+                  "general",
+                  "subject",
+                  "exam",
+                  "policy",
+                  "timetable",
+                  "inbox",
+                ].includes(view) ? (
+                <div className="page-heading">
+                  <div>
+                    <div className="eyebrow">
+                      {view === "policy"
+                        ? "THE SOURCE OF TRUTH"
+                        : "YOUR CAMPUS, ORGANIZED"}
+                    </div>
+                    <h1>{pageTitle}</h1>
+                    <p>
+                      {view === "policy"
+                        ? "Current policies, clear guidance, and a history you can trust."
+                        : view === "inbox"
+                          ? "Notifications addressed to you, with your acknowledgements."
+                          : "Find the latest information and keep your next steps clear."}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+              {[
+                "overview",
+                "general",
+                "subject",
+                "exam",
+                "policy",
+                "timetable",
+                "inbox",
+              ].includes(view) && (
+                <section className="feed-layout">
+                  <div className="feed-column">
+                    <div className="section-heading">
+                      <div>
+                        <h2>
+                          {view === "overview"
+                            ? "Latest updates"
+                            : view === "inbox"
+                              ? "Your notifications"
+                              : "Browse updates"}
+                        </h2>
+                        <p className="muted small">
+                          {view === "overview"
+                            ? "A clear view of what’s happening."
+                            : "Only current, published versions appear here."}
+                        </p>
+                      </div>
+                      <span className="count-label">
+                        {view === "inbox" ? inbox.length : filtered.length}{" "}
+                        updates
+                      </span>
+                    </div>
+                    <div className="filter-bar">
+                      <label className="search-box">
+                        <Search size={18} />
+                        <input
+                          aria-label="Search updates"
+                          placeholder="Search updates…"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                        />
+                      </label>
+                      <label className="filter-select">
+                        <SlidersHorizontal size={16} />
+                        <select
+                          aria-label="Filter by audience"
+                          value={areaId}
+                          onChange={(e) => setAreaId(e.target.value)}
+                        >
+                          <option value="">All areas</option>
+                          {session?.areas.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div className="feed-list">
+                      {(view === "inbox"
+                        ? inbox.filter(
+                            (p) =>
+                              !query ||
+                              (p.title + " " + p.body)
+                                .toLowerCase()
+                                .includes(query.toLowerCase()),
+                          )
+                        : filtered
+                      ).map((p) => (
+                        <PostCard
+                          key={p.revision_id}
+                          post={p}
+                          open={() => void openPost(p.id)}
+                        />
+                      ))}
+                      {filtered.length === 0 && view !== "inbox" && (
+                        <div className="panel empty">
+                          <Search size={28} />
+                          <h3>No updates found</h3>
+                          <p>Try a different search or audience.</p>
+                        </div>
+                      )}
+                      {view === "inbox" && !inbox.length && (
+                        <div className="panel empty">
+                          <Inbox />
+                          <h3>You’re all caught up</h3>
+                          <p>Your next notifications will appear here.</p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <aside className="right-column">
+                    <div className="panel campus-guide">
+                      <div className="guide-icon">
+                        <BookOpen size={24} />
+                      </div>
+                      <h3>Know where to look.</h3>
+                      <p>
+                        Policies have a permanent home. Announcements keep you
+                        up to date. Your inbox tracks what needs your attention.
+                      </p>
+                      <button
+                        className="text-button"
+                        onClick={() => navigate("policy")}
+                      >
+                        Browse the policy library <ChevronRight size={15} />
+                      </button>
+                    </div>
+                    <div className="panel clarity-card">
+                      <ShieldCheck size={22} />
+                      <h3>Always the current version.</h3>
+                      <p>
+                        Published changes stay in the history. The main policy
+                        link always opens the version in effect.
+                      </p>
+                    </div>
+                    <div className="campus-footnote">
+                      B.Tech CSIM
+                      <br />A shared place for academic clarity.
+                    </div>
+                  </aside>
+                </section>
+              )}
+              {view === "forms" &&
+                (activeForm ? (
+                  <>
+                    <button
+                      className="text-button back"
+                      onClick={() => setActiveForm(null)}
+                    >
+                      Back to forms
+                    </button>
+                    <ResponseForm
+                      key={activeForm.version_id}
+                      form={activeForm}
+                      done={() => void refresh()}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <SectionTitle
+                      label="FORMS & RESPONSES"
+                      title="A simpler way to respond."
+                      description="Complete requests from your college and keep your receipts."
+                    />
+                    {can("form.manage") && (
+                      <button
+                        className="button primary new-button"
+                        onClick={() => {
+                          setEditForm(undefined);
+                          navigate("builder");
+                        }}
+                      >
+                        <Plus size={17} />
+                        Create a form
+                      </button>
+                    )}
+                    <div className="content-grid">
+                      {forms.map((f) => (
+                        <button
+                          className="panel response-card"
+                          key={f.version_id}
+                          onClick={() => setActiveForm(f)}
+                        >
+                          <span className="quick-icon lavender">
+                            <FileText />
+                          </span>
+                          <span
+                            className={`badge ${f.submitted ? "green" : "purple"}`}
+                          >
+                            {f.submitted ? "Responded" : "Open form"}
+                          </span>
+                          <h3>{f.title}</h3>
+                          <p>{f.audience}</p>
+                          <div className="card-bottom">
+                            <span>Closes {dateLabel(f.deadline)}</span>
+                            <ChevronRight size={17} />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                    {!forms.length && (
+                      <div className="panel empty">
+                        <FileText />
+                        <h3>No forms for you right now</h3>
+                      </div>
+                    )}
+                  </>
+                ))}
+              {view === "polls" && (
+                <>
+                  <SectionTitle
+                    label="HAVE YOUR SAY"
+                    title="Small questions. Useful answers."
+                    description="Your college is listening. Each poll tells you how your answer is recorded."
+                  />
+                  {can("poll.manage") && (
+                    <PollCreator
+                      session={session}
+                      created={() => void refresh()}
+                    />
+                  )}
+                  <div className="poll-grid">
+                    {polls.map((p) => (
+                      <PollCard
+                        key={p.id}
+                        poll={p}
+                        changed={() => void refresh()}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
+              {view === "workspace" && session && (
+                <Workspace
+                  session={session}
+                  changed={() => void refresh()}
+                  build={(form) => {
+                    setEditForm(form);
+                    navigate("builder");
+                  }}
+                />
+              )}
+              {view === "builder" && session && (
+                <FormBuilder
+                  key={editForm?.version_id ?? "new"}
+                  initial={editForm}
+                  session={session}
+                  saved={() => void refresh()}
+                />
+              )}
+              {view === "access" && session && <AccessManager />}
+              {view === "roster" && session && <RosterManager />}
+              {view === "preferences" && session && (
+                <Preferences session={session} />
+              )}
+              {view === "reports" && <Reports />}
+              {view === "meetings" && session && <Meetings session={session} />}
+            </>
+          )}
+        </main>
+        <footer className="main-footer">
+          <span>Campus · Academic notifications</span>
+          <span>One community. A clearer picture.</span>
+        </footer>
+      </div>
+      {loginOpen && (
+        <LoginDialog
+          close={() => setLoginOpen(false)}
+          loggedIn={async () => {
+            await refresh();
+            if (detail)
+              await openPost(
+                detail.id,
+                detail.historical ? detail.revision_id : undefined,
+              );
+            setLoginOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+function SectionTitle({
+  label,
+  title,
+  description,
+}: {
+  label: string;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="page-heading">
+      <div>
+        <div className="eyebrow">{label}</div>
+        <h1>{title}</h1>
+        <p>{description}</p>
+      </div>
+    </div>
+  );
+}
+function PostCard({ post, open }: { post: Post; open: () => void }) {
+  const Icon =
+    post.kind === "policy"
+      ? ShieldCheck
+      : post.kind === "exam"
+        ? GraduationCap
+        : post.kind === "subject"
+          ? BookOpen
+          : post.kind === "timetable"
+            ? CalendarDays
+            : Megaphone;
+  return (
+    <article className="post-card">
+      <div className={`post-symbol ${post.kind}`}>
+        <Icon size={21} />
+      </div>
+      <div className="post-content">
+        <div className="post-meta">
+          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
+          {post.mandatory && (
+            <span className="mandatory-label">Required notification</span>
+          )}
+          <time dateTime={post.effective_at}>
+            {dateLabel(post.effective_at)}
+          </time>
+        </div>
+        <button className="post-title" onClick={open}>
+          {post.title}
+        </button>
+        <p>
+          {post.body.slice(0, 150)}
+          {post.body.length > 150 ? "…" : ""}
+        </p>
+        <div className="post-foot">
+          <span>
+            <Users size={13} />
+            {post.audience}
+          </span>
+          {post.acknowledgement && (
+            <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
+              {post.acknowledged ? (
+                <Check size={13} />
+              ) : (
+                <ShieldCheck size={13} />
+              )}{" "}
+              {post.acknowledged ? "Acknowledged" : "Acknowledgement requested"}
+            </span>
+          )}
+        </div>
+      </div>
+      <button
+        className="post-open"
+        aria-label={`Read ${post.title}`}
+        onClick={open}
+      >
+        <ChevronRight size={20} />
+      </button>
+    </article>
+  );
+}
+function PostDetail({
+  post,
+  session,
+  login,
+  back,
+  history,
+  changed,
+}: {
+  post: Detail;
+  session: Session | null;
+  login: () => void;
+  back: () => void;
+  history: (id: number) => void;
+  changed: () => Promise<void>;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  return (
+    <div className="detail-container">
+      <button className="text-button back" onClick={back}>
+        Back to updates
+      </button>
+      {post.historical && (
+        <div className="historical-warning" role="alert">
+          <History />
+          <div>
+            <strong>You’re reading a previous version.</strong>
+            <p>
+              This policy has been superseded. Check the current version before
+              acting.
+            </p>
+            <a href={`/?post=${post.id}`}>Open the current policy</a>
+          </div>
+        </div>
+      )}
+      <article className="panel detail-panel">
+        <div className="post-meta">
+          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
+          <span>Version {post.number}</span>
+          {post.mandatory && (
+            <span className="mandatory-label">Required notification</span>
+          )}
+        </div>
+        <h1>{post.title}</h1>
+        <p className="detail-byline">
+          {post.author} · Effective {dateLabel(post.effective_at)} ·{" "}
+          {post.audience}
+        </p>
+        <div className="prose">
+          {post.body.split("\n").map((paragraph, i) => (
+            <p key={i}>{paragraph || "\u00a0"}</p>
+          ))}
+        </div>
+        {post.links.map((link) => (
+          <a
+            className="attachment"
+            key={link}
+            href={link}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <ExternalLink size={17} />
+            {link}
+          </a>
+        ))}
+        {post.attachments
+          .filter((a) => a.scan === "clean")
+          .map((file) => (
+            <div className="attachment-block" key={file.id}>
+              {file.mime.startsWith("image/") ? (
+                <img
+                  className="inline-image"
+                  alt={file.filename}
+                  src={`/api/files/${file.id}`}
+                />
+              ) : file.mime === "application/pdf" ? (
+                <iframe
+                  title={file.filename}
+                  src={`/api/files/${file.id}`}
+                  className="pdf-preview"
+                />
+              ) : null}
+              <a
+                className="attachment"
+                href={`/api/files/${file.id}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <FileText size={18} />
+                {file.filename}
+                <ExternalLink size={14} />
+              </a>
+            </div>
+          ))}
+        {post.acknowledgement && !post.historical && (
+          <div
+            className={`acknowledgement-box ${post.acknowledged ? "acknowledged" : ""}`}
+          >
+            <ShieldCheck />
+            <div>
+              <strong>
+                {post.acknowledged
+                  ? "Your acknowledgement is recorded."
+                  : "Please acknowledge this policy."}
+              </strong>
+              <p>
+                {post.acknowledged
+                  ? `Recorded for version ${post.number}.`
+                  : "Confirm that you have received and reviewed this version. This does not prove understanding."}
+              </p>
+              {!post.acknowledged && (
+                <button
+                  disabled={busy || (!!session?.user && !post.eligible)}
+                  className="button primary"
+                  onClick={async () => {
+                    if (!session?.user) {
+                      login();
+                      return;
+                    }
+                    setBusy(true);
+                    try {
+                      await api(
+                        `revisions/${post.revision_id}/acknowledge`,
+                        okSchema,
+                        {},
+                      );
+                      await changed();
+                    } catch (e) {
+                      setError(
+                        e instanceof Error
+                          ? e.message
+                          : "Acknowledgement failed.",
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {busy
+                    ? "Recording…"
+                    : !session?.user
+                      ? "Sign in to acknowledge"
+                      : post.eligible
+                        ? "Acknowledge version " + post.number
+                        : "Outside this publication’s audience"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="history-section">
+          <button
+            className="text-button"
+            onClick={() => setShowHistory((v) => !v)}
+          >
+            <History size={17} />
+            {showHistory ? "Hide" : "View"} version history (
+            {post.history.length})
+          </button>
+          {showHistory && (
+            <div className="history-list">
+              {post.history.map((h) => (
+                <button key={h.id} onClick={() => history(h.id)}>
+                  <span className="history-dot" />
+                  <div>
+                    <strong>
+                      Version {h.number}
+                      {h.id === post.current_revision ? " · Current" : ""}
+                    </strong>
+                    <p>{h.summary}</p>
+                    <small>
+                      {dateLabel(h.effective_at)} · {h.author}
+                    </small>
+                  </div>
+                  <ChevronRight size={17} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </article>
+    </div>
+  );
+}
+function LoginDialog({
+  close,
+  loggedIn,
+}: {
+  close: () => void;
+  loggedIn: () => Promise<void>;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div
+      className="modal-overlay"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <section
+        className="modal panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="login-heading"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") close();
+        }}
+      >
+        <button
+          className="modal-close"
+          aria-label="Close sign in"
+          onClick={close}
+        >
+          <X size={20} />
+        </button>
+        <span className="brand-mark">
+          <GraduationCap />
+        </span>
+        <h2 id="login-heading">Welcome to your campus.</h2>
+        <p className="muted">
+          Sign in to respond, acknowledge, and stay on top of your updates.
+        </p>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            try {
+              await loadSession();
+              await api("login", okSchema, { username, password });
+              await loggedIn();
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "Sign in failed.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label className="field">
+            Username
+            <input
+              autoFocus
+              autoComplete="username"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            Password
+            <input
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <button disabled={busy} className="button primary full-width">
+            {busy ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+        <p className="fine-print">
+          Accounts are provisioned by your college. Public announcements are
+          available without signing in.
+        </p>
+      </section>
+    </div>
+  );
+}
+function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
+  const [choice, setChoice] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+  const [results, setResults] = useState<{
+    total: number;
+    suppressed: boolean;
+    counts: number[];
+  } | null>(null);
+  return (
+    <article className="panel poll-card">
+      <div className="post-meta">
+        <span
+          className={`badge ${poll.mode === "anonymous" ? "purple" : "green"}`}
+        >
+          {poll.mode === "anonymous"
+            ? "Anonymous answers"
+            : "Identified answers"}
+        </span>
+        <span>{dateLabel(poll.deadline)}</span>
+      </div>
+      <h3>{poll.title}</h3>
+      <p className="muted small">
+        {poll.mode === "anonymous"
+          ? "Staff can see who participated, but answers are stored separately. Small-group results are withheld."
+          : "Your identity and selected answer are recorded."}
+      </p>
+      {poll.options.map((option, i) => (
+        <label
+          className={`poll-option ${choice === i ? "chosen" : ""}`}
+          key={option}
+        >
+          <input
+            type="radio"
+            name={`poll-${poll.id}`}
+            checked={choice === i}
+            disabled={poll.voted}
+            onChange={() => setChoice(i)}
+          />
+          <span>{option}</span>
+          {results && !results.suppressed && <b>{results.counts[i] ?? 0}</b>}
+        </label>
+      ))}
+      <div className="poll-footer">
+        <button
+          className="button primary"
+          disabled={poll.voted || choice === null}
+          onClick={async () => {
+            try {
+              await api(`polls/${poll.id}/vote`, okSchema, { choice });
+              setMessage("Your vote is recorded.");
+              changed();
+            } catch (e) {
+              setMessage(e instanceof Error ? e.message : "Vote failed.");
+            }
+          }}
+        >
+          {poll.voted ? (
+            <>
+              <Check size={15} />
+              Voted
+            </>
+          ) : (
+            "Submit vote"
+          )}
+        </button>
+        <button
+          className="text-button"
+          onClick={async () => {
+            try {
+              setResults(
+                await api(
+                  `polls/${poll.id}/results`,
+                  z.object({
+                    total: z.number(),
+                    suppressed: z.boolean(),
+                    counts: z.array(z.number()),
+                  }),
+                ),
+              );
+            } catch (e) {
+              setMessage(
+                e instanceof Error ? e.message : "Unable to load results.",
+              );
+            }
+          }}
+        >
+          View results
+        </button>
+      </div>
+      {results && (
+        <p className="notice">
+          {results.suppressed
+            ? `Results withheld until ${poll.threshold} students participate.`
+            : `${results.total} votes recorded.`}
+        </p>
+      )}
+      {message && (
+        <p role="status" className="notice">
+          {message}
+        </p>
+      )}
+    </article>
+  );
+}
+function PollCreator({
+  session,
+  created,
+}: {
+  session: Session | null;
+  created: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [options, setOptions] = useState("");
+  const [mode, setMode] = useState("identified");
+  const [area, setArea] = useState(
+    session?.areas.find((a) => a.permissions.includes("poll.manage"))?.id ?? 0,
+  );
+  const [deadline, setDeadline] = useState("");
+  const [message, setMessage] = useState("");
+  return (
+    <div className="poll-creator">
+      <button className="button" onClick={() => setOpen((v) => !v)}>
+        <Plus size={17} />
+        Create a poll
+      </button>
+      {open && (
+        <form
+          className="panel editor"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api("polls", z.object({ id: z.number() }), {
+                title,
+                options: options.split("\n"),
+                mode,
+                area_id: area,
+                deadline: new Date(deadline).toISOString(),
+              });
+              setOpen(false);
+              created();
+            } catch (e) {
+              setMessage(e instanceof Error ? e.message : "Create failed.");
+            }
+          }}
+        >
+          <label className="field">
+            Question
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </label>
+          <label className="field">
+            Options, one per line
+            <textarea
+              value={options}
+              onChange={(e) => setOptions(e.target.value)}
+              required
+            />
+          </label>
+          <label className="field">
+            Answer privacy
+            <select value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="identified">Identified answers</option>
+              <option value="anonymous">
+                Anonymous answers, participation tracked
+              </option>
+            </select>
+          </label>
+          <label className="field">
+            Audience
+            <select
+              value={area}
+              onChange={(e) => setArea(Number(e.target.value))}
+            >
+              {session?.areas
+                .filter((a) => a.permissions.includes("poll.manage"))
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} · {a.scope}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="field">
+            Closes at
+            <input
+              type="datetime-local"
+              value={deadline}
+              onChange={(e) => setDeadline(e.target.value)}
+              onInput={(e) => setDeadline(e.currentTarget.value)}
+              required
+            />
+          </label>
+          <p className="notice">
+            Privacy mode is locked when the poll opens. Students will see the
+            chosen mode before voting.
+          </p>
+          <button className="button primary">Open poll</button>
+          {message && (
+            <p role="alert" className="error">
+              {message}
+            </p>
+          )}
+        </form>
+      )}
+    </div>
+  );
+}

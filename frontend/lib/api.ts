@@ -1,0 +1,189 @@
+import { z } from "zod";
+export const areaSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  scope: z.string(),
+  category_id: z.number(),
+  permissions: z.array(z.string()),
+});
+export const sessionSchema = z.object({
+  csrf: z.string(),
+  user: z
+    .object({ id: z.number(), name: z.string(), username: z.string() })
+    .nullable(),
+  areas: z.array(areaSchema),
+  categories: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      notification_rule: z.string(),
+    }),
+  ),
+  integrations: z.object({ email: z.string(), meet: z.string() }),
+});
+export type Session = z.infer<typeof sessionSchema>;
+export const postSchema = z.object({
+  id: z.number(),
+  revision_id: z.number(),
+  number: z.number(),
+  kind: z.string(),
+  title: z.string(),
+  body: z.string(),
+  summary: z.string(),
+  area_id: z.number(),
+  area: z.string(),
+  audience: z.string(),
+  category_id: z.number(),
+  category: z.string(),
+  author: z.string(),
+  effective_at: z.string(),
+  published_at: z.string().nullable(),
+  acknowledgement: z.boolean(),
+  mandatory: z.boolean(),
+  acknowledged: z.boolean(),
+  eligible: z.boolean(),
+  deadline: z.string().nullable(),
+  state: z.string(),
+});
+export type Post = z.infer<typeof postSchema>;
+export const detailSchema = postSchema.extend({
+  links: z.array(z.string()),
+  current_revision: z.number().nullable(),
+  historical: z.boolean(),
+  history: z.array(
+    z.object({
+      id: z.number(),
+      number: z.number(),
+      summary: z.string(),
+      effective_at: z.string(),
+      author: z.string(),
+    }),
+  ),
+  attachments: z.array(
+    z.object({
+      id: z.string(),
+      filename: z.string(),
+      mime: z.string(),
+      scan: z.string(),
+    }),
+  ),
+});
+export type Detail = z.infer<typeof detailSchema>;
+export const fieldSchema = z.object({
+  id: z.string(),
+  type: z.enum([
+    "text",
+    "textarea",
+    "number",
+    "date",
+    "select",
+    "radio",
+    "checkbox",
+    "multi",
+    "upload",
+  ]),
+  label: z.string(),
+  required: z.boolean().optional(),
+  options: z.array(z.string()).optional(),
+});
+export type Field = z.infer<typeof fieldSchema>;
+export const formSchema = z.object({
+  id: z.number(),
+  version_id: z.number(),
+  number: z.number(),
+  title: z.string(),
+  area_id: z.number(),
+  audience: z.string(),
+  schema: z.object({ fields: z.array(fieldSchema) }),
+  published: z.boolean(),
+  deadline: z.string(),
+  editable: z.boolean(),
+  submitted: z.boolean(),
+  receipt: z.string().nullable(),
+});
+export type PortalForm = z.infer<typeof formSchema>;
+export const pollSchema = z.object({
+  id: z.number(),
+  title: z.string(),
+  area_id: z.number(),
+  audience: z.string(),
+  options: z.array(z.string()),
+  mode: z.enum(["identified", "anonymous"]),
+  deadline: z.string(),
+  opened: z.boolean(),
+  threshold: z.number(),
+  voted: z.boolean(),
+});
+export type Poll = z.infer<typeof pollSchema>;
+let csrf = "";
+export async function api<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch("/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers:
+      body === undefined
+        ? {}
+        : { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const raw: unknown = await response.json();
+  if (!response.ok) {
+    const error = z
+      .object({ detail: z.union([z.string(), z.array(z.string())]) })
+      .safeParse(raw);
+    throw new Error(
+      error.success
+        ? String(error.data.detail)
+        : "The request could not be completed.",
+    );
+  }
+  return schema.parse(raw);
+}
+export async function loadSession() {
+  const session = await api("session", sessionSchema);
+  csrf = session.csrf;
+  return session;
+}
+export const okSchema = z.object({ ok: z.boolean() });
+export async function upload(path: string, file: File) {
+  const body = new FormData();
+  body.set("file", file);
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "X-CSRFToken": csrf },
+    body,
+  });
+  const result: unknown = await response.json();
+  if (!response.ok) throw new Error("The file could not be uploaded.");
+  return z.object({ id: z.string(), scan: z.string() }).parse(result);
+}
+export function dateLabel(value: string) {
+  return new Date(value).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function contentAllowed(
+  area: Session["areas"][number],
+  action: string,
+  kind?: string,
+): boolean {
+  return (
+    area.permissions.includes(`content.${action}`) ||
+    area.permissions.some((p) =>
+      kind
+        ? p === `content.${kind}.${action}`
+        : p.startsWith("content.") &&
+          p.split(".").length === 3 &&
+          p.endsWith(`.${action}`),
+    )
+  );
+}
