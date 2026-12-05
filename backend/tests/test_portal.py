@@ -470,3 +470,45 @@ class PortalTests(TestCase):
 
         self.assertEqual(form_data(revised, self.student)["title"], new_title)
         self.assertNotEqual(form_data(version, self.student)["title"], new_title)
+
+    def test_category_unsync_cannot_bypass_member_denial(self):
+        role = Role.objects.create(
+            name="Scoped overwrite manager", rank=1, capabilities=["overwrites.manage", "content.write"]
+        )
+        Assignment.objects.create(
+            user=self.student,
+            role=role,
+            scope=self.global_scope,
+            assigned_by=self.owner,
+            reason="Synthetic delegation test",
+        )
+        Overwrite.objects.create(
+            category=self.area.category,
+            scope=self.global_scope,
+            member=self.student,
+            denies=["content.write"],
+        )
+        self.assertFalse(access.content_allowed(self.student, "write", self.area, "general"))
+        response = self.client_for(self.student).post(
+            "/api/area-sync",
+            {"area_id": self.area.pk, "synced": False, "reason": "Attempt to remove category restriction"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.area.refresh_from_db()
+        self.assertTrue(self.area.synced)
+        self.assertFalse(access.content_allowed(self.student, "write", self.area, "general"))
+
+        owner_response = self.client_for(self.owner).post(
+            "/api/area-sync",
+            {
+                "area_id": self.area.pk,
+                "synced": False,
+                "reason": "Create independent settings without dropping existing restrictions",
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(owner_response.status_code, 200)
+        self.area.refresh_from_db()
+        self.assertFalse(self.area.synced)
+        self.assertFalse(access.content_allowed(self.student, "write", self.area, "general"))

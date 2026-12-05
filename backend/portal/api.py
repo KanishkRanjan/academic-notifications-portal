@@ -475,11 +475,29 @@ def handle(request, route):
         return Response({"ok": True})
     if route == "area-sync" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
+        # Removing category restrictions can otherwise grant the manager their own denied permissions.
+        if not access.resolve(request.user, area)["bypass"]:
+            raise PermissionDenied(
+                "Changing category synchronization requires college-wide Administrator capability."
+            )
         if type(data.get("synced")) is not bool:
             raise ValidationError("Choose synchronized or independent permissions.")
-        area.synced = data["synced"]
-        area.save(update_fields=["synced"])
-        access.audit(request.user, "area.sync", area.pk, text(data, "reason", 500))
+        reason = text(data, "reason", 500)
+        with transaction.atomic():
+            access.lock_portal()
+            area = Area.objects.select_for_update().get(pk=area.pk)
+            if area.synced and not data["synced"]:
+                from .models import Overwrite
+
+                Overwrite.objects.filter(area=area).delete()
+                for overwrite in Overwrite.objects.filter(category=area.category, area=None):
+                    overwrite.pk = None
+                    overwrite.area = area
+                    overwrite.category = None
+                    overwrite.save()
+            area.synced = data["synced"]
+            area.save(update_fields=["synced"])
+            access.audit(request.user, "area.sync", area.pk, reason)
         return Response({"ok": True})
     if route == "recipient-exemption" and method == "POST":
         recipient = get_object_or_404(Recipient, pk=number(data.get("recipient_id")))

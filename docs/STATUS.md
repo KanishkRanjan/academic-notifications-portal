@@ -25,7 +25,7 @@ Subject/offering and Google connector database records exist. This does not mean
 
 ## Verification evidence
 
-- Local PostgreSQL 18 application suite: 31 tests passed on the final code, including the concurrent request cases. Tests exercise the real Django application and database, including concurrent voting/publication requests. They are not browser tests.
+- Local PostgreSQL 18 application suite: 32 tests passed on the final code, including the concurrent request cases. Tests exercise the real Django application and database, including concurrent voting/publication requests. They are not browser tests.
 - Clean source installation: exported the staged source into `/Volumes/Shared/academic-portal-install-check`, ran `scripts/bootstrap` with a new virtual environment, new node_modules and a separate empty PostgreSQL database, then seeded data. Type generation, TypeScript and the production build passed there. Live HTTP checks on that separate application passed for public reading, guest denial, CSRF login, acknowledgement and a persistent form response. Dependency downloads reused local caches. This does not validate a fresh operating system, Docker or a full fresh-install browser walkthrough.
 - Restore rehearsal: `pg_dump` and `pg_restore` succeeded into `portal_restore_check`. Restored database check passed; five content items and one real browser-submitted form response were present. File restore and full disaster recovery were not exercised.
 - Browser execution: guest overview/searchable feed and policy detail, current vs previous policy warning, student sign-in, current-version acknowledgement, form submission with a persisted receipt, anonymous-answer poll submission and small-group result suppression were exercised in the live local application.
@@ -49,10 +49,12 @@ Keep this list current. Do not describe the complete specification as delivered 
 
 ## Final direct-development validation
 
-- `scripts/check` passed: Ruff, Ruff format, Django checks, migration drift, **31 PostgreSQL tests**, TypeScript and Next.js production build.
+- `scripts/check` passed: Ruff, Ruff format, Django checks, migration drift, **32 PostgreSQL tests**, TypeScript and Next.js production build.
 - The policy sign-in regression was retested with `student2`: the acknowledgement button became eligible immediately after login, without a reload.
 - A publisher created a new announcement through the browser, saved a draft and published it. The draft disappeared from the unpublished list.
 - A publisher created a new visual form, renamed a required field, added a paragraph field, reordered the fields, previewed, saved and published it. A student opened that saved schema, submitted it and received a persisted response receipt.
 - The first real form save exposed a date-input event issue. The deadline now commits through the input event as well as the change event. The same interaction was rerun successfully through save, publication and student submission after the fix.
 - A 390-pixel viewport check showed no horizontal overflow on the student overview. Mobile navigation opened and closed through a selection. Keyboard Tab moved from the mobile navigation control to the inbox control. This is a representative check, not a complete accessibility audit.
 - Container builds, production boot, live scanner/SMTP/Google access and full file restore remain unexecuted. No hosted CI result is implied by the local pass.
+
+A final permission regression reproduced a category-unsync bypass with a real request: the new test failed with HTTP 200 instead of the required 403 before the fix. Synchronization changes now require the college-wide Administrator capability. Unsync copies existing restrictions before becoming independent. The same PostgreSQL-backed request test passed after the fix and verified that restrictions remain in effect.

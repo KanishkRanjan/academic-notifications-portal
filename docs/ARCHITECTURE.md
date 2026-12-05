@@ -22,7 +22,7 @@ The initial interface uses custom CSS and bundled fonts. No Bootstrap or hosted 
 
 There are no hard-coded academic board or operations manager roles. Named roles carry capabilities. Assignments add scope and effective dates. One user may have several assignments.
 
-`access.resolve` combines baseline signed-in and applicable role permissions, then applies baseline overwrites, aggregated role overwrites and member overwrites. Allow wins within the same aggregated role stage. Member overwrites run last. Synced areas use category overwrites; independent areas use their own. Rank limits delegation rather than determining content overwrite precedence.
+`access.resolve` combines baseline signed-in and applicable role permissions, then applies baseline overwrites, aggregated role overwrites and member overwrites. Allow wins within the same aggregated role stage. Member overwrites run last. Synced areas use category overwrites; independent areas use their own. Rank limits delegation rather than determining content overwrite precedence. Category synchronization changes currently require college-wide Administrator authority because removing inheritance can otherwise escalate a delegated manager. Unsync copies the category restrictions rather than silently dropping them.
 
 The portal owner and a college-wide Administrator bypass capability checks. Domain invariants still apply. Authors cannot approve their own policy revisions, and anonymous answers do not gain identity joins for administrators. Delegation guards prevent non-owners from changing their own authority, editing equal/higher roles or granting capabilities and scope they do not possess.
 
