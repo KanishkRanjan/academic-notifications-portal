@@ -17,6 +17,10 @@ import {
   contentAllowed,
   okSchema,
   postSchema,
+  workspaceSchema,
+  areaLabel,
+  type Detail,
+  type Post,
   formSchema,
   upload,
   type Session,
@@ -24,6 +28,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
+import type { WorkspaceStart } from "../lib/academic";
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : "The request failed.";
 }
@@ -31,38 +36,92 @@ export function Workspace({
   session,
   changed,
   build,
+  initial = { type: "new" },
 }: {
   session: Session;
+  initial?: WorkspaceStart;
   changed: () => void;
   build: (form?: PortalForm) => void;
 }) {
-  const schema = z.object({
-    drafts: z.array(postSchema),
-    forms: z.array(formSchema),
-  });
+  const schema = workspaceSchema;
   const [workspace, setWorkspace] = useState<z.infer<typeof schema>>({
     drafts: [],
+    published: [],
     forms: [],
   });
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [open, setOpen] = useState(initial.type !== "new");
+  const [title, setTitle] = useState(
+    initial.type === "revision" ? initial.post.title : "",
+  );
+  const [body, setBody] = useState(
+    initial.type === "revision" ? initial.post.body : "",
+  );
   const [summary, setSummary] = useState("");
   const [kind, setKind] = useState(
-    ["general", "subject", "exam", "policy", "timetable"].find((kind) =>
-      session.areas.some((a) => contentAllowed(a, "write", kind)),
-    ) ?? "general",
+    initial.type === "revision"
+      ? initial.post.kind
+      : initial.type === "targeted"
+        ? initial.kind
+        : (["general", "subject", "exam", "policy", "timetable"].find((kind) =>
+            session.areas.some((a) => contentAllowed(a, "write", kind)),
+          ) ?? "general"),
   );
   const [area, setArea] = useState(
-    session.areas.find((a) => contentAllowed(a, "write"))?.id ?? 0,
+    initial.type === "revision"
+      ? initial.post.area_id
+      : initial.type === "targeted"
+        ? initial.areaId
+        : (session.areas.find((a) => contentAllowed(a, "write"))?.id ?? 0),
   );
-  const [mandatory, setMandatory] = useState(false);
+  const [mandatory, setMandatory] = useState(
+    initial.type === "revision" && initial.post.mandatory,
+  );
   const [reason, setReason] = useState("");
-  const [ack, setAck] = useState(false);
+  const [ack, setAck] = useState(
+    initial.type === "revision" && initial.post.acknowledgement,
+  );
   const [effective, setEffective] = useState("");
-  const [links, setLinks] = useState("");
-  const [itemId, setItemId] = useState("");
+  const [links, setLinks] = useState(
+    initial.type === "revision" ? initial.post.links.join("\n") : "",
+  );
+  const [itemId, setItemId] = useState<number | null>(
+    initial.type === "revision" ? initial.post.id : null,
+  );
   const [message, setMessage] = useState("");
+  const allowed = (post: Post, action: string) =>
+    session.areas.some(
+      (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
+    );
+  const canWrite = session.areas.some((a) => contentAllowed(a, "write"));
+  function beginRevision(post: Detail) {
+    setItemId(post.id);
+    setTitle(post.title);
+    setBody(post.body);
+    setKind(post.kind);
+    setArea(post.area_id);
+    setLinks(post.links.join("\n"));
+    setAck(post.acknowledgement);
+    setMandatory(post.mandatory);
+    setReason("");
+    setSummary("");
+    setEffective("");
+    setOpen(true);
+    setMessage("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function newUpdate() {
+    setItemId(null);
+    setTitle("");
+    setBody("");
+    setSummary("");
+    setLinks("");
+    setAck(false);
+    setMandatory(false);
+    setReason("");
+    setEffective("");
+    setOpen(true);
+    setMessage("");
+  }
   async function refresh() {
     setWorkspace(await api("workspace", schema));
   }
@@ -89,10 +148,15 @@ export function Workspace({
             Draft, review, and publish updates for the right audience.
           </p>
         </div>
-        <button className="button primary" onClick={() => setOpen((v) => !v)}>
-          <Plus size={17} />
-          New update
-        </button>
+        {canWrite && (
+          <button
+            className="button primary"
+            onClick={() => (open ? setOpen(false) : newUpdate())}
+          >
+            <Plus size={17} />
+            {open ? "Close editor" : "New update"}
+          </button>
+        )}
       </div>
       {message && (
         <p role="status" className="notice">
@@ -121,7 +185,7 @@ export function Workspace({
                     ? new Date(effective).toISOString()
                     : new Date().toISOString(),
                   links: links.split("\n").filter(Boolean),
-                  ...(itemId ? { item_id: Number(itemId) } : {}),
+                  ...(itemId ? { item_id: itemId } : {}),
                 },
               );
               setMessage(`Draft revision ${result.revision_id} saved.`);
@@ -132,10 +196,22 @@ export function Workspace({
             }
           }}
         >
+          <h2>{itemId ? "Create the next version" : "New update"}</h2>
+          {itemId && (
+            <p className="notice">
+              The current published version stays in place until this revision
+              is published and takes effect. Existing attachments stay with the
+              previous version; attach new files to this draft when needed.
+            </p>
+          )}
           <div className="two-columns">
             <label className="field">
               Content type
-              <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <select
+                disabled={itemId !== null}
+                value={kind}
+                onChange={(e) => setKind(e.target.value)}
+              >
                 {["general", "subject", "exam", "policy", "timetable"]
                   .filter((kind) =>
                     session.areas.some((a) => contentAllowed(a, "write", kind)),
@@ -149,13 +225,14 @@ export function Workspace({
               Audience & area
               <select
                 value={area}
+                disabled={itemId !== null}
                 onChange={(e) => setArea(Number(e.target.value))}
               >
                 {session.areas
                   .filter((a) => contentAllowed(a, "write"))
                   .map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} · {a.scope}
+                      {areaLabel(a)}
                     </option>
                   ))}
               </select>
@@ -173,6 +250,7 @@ export function Workspace({
           <label className="field">
             Message
             <textarea
+              aria-label="Message"
               required
               className="body-editor"
               value={body}
@@ -189,14 +267,6 @@ export function Workspace({
             />
           </label>
           <div className="two-columns">
-            <label className="field">
-              Existing post ID, for a new version
-              <input
-                type="number"
-                value={itemId}
-                onChange={(e) => setItemId(e.target.value)}
-              />
-            </label>
             <label className="field">
               Effective at, leave blank for now
               <input
@@ -245,6 +315,34 @@ export function Workspace({
           </button>
         </form>
       )}
+      <h2 className="section-title">Published updates</h2>
+      <div className="stack">
+        {workspace.published.map((post) => (
+          <article className="panel draft-row" key={post.id}>
+            <div>
+              <span className="badge green">
+                Current · Version {post.number}
+              </span>
+              <h3>{post.title}</h3>
+              <p className="muted small">
+                {post.kind} · {post.audience}
+              </p>
+            </div>
+            <div className="draft-actions">
+              <a className="button" href={`/?post=${post.id}`}>
+                Read current version
+              </a>
+              <button
+                className="button"
+                aria-label={`Create new version of ${post.title}`}
+                onClick={() => beginRevision(post)}
+              >
+                Create new version
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
       <h2 className="section-title">Unpublished revisions</h2>
       <div className="stack">
         {workspace.drafts.map((r) => (
@@ -256,33 +354,71 @@ export function Workspace({
                 Post {r.id} · Version {r.number} · {r.audience} · {r.author}
               </p>
             </div>
+            <details className="revision-preview">
+              <summary>Read this revision</summary>
+              <p className="muted small">Change summary: {r.summary}</p>
+              <div className="draft-body">{r.body}</div>
+              {r.links.map((link) => (
+                <a
+                  className="attachment"
+                  href={link}
+                  target="_blank"
+                  rel="noreferrer"
+                  key={link}
+                >
+                  {link}
+                </a>
+              ))}
+              {r.attachments.map((file) =>
+                file.scan === "clean" ? (
+                  <a
+                    className="attachment"
+                    href={`/api/files/${file.id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    key={file.id}
+                  >
+                    {file.filename}
+                  </a>
+                ) : (
+                  <p className="notice" key={file.id}>
+                    {file.filename} · {file.scan}
+                  </p>
+                ),
+              )}
+            </details>
             <div className="draft-actions">
-              {r.state === "draft" && r.kind === "policy" && (
-                <button
-                  className="button"
-                  onClick={() => void transition(r.revision_id, "review")}
-                >
-                  Send for review
-                </button>
-              )}
-              {r.state === "review" && (
-                <button
-                  className="button"
-                  onClick={() => void transition(r.revision_id, "approve")}
-                >
-                  Approve exact revision
-                </button>
-              )}
-              {(r.state === "approved" || r.kind !== "policy") && (
-                <button
-                  className="button primary"
-                  onClick={() => void transition(r.revision_id, "publish")}
-                >
-                  <Send size={16} />
-                  Publish
-                </button>
-              )}
-              {r.state === "draft" && (
+              {r.state === "draft" &&
+                r.kind === "policy" &&
+                allowed(r, "review") && (
+                  <button
+                    className="button"
+                    onClick={() => void transition(r.revision_id, "review")}
+                  >
+                    Send for review
+                  </button>
+                )}
+              {r.state === "review" &&
+                allowed(r, "approve") &&
+                r.author_id !== session.user?.id && (
+                  <button
+                    className="button"
+                    onClick={() => void transition(r.revision_id, "approve")}
+                  >
+                    Approve exact revision
+                  </button>
+                )}
+              {(r.state === "approved" || r.kind !== "policy") &&
+                allowed(r, "publish") && (
+                  <button
+                    className="button primary"
+                    onClick={() => void transition(r.revision_id, "publish")}
+                  >
+                    <Send size={16} />
+                    Publish
+                  </button>
+                )}
+              {r.state === "draft" && allowed(r, "write") && (
                 <label className="button file-button">
                   Attach file
                   <input
@@ -376,7 +512,13 @@ export function Workspace({
     </section>
   );
 }
-export function Preferences({ session }: { session: Session }) {
+export function Preferences({
+  session,
+  changePassword,
+}: {
+  session: Session;
+  changePassword: () => void;
+}) {
   const schema = z.array(
     z.object({
       category_id: z.number(),
@@ -418,6 +560,9 @@ export function Preferences({ session }: { session: Session }) {
           </p>
         </div>
       </div>
+      <button className="button new-button" onClick={changePassword}>
+        Change password
+      </button>
       <div className="panel">
         <div className="preference-row preference-header">
           <strong>Category</strong>
@@ -780,194 +925,6 @@ export function AccessManager() {
     </section>
   );
 }
-export function RosterManager() {
-  const schema = z.object({
-    students: z.array(
-      z.object({
-        id: z.number(),
-        name: z.string(),
-        registration: z.string(),
-        batch: z.string().nullable(),
-      }),
-    ),
-    batches: z.array(z.object({ id: z.number(), name: z.string() })),
-  });
-  const [data, setData] = useState<z.infer<typeof schema> | null>(null);
-  const [moves, setMoves] = useState<Record<string, number>>({});
-  const [status, setStatus] = useState("active");
-  const [preview, setPreview] = useState<{
-    id: string;
-    payload: {
-      at: string;
-      moves: {
-        student_id: number;
-        batch_id: number;
-        batch_name: string;
-        status: string;
-      }[];
-    };
-    confirmed: boolean;
-  } | null>(null);
-  const [message, setMessage] = useState("");
-  async function refresh() {
-    setData(await api("roster", schema));
-  }
-  useEffect(() => {
-    void refresh().catch((e) => setMessage(errorText(e)));
-  }, []);
-  return (
-    <section>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">ACADEMIC CONTINUITY</div>
-          <h1>New year. Same history.</h1>
-          <p>
-            Preview transfers and promotions before confirming. Earlier
-            notification audiences stay intact.
-          </p>
-        </div>
-      </div>
-      {message && (
-        <p role="status" className="notice">
-          {message}
-        </p>
-      )}
-      <div className="panel table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Student</th>
-              <th>Current batch</th>
-              <th>Move to</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data?.students.map((s) => (
-              <tr key={s.id}>
-                <td>
-                  <strong>{s.name}</strong>
-                  <small>{s.registration}</small>
-                </td>
-                <td>{s.batch ?? "No membership"}</td>
-                <td>
-                  <select
-                    aria-label={`New batch for ${s.name}`}
-                    value={moves[s.id] ?? 0}
-                    onChange={(e) => {
-                      setMoves((v) => ({
-                        ...v,
-                        [s.id]: Number(e.target.value),
-                      }));
-                      setPreview(null);
-                    }}
-                  >
-                    <option value={0}>Keep current batch</option>
-                    {data.batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="panel editor section-spaced">
-        <label className="field">
-          Membership outcome
-          <select
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
-              setPreview(null);
-            }}
-          >
-            {["active", "repeat", "defer", "leave", "withdraw", "graduate"].map(
-              (s) => (
-                <option key={s}>{s}</option>
-              ),
-            )}
-          </select>
-        </label>
-        <button
-          className="button"
-          onClick={async () => {
-            try {
-              const result = await api(
-                "roster/preview",
-                z.object({
-                  id: z.string(),
-                  payload: z.object({
-                    at: z.string(),
-                    moves: z.array(
-                      z.object({
-                        student_id: z.number(),
-                        batch_id: z.number(),
-                        batch_name: z.string(),
-                        status: z.string(),
-                      }),
-                    ),
-                  }),
-                  confirmed: z.boolean(),
-                }),
-                {
-                  operation_id: crypto.randomUUID(),
-                  at: new Date().toISOString(),
-                  moves: Object.entries(moves)
-                    .filter(([, id]) => id > 0)
-                    .map(([student_id, batch_id]) => ({
-                      student_id: Number(student_id),
-                      batch_id,
-                      status,
-                    })),
-                },
-              );
-              setPreview(result);
-            } catch (e) {
-              setMessage(errorText(e));
-            }
-          }}
-        >
-          Preview changes
-        </button>
-        {preview && (
-          <div className="notice">
-            <h3>{preview.payload.moves.length} membership changes</h3>
-            {preview.payload.moves.map((m) => (
-              <p key={m.student_id}>
-                Student {m.student_id} → {m.batch_name} · {m.status}
-              </p>
-            ))}
-            <button
-              className="button primary"
-              disabled={preview.confirmed}
-              onClick={async () => {
-                try {
-                  await api(
-                    "roster/confirm",
-                    z.object({ confirmed: z.boolean() }),
-                    { operation_id: preview.id },
-                  );
-                  setPreview({ ...preview, confirmed: true });
-                  await refresh();
-                  setMessage(
-                    "Roster changes confirmed. Historical memberships and recipients preserved.",
-                  );
-                } catch (e) {
-                  setMessage(errorText(e));
-                }
-              }}
-            >
-              {preview.confirmed ? "Confirmed" : "Confirm these changes"}
-            </button>
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
 export function Reports() {
   const schema = z.array(
     z.object({
@@ -1178,7 +1135,7 @@ export function Meetings({ session }: { session: Session }) {
                 .filter((a) => a.permissions.includes("meeting.create"))
                 .map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} · {a.scope}
+                    {areaLabel(a)}
                   </option>
                 ))}
             </select>

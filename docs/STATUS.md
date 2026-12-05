@@ -21,7 +21,7 @@ Updated 5 December 2026. This is the first direct implementation after disabling
 
 Some controls remain API/command-only: category notification rules, category sync/independent overwrites, recipient exemptions, retrying failed deliveries, per-user reports and poll participation detail. The backend supports timed assignments and editable form responses; the initial UI does not expose their full configuration. Core role editing, scoped assignment and revocation are available in the UI.
 
-Subject/offering and Google connector database records exist. This does not mean subject administration, Google OAuth or attendance workflows are finished.
+Subject/offering administration is now available in Academic administration. Google connector records still do not imply completed OAuth or attendance workflows.
 
 ## Verification evidence
 
@@ -37,8 +37,8 @@ Subject/offering and Google connector database records exist. This does not mean
 ## Remaining work
 
 1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
-2. Finish management screens for category rules, overwrite/sync editing, per-person reports/exemptions, failed-delivery retries and poll participation/identified-answer reporting. Add a better policy-edit entry point instead of entering an existing item ID. Make all delegated review-only/publish-only controls match effective permissions precisely.
-3. Finish production account provisioning, student/batch/period/subject administration and batch-targeted subject/timetable setup. Demo seed creates the academic records, but there is no production onboarding or college SSO flow yet. Do not deploy the demo accounts.
+2. Finish management screens for category rules, overwrite/sync editing, per-person reports/exemptions, failed-delivery retries and poll participation/identified-answer reporting. Policy editing now starts from the current item and delegated lifecycle controls reflect their separate permissions.
+3. Extend manual provisioning with CSV import, nonstudent staff-account onboarding, password reset and college SSO. Academic year/batch/subject setup, student accounts, empty-college initialization and batch-targeted timetable creation are implemented. Confirmed future transfers still need a cancellation/rescheduling workflow. Do not deploy demo accounts.
 4. Add anonymous aggregate view counters and surface them distinctly from named authenticated opens. Current analytics expose recipient-account opens and acknowledgements only.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
 6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. Add login rate limiting and operational backup/retention policies before production.
@@ -58,3 +58,24 @@ Keep this list current. Do not describe the complete specification as delivered 
 - Container builds, production boot, live scanner/SMTP/Google access and full file restore remain unexecuted. No hosted CI result is implied by the local pass.
 
 A final permission regression reproduced a category-unsync bypass with a real request: the new test failed with HTTP 200 instead of the required 403 before the fix. Synchronization changes now require the college-wide Administrator capability. Unsync copies existing restrictions before becoming independent. The same PostgreSQL-backed request test passed after the fix and verified that restrictions remain in effect.
+
+
+## Academic administration and progression update
+
+This update adds academic year, study year, batch, cohort, subject and offering creation, manual student provisioning, account activation, initial password replacement and an empty-college bootstrap command. New batch publishing areas and effective-dated subject enrolments are created together. Three separate permissions control academic setup, account provisioning and roster changes.
+
+The individual transfer matrix is replaced by student-first dropdowns: academic year, study year, then batch. The same filtered selector is used for initial student placement. Annual rollover suggests next-year advancement and matching batch names, supports per-student repeat-year and batch exceptions, and requires an explicit destination when no matching batch exists. Staff schedule the reviewed plan once; memberships activate automatically at midnight in the college timezone. Final-year graduation retains the prior batch for history and ends active enrolments. Leave/defer/withdrawn/graduate records are omitted from advancement suggestions. Existing future changes are excluded. New students added after scheduling require another plan. There is no exam result import or inferred pass/fail decision.
+
+Policy editing now opens from the published item with content filled in. Revisions retain the original content type and audience. Draft review exposes full content, and separate lifecycle permissions control the available buttons. Forced-category notification delivery preserves the exact approved content fingerprint.
+
+### Current verification
+
+- `scripts/check` passed on the updated code: Ruff, formatting, Django checks, migration drift, **54 PostgreSQL tests**, TypeScript and Next.js production build. Earlier 32-test evidence above describes the preceding milestone.
+- Live HTTP contract checks passed against Django using the exact frontend Zod schemas for session, public posts/history, workspace, academic metadata, forms and polls.
+- Desktop browser execution covered batch/cohort/student/subject/offering creation, a published batch class card, policy revision editing and review, self-approval prevention, initial-password dialog/sign-out, student-first transfer review/confirmation and refreshed history.
+- Annual rollover was scheduled through the real browser with one advancement and one repeat-year exception. The existing scheduled student was excluded. Current membership remained unchanged and the repeat placement appeared as scheduled in history. A PostgreSQL test checks exact midnight activation, subject enrolment closure, graduation and retry-safe confirmation.
+- At a 390-pixel viewport, the individual dropdown flow worked, changing study year cleared the batch and page width equalled viewport width. This is a representative responsive check, not a complete accessibility audit or a mobile annual-rollover execution.
+- Two earlier regressions were reproduced before their fixes and passed afterwards: offering changes after a transfer preview, and forced delivery mutating the approved policy fingerprint.
+- The browser password dialog was inspected but password submission was not performed through browser automation. Password replacement and its private-access gates are covered by real Django requests and the fresh-database HTTP check.
+- Fresh database check: applied migrations to a separate empty PostgreSQL database, ran `bootstrap_college` with `DEBUG=0`, verified private initial credentials and no demo content, then exercised first-login password replacement and academic setup over loopback HTTP with development cookie settings. This validates new-database initialization, not a fresh dependency installation, production HTTPS or Docker.
+- No new dependency was introduced. Existing third-party notices still apply. Docker, production TLS, real SMTP/scanner/Google access, capacity and full accessibility checks remain unexecuted.

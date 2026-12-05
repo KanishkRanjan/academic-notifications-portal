@@ -1,14 +1,24 @@
 from django.contrib import admin
 from django.apps import apps
-from django.contrib.auth.models import User, Group
+from .access import is_owner
+from .models import AccountSecurity
+
+
+class PortalAdminSite(admin.AdminSite):
+    site_header = "Campus / Data inspector"
+
+    def has_permission(self, request):
+        return (
+            super().has_permission(request)
+            and is_owner(request.user)
+            and not AccountSecurity.objects.filter(user=request.user, must_change_password=True).exists()
+        )
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):
     """Operational inspection only. Domain mutations go through secured services."""
 
     def has_module_permission(self, request):
-        from .access import is_owner
-
         return is_owner(request.user)
 
     def has_view_permission(self, request, obj=None):
@@ -24,9 +34,7 @@ class ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
+site = PortalAdminSite(name="admin")
+# User/group editors are intentionally absent from this site's registry.
 for model in apps.get_app_config("portal").get_models():
-    admin.site.register(model, ReadOnlyAdmin)
-# Django's stock user/group editors bypass scoped delegation. Keep them unavailable.
-admin.site.unregister(User)
-admin.site.unregister(Group)
-admin.site.site_header = "Campus / Data inspector"
+    site.register(model, ReadOnlyAdmin)

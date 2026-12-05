@@ -1,10 +1,13 @@
 import uuid
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from .access import audit, lock_portal, require
-from .models import Batch, Membership, RosterOperation, Scope, Student
+from .models import AcademicPeriod, Batch, Membership, RosterOperation, Scope, Student
 
 
 def current_membership(student, at):
@@ -26,6 +29,14 @@ def prepare(actor, operation_id, moves, at):
         student = Student.objects.get(pk=move["student_id"])
         old = current_membership(student, at)
         batch = Batch.objects.get(pk=move["batch_id"])
+        from .academic import validate_membership_date
+
+        terminal = move["status"] in {"graduate", "withdraw"}
+        if terminal:
+            if not old or batch.pk != old.batch_id:
+                raise ValidationError("Graduation or withdrawal must retain the prior batch for history.")
+        else:
+            validate_membership_date(batch, at)
         if move["status"] not in {"active", "repeat", "defer", "leave", "withdraw", "graduate"}:
             raise ValidationError("Invalid roster exception.")
         if old and at <= old.starts:
@@ -68,10 +79,48 @@ def confirm(actor, operation):
         if old:
             old.ends = at
             old.save(update_fields=["ends"])
-        Membership.objects.create(
+        membership = Membership.objects.create(
             student=student, batch_id=move["batch_id"], starts=at, status=move["status"]
         )
+        from .academic import sync_enrolments
+
+        sync_enrolments(student, membership.batch, at, move["status"])
     operation.confirmed = True
     operation.save(update_fields=["confirmed"])
     audit(actor, "roster.confirm", operation.pk)
     return operation
+
+
+def rollover_plan(actor, source_id, target_id):
+    """Suggest a cohort rollover; unmatched batches require an explicit choice."""
+    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
+    source = AcademicPeriod.objects.get(pk=source_id)
+    target = AcademicPeriod.objects.get(pk=target_id)
+    at = datetime.combine(target.starts, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    if target.starts <= source.ends or at <= timezone.now():
+        raise ValidationError("Choose a future academic year starting after the source year ends.")
+    rows = []
+    skipped = 0
+    for student in Student.objects.select_related("user").filter(user__is_active=True):
+        old = current_membership(student, at - timezone.timedelta(microseconds=1))
+        if not old or old.batch.period_id != source.pk:
+            continue
+        if old.status not in {"active", "repeat"}:
+            skipped += 1
+            continue
+        year = old.batch.year.number
+        candidates = list(Batch.objects.filter(period=target, year__number=year + 1, name=old.batch.name))
+        rows.append(
+            {
+                "student_id": student.pk,
+                "name": student.user.get_full_name() or student.user.username,
+                "registration": student.registration,
+                "source_batch_id": old.batch_id,
+                "source_batch": str(old.batch),
+                "source_year": year,
+                "batch_id": old.batch_id if year == 4 else candidates[0].pk if len(candidates) == 1 else 0,
+                "status": "graduate" if year == 4 else "active",
+                "scheduled": Membership.objects.filter(student=student, starts__gte=at).exists(),
+            }
+        )
+    return {"at": at.isoformat(), "rows": rows, "skipped": skipped}

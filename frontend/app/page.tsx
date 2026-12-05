@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  areaLabel,
   contentAllowed,
   loadSession,
   sessionSchema,
@@ -49,11 +50,14 @@ import { FormBuilder, ResponseForm } from "../components/forms";
 import {
   Workspace,
   AccessManager,
-  RosterManager,
   Preferences,
   Reports,
   Meetings,
 } from "../components/manage";
+
+import { AcademicAdmin } from "../components/academic";
+import { PasswordDialog } from "../components/password";
+import type { WorkspaceStart } from "../lib/academic";
 
 type View =
   | "overview"
@@ -103,6 +107,11 @@ export default function Portal() {
   const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
   const [editForm, setEditForm] = useState<PortalForm | undefined>();
   const [loginOpen, setLoginOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [workspaceStart, setWorkspaceStart] = useState<WorkspaceStart>({
+    type: "new",
+  });
+  const mustChangePassword = session?.user?.must_change_password ?? false;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [mobile, setMobile] = useState(false);
@@ -110,7 +119,7 @@ export default function Portal() {
     const current = await loadSession();
     setSession(current);
     setPosts(await api("public/posts", z.array(postSchema)));
-    if (current.user) {
+    if (current.user && !current.user.must_change_password) {
       const [i, f, p] = await Promise.all([
         api("inbox", z.array(postSchema)),
         api("forms", z.array(formSchema)),
@@ -138,7 +147,8 @@ export default function Portal() {
         `/?post=${id}${revision ? `&revision=${revision}` : ""}`,
       );
       const s = await loadSession();
-      if (s.user) await api(`revisions/${post.revision_id}/open`, okSchema, {});
+      if (s.user && !s.user.must_change_password)
+        await api(`revisions/${post.revision_id}/open`, okSchema, {});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not open announcement.");
     }
@@ -176,6 +186,12 @@ export default function Portal() {
         (permission.startsWith("content.") &&
           contentAllowed(a, permission.split(".")[1])),
     ) ?? false;
+  const canManagePublishing =
+    !!session?.areas.some((a) =>
+      ["write", "review", "approve", "publish"].some((action) =>
+        contentAllowed(a, action),
+      ),
+    ) || can("form.manage");
   const filtered = posts.filter(
     (p) =>
       (view === "overview" || view === "inbox" || p.kind === view) &&
@@ -187,7 +203,7 @@ export default function Portal() {
     workspace: "Publishing workspace",
     builder: "Form studio",
     access: "Permissions",
-    roster: "Academic roster",
+    roster: "Academic administration",
     preferences: "Notification preferences",
     reports: "Analytics",
     inbox: "Your inbox",
@@ -215,7 +231,7 @@ export default function Portal() {
         Skip to content
       </a>
       <aside
-        inert={loginOpen}
+        inert={loginOpen || passwordOpen || mustChangePassword}
         className={`sidebar ${mobile ? "mobile-open" : ""}`}
       >
         <a className="brand" href="/" aria-label="Campus home">
@@ -273,21 +289,28 @@ export default function Portal() {
             </button>
           </>
         )}
-        {(session?.areas.some((a) =>
-          ["write", "review", "approve", "publish"].some((action) =>
-            contentAllowed(a, action),
-          ),
-        ) ||
-          can("form.manage")) && (
+        {(canManagePublishing ||
+          can("content.reports") ||
+          can("roles.manage") ||
+          can("academic.manage") ||
+          can("accounts.provision") ||
+          can("roster.manage")) && (
           <>
             <div className="nav-label">MANAGE</div>
-            <button
-              className={`nav-item ${view === "workspace" ? "active" : ""}`}
-              onClick={() => navigate("workspace")}
-            >
-              <FileText size={19} />
-              Workspace
-            </button>
+            {canManagePublishing && (
+              <>
+                <button
+                  className={`nav-item ${view === "workspace" ? "active" : ""}`}
+                  onClick={() => {
+                    setWorkspaceStart({ type: "new" });
+                    navigate("workspace");
+                  }}
+                >
+                  <FileText size={19} />
+                  Workspace
+                </button>
+              </>
+            )}
             {can("content.reports") && (
               <button className="nav-item" onClick={() => navigate("reports")}>
                 <BarChart3 size={19} />
@@ -300,10 +323,12 @@ export default function Portal() {
                 Permissions
               </button>
             )}
-            {can("roster.manage") && (
+            {(can("roster.manage") ||
+              can("academic.manage") ||
+              can("accounts.provision")) && (
               <button className="nav-item" onClick={() => navigate("roster")}>
                 <Users size={19} />
-                Academic roster
+                Academic administration
               </button>
             )}
           </>
@@ -347,7 +372,10 @@ export default function Portal() {
           )}
         </div>
       </aside>
-      <div className="main-shell" inert={loginOpen}>
+      <div
+        className="main-shell"
+        inert={loginOpen || passwordOpen || mustChangePassword}
+      >
         <header className="topbar">
           <div className="breadcrumb">
             <button
@@ -362,7 +390,9 @@ export default function Portal() {
             <strong>{pageTitle}</strong>
           </div>
           <div className="topbar-actions">
-            <span className="public-badge">Public reading</span>
+            <span className="public-badge">
+              {detail || !privateView ? "Public reading" : "Private workspace"}
+            </span>
             <button
               className="icon-button"
               aria-label="Open your inbox"
@@ -405,6 +435,19 @@ export default function Portal() {
             <PostDetail
               post={detail}
               session={session}
+              edit={
+                !detail.historical &&
+                session?.areas.some(
+                  (a) =>
+                    a.id === detail.area_id &&
+                    contentAllowed(a, "write", detail.kind),
+                )
+                  ? () => {
+                      setWorkspaceStart({ type: "revision", post: detail });
+                      navigate("workspace");
+                    }
+                  : undefined
+              }
               login={() => setLoginOpen(true)}
               back={() => {
                 setDetail(null);
@@ -638,7 +681,7 @@ export default function Portal() {
                           <option value="">All areas</option>
                           {session?.areas.map((a) => (
                             <option key={a.id} value={a.id}>
-                              {a.name}
+                              {areaLabel(a)}
                             </option>
                           ))}
                         </select>
@@ -802,6 +845,7 @@ export default function Portal() {
               {view === "workspace" && session && (
                 <Workspace
                   session={session}
+                  initial={workspaceStart}
                   changed={() => void refresh()}
                   build={(form) => {
                     setEditForm(form);
@@ -818,9 +862,21 @@ export default function Portal() {
                 />
               )}
               {view === "access" && session && <AccessManager />}
-              {view === "roster" && session && <RosterManager />}
+              {view === "roster" && session && (
+                <AcademicAdmin
+                  session={session}
+                  changed={refresh}
+                  compose={(start) => {
+                    setWorkspaceStart(start);
+                    navigate("workspace");
+                  }}
+                />
+              )}
               {view === "preferences" && session && (
-                <Preferences session={session} />
+                <Preferences
+                  session={session}
+                  changePassword={() => setPasswordOpen(true)}
+                />
               )}
               {view === "reports" && <Reports />}
               {view === "meetings" && session && <Meetings session={session} />}
@@ -843,6 +899,22 @@ export default function Portal() {
                 detail.historical ? detail.revision_id : undefined,
               );
             setLoginOpen(false);
+          }}
+        />
+      )}
+      {(passwordOpen || mustChangePassword) && (
+        <PasswordDialog
+          required={mustChangePassword}
+          close={() => setPasswordOpen(false)}
+          changed={async () => {
+            await refresh();
+            setPasswordOpen(false);
+          }}
+          signOut={async () => {
+            await api("logout", okSchema, {});
+            await refresh();
+            setPasswordOpen(false);
+            navigate("overview");
           }}
         />
       )}
@@ -935,7 +1007,9 @@ function PostDetail({
   back,
   history,
   changed,
+  edit,
 }: {
+  edit?: () => void;
   post: Detail;
   session: Session | null;
   login: () => void;
@@ -951,6 +1025,12 @@ function PostDetail({
       <button className="text-button back" onClick={back}>
         Back to updates
       </button>
+      {edit && (
+        <button className="button version-edit" onClick={edit}>
+          <Plus size={16} />
+          Create new version
+        </button>
+      )}
       {post.historical && (
         <div className="historical-warning" role="alert">
           <History />
@@ -1392,7 +1472,7 @@ function PollCreator({
                 .filter((a) => a.permissions.includes("poll.manage"))
                 .map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} · {a.scope}
+                    {areaLabel(a)}
                   </option>
                 ))}
             </select>

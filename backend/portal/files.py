@@ -7,7 +7,7 @@ from django.http import FileResponse
 from PIL import Image
 from django.utils import timezone
 from .access import require, content_allowed
-from .models import Upload
+from .models import Upload, AccountSecurity
 
 MAX_SIZE = 10 * 1024 * 1024
 TYPES = {
@@ -82,6 +82,18 @@ def publish_files(revision):
 def download(user, upload):
     if upload.scan != "clean":
         raise PermissionDenied("File is quarantined or rejected.")
+    public = bool(
+        upload.revision_id
+        and upload.revision.state == "published"
+        and upload.revision.effective_at <= timezone.now()
+        and not upload.revision.item.withdrawn
+    )
+    if (
+        not public
+        and user.is_authenticated
+        and AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
+    ):
+        raise PermissionDenied("Change your initial password before accessing private files.")
     if upload.revision_id:
         rev = upload.revision
         if rev.state != "published" or rev.effective_at > timezone.now() or rev.item.withdrawn:

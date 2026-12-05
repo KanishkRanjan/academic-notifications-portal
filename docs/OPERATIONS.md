@@ -18,6 +18,21 @@ Run `initdb` only for a new directory. For an existing cluster, start it with `p
 
 The PostgreSQL role defaults to your OS username when the development URL omits a username. Set `DATABASE_URL` for your own installation. Environment variables take precedence over `.env`.
 
+## Initialize an empty college
+
+Run migrations against a new database, then initialize it without demo accounts or content:
+
+```sh
+./scripts/manage migrate
+./scripts/manage bootstrap_college --owner-username college.owner --owner-email owner@example.edu
+```
+
+The command writes a random initial password to `.runtime/owner-credentials.txt` with owner-only permissions. It refuses to overwrite that file or initialize an existing college. Keep credentials in private storage. The owner must change the initial password through the portal before using private APIs or the data inspector. Public reading remains available. Student accounts created through Academic administration have the same first-sign-in requirement.
+
+After signing in, create the academic year, batches, intake cohort and subject offerings, then add students. `academic.manage`, `accounts.provision` and `roster.manage` are separate college-wide permissions that can be assigned through custom bundles. A publishing permission alone does not grant account administration.
+
+Before the next academic year, create its batches and use **Transfers & promotions → Annual rollover**. Check suggested destinations, record repeat-year or changed-batch exceptions, and schedule the plan. No promotion cron job is needed: effective-dated memberships select the scheduled placement at the boundary. This covers the reviewed students only. Newly added students need a separate plan. Confirmed future transfers cannot yet be cancelled or rescheduled through the interface; resolve outcomes before scheduling. Preserve audit and membership history during any privileged maintenance.
+
 ## Configuration
 
 Start from `.env.example`. Do not commit `.env` or place secrets in frontend variables.
@@ -25,6 +40,7 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | Variable | Purpose |
 | --- | --- |
 | `SECRET_KEY` | Random Django secret; bootstrap generates one for local development |
+| `ACADEMIC_TIME_ZONE` | IANA college timezone, default `Asia/Kolkata`; annual rollover uses midnight here |
 | `DATABASE_URL` | PostgreSQL URL, with optional `sslmode`, `sslrootcert`, `connect_timeout` |
 | `DEBUG` | `1` for local development; `0` for deployment |
 | `ALLOWED_HOSTS` | Exact hostnames accepted by Django |
@@ -65,11 +81,14 @@ Set `POSTGRES_PASSWORD` and `PORTAL_DATA_ROOT` in the calling environment. Use a
 docker compose -f deploy/compose.yml build
 docker compose -f deploy/compose.yml up -d db
 docker compose -f deploy/compose.yml run --rm backend python backend/manage.py migrate
+docker compose -f deploy/compose.yml run --rm backend python backend/manage.py bootstrap_college \
+  --owner-username college.owner --owner-email owner@example.edu \
+  --credentials-file /app/.runtime/private/owner-credentials.txt
 docker compose -f deploy/compose.yml run --rm backend python backend/manage.py collectstatic --noinput
 docker compose -f deploy/compose.yml up -d
 ```
 
-The command examples assume configuration and volume ownership have been prepared. Demo seeding intentionally refuses to run with `DEBUG=0`. Production account provisioning is not finished; do not deploy the demo as a college service. See STATUS.md for remaining production work, including login throttling, monitoring and the Google connector.
+The command examples assume configuration and volume ownership have been prepared. Demo seeding intentionally refuses to run with `DEBUG=0`. Manual student provisioning and empty-college bootstrap are implemented. Bulk import, staff-account onboarding and reset flows remain unfinished; do not deploy demo accounts as a college service. See STATUS.md for remaining production work, including login throttling, monitoring and the Google connector.
 
 ## Backup and restore
 

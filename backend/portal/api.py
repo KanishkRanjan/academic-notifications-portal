@@ -1,6 +1,6 @@
 import csv
 import io
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
@@ -13,9 +13,10 @@ from django.views.decorators.csrf import csrf_protect
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from . import access, publishing, roster, forms, polls, files
+from . import access, publishing, roster, forms, polls, files, academic, academic_api
 from .models import (
     Area,
+    AccountSecurity,
     Scope,
     Category,
     ContentItem,
@@ -53,6 +54,11 @@ def moment(value, default=None):
 def signed_in(request):
     if not request.user.is_authenticated:
         raise PermissionDenied("Sign in to continue.")
+    if (
+        request.path.rstrip("/") not in {"/api/password", "/api/logout"}
+        and AccountSecurity.objects.filter(user=request.user, must_change_password=True).exists()
+    ):
+        raise PermissionDenied("Change your initial password before using your account.")
 
 
 def text(data, key, max_length=200):
@@ -98,11 +104,12 @@ def revision_data(revision, request, detail=False):
         "audience": item.area.scope.name,
         "category_id": item.area.category_id,
         "category": item.area.category.name,
+        "author_id": revision.author_id,
         "author": revision.author.get_full_name() or revision.author.username,
         "effective_at": revision.effective_at.isoformat(),
         "published_at": revision.published_at.isoformat() if revision.published_at else None,
         "acknowledgement": revision.acknowledgement,
-        "mandatory": revision.mandatory,
+        "mandatory": revision.mandatory or revision.resolved_rule == "forced",
         "acknowledged": bool(record and record.acknowledged_at),
         "eligible": bool(record),
         "deadline": revision.deadline.isoformat() if revision.deadline else None,
@@ -214,6 +221,9 @@ def handle(request, route):
                     "id": user.pk,
                     "name": user.get_full_name() or user.username,
                     "username": user.username,
+                    "must_change_password": AccountSecurity.objects.filter(
+                        user=user, must_change_password=True
+                    ).exists(),
                 }
                 if user.is_authenticated
                 else None,
@@ -281,9 +291,21 @@ def handle(request, route):
     if len(parts) == 2 and parts[0] == "files" and method == "GET":
         return files.download(request.user, get_object_or_404(Upload, pk=parts[1]))
     signed_in(request)
+    if route == "password" and method == "POST":
+        parsed = academic_api.PasswordInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        user = academic.change_password(
+            request.user, parsed.validated_data["current_password"], parsed.validated_data["new_password"]
+        )
+        update_session_auth_hash(request, user)
+        return Response({"ok": True})
+    if route == "academic" and method == "GET":
+        return Response(academic_api.metadata(request.user))
+    if len(parts) == 2 and parts[0] == "academic" and method == "POST":
+        return academic_api.mutate(request, parts[1])
     if route == "workspace" and method == "GET":
         revisions = [
-            revision_data(r, request)
+            revision_data(r, request, True)
             for r in Revision.objects.select_related(
                 "item__area__scope", "item__area__category", "author"
             ).exclude(state="published")
@@ -297,7 +319,13 @@ def handle(request, route):
             for v in FormVersion.objects.select_related("form__area__scope")
             if "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
         ]
-        return Response({"drafts": revisions, "forms": versions})
+        published = [
+            revision_data(r, request, True)
+            for item in current_items()
+            if (r := publishing.operative(item))
+            and access.content_allowed(request.user, "write", item.area, item.kind)
+        ]
+        return Response({"drafts": revisions, "forms": versions, "published": published})
     if route == "inbox" and method == "GET":
         return Response(
             [
@@ -582,6 +610,10 @@ def handle(request, route):
                     {"id": b.pk, "name": str(b)} for b in Batch.objects.select_related("year", "period")
                 ],
             }
+        )
+    if route == "roster/rollover-plan" and method == "POST":
+        return Response(
+            roster.rollover_plan(request.user, number(data.get("source")), number(data.get("target")))
         )
     if route == "roster/preview" and method == "POST":
         import uuid

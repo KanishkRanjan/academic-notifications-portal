@@ -9,7 +9,12 @@ export const areaSchema = z.object({
 export const sessionSchema = z.object({
   csrf: z.string(),
   user: z
-    .object({ id: z.number(), name: z.string(), username: z.string() })
+    .object({
+      id: z.number(),
+      name: z.string(),
+      username: z.string(),
+      must_change_password: z.boolean().default(false),
+    })
     .nullable(),
   areas: z.array(areaSchema),
   categories: z.array(
@@ -36,6 +41,7 @@ export const postSchema = z.object({
   category_id: z.number(),
   category: z.string(),
   author: z.string(),
+  author_id: z.number(),
   effective_at: z.string(),
   published_at: z.string().nullable(),
   acknowledgement: z.boolean(),
@@ -142,7 +148,12 @@ export async function api<T>(
         : "The request could not be completed.",
     );
   }
-  return schema.parse(raw);
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success)
+    throw new Error(
+      "The server returned an unexpected response. Refresh the page and try again.",
+    );
+  return parsed.data;
 }
 export async function loadSession() {
   const session = await api("session", sessionSchema);
@@ -186,4 +197,15 @@ export function contentAllowed(
           p.endsWith(`.${action}`),
     )
   );
+}
+
+export const workspaceSchema = z.object({
+  drafts: z.array(detailSchema),
+  published: z.array(detailSchema),
+  forms: z.array(formSchema),
+});
+export function areaLabel(area: Session["areas"][number]) {
+  return area.name.includes(area.scope)
+    ? area.name
+    : `${area.name} · ${area.scope}`;
 }

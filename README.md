@@ -68,6 +68,14 @@ This runs Ruff, formatting checks, Django checks, migration drift checks, the Po
 
 Browser validation is separate from these checks. [The demo walkthrough](docs/DEMO.md) describes the real interactions to exercise. [STATUS.md](docs/STATUS.md) records what was actually run. GitHub Actions is configured; local results must not be represented as a passing hosted CI run.
 
+## Academic administration
+
+Open **Academic administration** as the owner or an authorized user. Create academic years, their batches, admission cohorts, subjects and offerings. Creating an offering enrols its matching current and scheduled students. Add student accounts with an initial password that must be replaced at first sign-in.
+
+Individual changes follow **student → academic year → study year → batch**. Batch choices are filtered by the selected year. Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch automatically at midnight on the new year's first day in `ACADEMIC_TIME_ZONE`. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
+
+For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV imports, staff-account onboarding, SSO and changing an already confirmed future transfer remain follow-up work.
+
 ## Email, uploads and meetings
 
 The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.
@@ -83,7 +91,8 @@ backend/config/               Django settings and URL entry point
 backend/portal/models.py      Database records and constraints
 backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
-backend/portal/roster.py      Preview/confirm membership changes
+backend/portal/roster.py      Annual rollover planning and scheduled membership changes
+backend/portal/academic.py    Academic setup, student provisioning and enrolments
 backend/portal/forms.py       Schema and response validation
 backend/portal/polls.py       Participation, answers and aggregate protection
 backend/portal/files.py       Validation, quarantine and downloads

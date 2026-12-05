@@ -14,6 +14,10 @@ Production configuration puts Caddy in front of both servers and serves collecte
 
 Publication records a deduplicated `Recipient` snapshot with the batch at that moment. Forms and polls snapshot eligible people when opened. Moving a student changes future targeting and preserves old denominators, responses and obligations. Roster preview includes the old membership ID and end time; confirmation checks for changes and is idempotent by operation UUID.
 
+`academic.py` owns setup, student provisioning and enrolment synchronization. Offering eligibility includes the offering's batches and the student's effective membership. Provisioned accounts have `AccountSecurity.must_change_password`; private APIs, the data inspector and private files enforce it. Password changes preserve the current Django session and invalidate other sessions through Django's authentication hash.
+
+Annual rollover reads the cohort just before the target year's midnight in the configured college timezone. It suggests the next study year and an exact matching batch name, with graduation for Year 4. Missing batches require an explicit destination. Staff select exceptions before scheduling through the existing preview/confirm service. Future rows are stored immediately but become current only at their effective timestamp. No cron task or exam-platform integration is involved. Existing scheduled transfers are excluded from the suggestion. Cancellation and rescheduling of confirmed plans remain unimplemented.
+
 Most mutation services currently lock the singleton `PortalState` row. This simple approach serializes conflicting operations in the first version. It is intentionally conservative and must be profiled before a large rollout.
 
 ## Permission evaluation

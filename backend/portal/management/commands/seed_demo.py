@@ -99,6 +99,8 @@ class Command(BaseCommand):
                 CAPABILITIES
                 - {
                     "administrator",
+                    "academic.manage",
+                    "accounts.provision",
                     "roles.manage",
                     "roles.assign",
                     "roster.manage",

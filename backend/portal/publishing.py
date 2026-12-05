@@ -30,7 +30,7 @@ def audience(scope, at=None):
             .filter(Q(ends__isnull=True) | Q(ends__gt=at))
             .values_list("student_id", flat=True)
         )
-        memberships = memberships.filter(student_id__in=ids)
+        memberships = memberships.filter(student_id__in=ids, batch__in=scope.offering.batches.all())
     return {m.student.user_id: m.batch_id for m in memberships}
 
 
@@ -94,6 +94,10 @@ def write_revision(actor, data, item=None):
     require_content(actor, "write", area, item.kind if item else data["kind"])
     if item:
         item = ContentItem.objects.select_for_update().get(pk=item.pk)
+        if data.get("kind", item.kind) != item.kind or (data.get("area") and data["area"].pk != item.area_id):
+            raise ValidationError(
+                "A revision cannot change the original post type or audience. Create a new post instead."
+            )
     else:
         item = ContentItem.objects.create(title=data["title"], kind=data["kind"], area=area)
     validate_links(data.get("links", []))
@@ -157,7 +161,7 @@ def transition(actor, revision, action):
             require(actor, "notification.mandatory", revision.item.area)
             if not revision.mandatory_reason.strip():
                 raise ValidationError("A mandatory override needs a reason.")
-        revision.mandatory = revision.mandatory or rule == "forced"
+        mandatory_delivery = revision.mandatory or rule == "forced"
         revision.resolved_rule = rule
         revision.state, revision.published_at = "published", timezone.now()
         revision.fingerprint = fingerprint(revision)
@@ -170,9 +174,9 @@ def transition(actor, revision, action):
                 revision=revision,
                 user_id=user_id,
                 batch_id=batch_id,
-                inbox=revision.mandatory or preference is None or preference.inbox,
+                inbox=mandatory_delivery or preference is None or preference.inbox,
             )
-            if revision.mandatory or preference is None or preference.email:
+            if mandatory_delivery or preference is None or preference.email:
                 Outbox.objects.create(recipient=recipient)
         from .files import publish_files
 

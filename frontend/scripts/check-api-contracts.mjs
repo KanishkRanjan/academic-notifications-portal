@@ -1,0 +1,91 @@
+// Check the exact frontend response schemas against a running local Django instance.
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+const frontend = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+const base = new URL(process.env.PORTAL_BASE_URL || "http://127.0.0.1:8100");
+if (
+  !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname) ||
+  base.username ||
+  base.password
+)
+  throw new Error("Contract tests require a loopback development server.");
+const output = path.join(frontend, ".next", "contract-check");
+await fs.mkdir(output, { recursive: true });
+async function schemas(name) {
+  const source = await fs.readFile(
+    path.join(frontend, "lib", name + ".ts"),
+    "utf8",
+  );
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const file = path.join(output, name + ".mjs");
+  await fs.writeFile(file, compiled.outputText);
+  return import(pathToFileURL(file).href);
+}
+const client = await schemas("api");
+const academic = await schemas("academic");
+const cookies = new Map();
+let csrf = "";
+async function request(route, schema, body) {
+  const response = await fetch(new URL("/api/" + route, base), {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join("; "),
+      ...(body === undefined
+        ? {}
+        : {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrf,
+            Origin: base.origin,
+          }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  for (const cookie of response.headers.getSetCookie()) {
+    const pair = cookie.split(";")[0];
+    const split = pair.indexOf("=");
+    cookies.set(pair.slice(0, split), pair.slice(split + 1));
+  }
+  if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
+  const data = schema.parse(await response.json());
+  return data;
+}
+let session = await request("session", client.sessionSchema);
+csrf = session.csrf;
+const posts = await request("public/posts", client.postSchema.array());
+for (const post of posts)
+  await request("public/posts/" + post.id, client.detailSchema);
+const username = process.env.PORTAL_TEST_USERNAME || "owner";
+let password = process.env.PORTAL_TEST_PASSWORD;
+if (!password) {
+  const credentials = await fs.readFile(
+    path.join(frontend, "..", ".runtime", "demo-credentials.txt"),
+    "utf8",
+  );
+  password = credentials
+    .split("\n")
+    .find((line) => line.startsWith(username + ": "))
+    ?.slice(username.length + 2);
+}
+if (!password)
+  throw new Error("Set PORTAL_TEST_PASSWORD or seed local demo credentials.");
+await request("login", client.okSchema, { username, password });
+session = await request("session", client.sessionSchema);
+csrf = session.csrf;
+await request("workspace", client.workspaceSchema);
+await request("academic", academic.academicSchema);
+await request("forms", client.formSchema.array());
+await request("polls", client.pollSchema.array());
+await request("logout", client.okSchema, {});
+console.log(
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, forms and polls.",
+);

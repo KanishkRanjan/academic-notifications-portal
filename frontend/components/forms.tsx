@@ -25,6 +25,7 @@ import {
   type PortalForm,
   type Session,
   api,
+  areaLabel,
   upload,
   dateLabel,
 } from "../lib/api";
@@ -376,7 +377,7 @@ export function FormBuilder({
           >
             {areas.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name} · {a.scope}
+                {areaLabel(a)}
               </option>
             ))}
           </select>

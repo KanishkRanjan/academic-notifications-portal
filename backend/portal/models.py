@@ -51,6 +51,11 @@ class Student(models.Model):
     degree = models.CharField(max_length=30, default="B.Tech CSIM", editable=False)
 
 
+class AccountSecurity(models.Model):
+    user = models.OneToOneField(USER, on_delete=models.CASCADE)
+    must_change_password = models.BooleanField(default=True)
+
+
 class Membership(models.Model):
     student = models.ForeignKey(Student, on_delete=models.PROTECT)
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT)

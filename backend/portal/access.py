@@ -7,14 +7,26 @@ from .models import Area, Assignment, Audit, Overwrite, PortalState, Role, Scope
 CAPABILITIES = frozenset(
     "content.write content.review content.approve content.publish content.reports content.export notification.mandatory notification.rules.manage notification.retry form.manage form.responses form.export poll.manage poll.participation poll.answers poll.export files.scan meeting.create meeting.manage meeting.attendance.import meeting.attendance.read roles.manage roles.assign overwrites.manage roster.manage administrator".split()
 )
-CAPABILITIES = CAPABILITIES | {
-    f"content.{kind}.{action}"
-    for kind in ("general", "subject", "exam", "policy", "timetable")
-    for action in ("write", "review", "approve", "publish", "reports", "export")
-}
+CAPABILITIES = (
+    CAPABILITIES
+    | {"academic.manage", "accounts.provision"}
+    | {
+        f"content.{kind}.{action}"
+        for kind in ("general", "subject", "exam", "policy", "timetable")
+        for action in ("write", "review", "approve", "publish", "reports", "export")
+    }
+)
 
 GLOBAL_ONLY = frozenset(
-    {"administrator", "roles.manage", "roles.assign", "roster.manage", "notification.rules.manage"}
+    {
+        "academic.manage",
+        "accounts.provision",
+        "administrator",
+        "roles.manage",
+        "roles.assign",
+        "roster.manage",
+        "notification.rules.manage",
+    }
 )
 
 
@@ -32,7 +44,14 @@ def contains(outer, inner):
     if outer.offering_id:
         return outer.offering_id == inner.offering_id
     if inner.offering_id:
-        return False
+        offering = inner.offering
+        batches = list(offering.batches.all())
+        return bool(batches) and all(
+            (not outer.period_id or outer.period_id == offering.period_id)
+            and (not outer.year_id or outer.year_id == b.year_id)
+            and (not outer.batch_id or outer.batch_id == b.pk)
+            for b in batches
+        )
     ip = inner.batch.period_id if inner.batch_id else inner.period_id
     iy = inner.batch.year_id if inner.batch_id else inner.year_id
     return all(
