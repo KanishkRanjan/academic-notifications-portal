@@ -54,6 +54,8 @@ import {
   Meetings,
 } from "../components/manage";
 
+import { RecoveryDialog } from "../components/recovery";
+import type { RecoveryMode } from "../lib/onboarding";
 import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
 import { PasswordDialog } from "../components/password";
@@ -94,6 +96,20 @@ const kindLabel: Record<string, string> = {
   policy: "Policy",
   timetable: "Class card",
 };
+function takeRecoveryLink(): RecoveryMode | null {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const uid = params.get("reset_uid"),
+    token = params.get("reset_token");
+  const mode: RecoveryMode | null =
+    window.location.hash === "#recover"
+      ? { kind: "request" }
+      : uid && token
+        ? { kind: "reset", uid, token }
+        : null;
+  if (mode) window.history.replaceState({}, "", window.location.pathname);
+  return mode;
+}
+
 export default function Portal() {
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -108,6 +124,7 @@ export default function Portal() {
   const [editForm, setEditForm] = useState<PortalForm | undefined>();
   const [loginOpen, setLoginOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [recovery, setRecovery] = useState<RecoveryMode | null>(null);
   const [workspaceStart, setWorkspaceStart] = useState<WorkspaceStart>({
     type: "new",
   });
@@ -134,6 +151,21 @@ export default function Portal() {
       setPolls([]);
     }
   }, []);
+  useEffect(() => {
+    const onHashChange = () => {
+      const mode = takeRecoveryLink();
+      if (mode)
+        void loadSession()
+          .then(() => setRecovery(mode))
+          .catch((e) =>
+            setError(
+              e instanceof Error ? e.message : "Could not open recovery.",
+            ),
+          );
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const openPost = useCallback(async (id: number, revision?: number) => {
     try {
       const post = await api(
@@ -156,7 +188,9 @@ export default function Portal() {
   useEffect(() => {
     void (async () => {
       try {
+        const recoveryMode = takeRecoveryLink();
         await refresh();
+        if (recoveryMode) setRecovery(recoveryMode);
         const p = new URLSearchParams(window.location.search);
         if (p.get("post"))
           await openPost(
@@ -245,7 +279,9 @@ export default function Portal() {
         Skip to content
       </a>
       <aside
-        inert={loginOpen || passwordOpen || mustChangePassword}
+        inert={
+          loginOpen || passwordOpen || mustChangePassword || recovery !== null
+        }
         className={`sidebar ${mobile ? "mobile-open" : ""}`}
       >
         <a className="brand" href="/" aria-label="Campus home">
@@ -388,7 +424,9 @@ export default function Portal() {
       </aside>
       <div
         className="main-shell"
-        inert={loginOpen || passwordOpen || mustChangePassword}
+        inert={
+          loginOpen || passwordOpen || mustChangePassword || recovery !== null
+        }
       >
         <header className="topbar">
           <div className="breadcrumb">
@@ -906,6 +944,10 @@ export default function Portal() {
       </div>
       {loginOpen && (
         <LoginDialog
+          forgot={() => {
+            setLoginOpen(false);
+            setRecovery({ kind: "request" });
+          }}
           close={() => setLoginOpen(false)}
           loggedIn={async () => {
             await refresh();
@@ -918,7 +960,20 @@ export default function Portal() {
           }}
         />
       )}
-      {(passwordOpen || mustChangePassword) && (
+      {recovery && (
+        <RecoveryDialog
+          key={recovery.kind}
+          mode={recovery}
+          requestNew={() => setRecovery({ kind: "request" })}
+          close={() => setRecovery(null)}
+          signIn={async () => {
+            await refresh();
+            setRecovery(null);
+            setLoginOpen(true);
+          }}
+        />
+      )}
+      {!recovery && (passwordOpen || mustChangePassword) && (
         <PasswordDialog
           required={mustChangePassword}
           close={() => setPasswordOpen(false)}
@@ -1215,9 +1270,11 @@ function PostDetail({
   );
 }
 function LoginDialog({
+  forgot,
   close,
   loggedIn,
 }: {
+  forgot: () => void;
   close: () => void;
   loggedIn: () => Promise<void>;
 }) {
@@ -1299,6 +1356,9 @@ function LoginDialog({
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        <button className="text-button" onClick={forgot}>
+          Forgot password?
+        </button>
         <p className="fine-print">
           Accounts are provisioned by your college. Public announcements are
           available without signing in.

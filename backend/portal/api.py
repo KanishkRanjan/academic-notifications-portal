@@ -13,7 +13,19 @@ from django.views.decorators.csrf import csrf_protect
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from . import access, publishing, roster, forms, polls, files, academic, academic_api, management_views
+from . import (
+    access,
+    publishing,
+    roster,
+    forms,
+    polls,
+    files,
+    academic,
+    academic_api,
+    management_views,
+    onboarding,
+    account_recovery,
+)
 from .models import (
     Area,
     AccountSecurity,
@@ -250,13 +262,44 @@ def handle(request, route):
         # DRF's session authentication omits CSRF for anonymous users. Protect login explicitly.
         @csrf_protect
         def login_view(raw):
-            user = authenticate(request, username=data.get("username", ""), password=data.get("password", ""))
+            credentials = account_recovery.LoginInput(data=data)
+            credentials.is_valid(raise_exception=True)
+            if not account_recovery.login_allowed(request, credentials.validated_data["username"]):
+                return Response(
+                    {"detail": "Incorrect username or password, or too many attempts. Try again later."},
+                    status=400,
+                )
+            user = authenticate(request, **credentials.validated_data)
             if user is None:
                 return Response({"detail": "Incorrect username or password."}, status=400)
             login(request, user)
             return Response({"ok": True})
 
         return login_view(request._request)
+    if (
+        route in {"password-reset/request", "password-reset/confirm", "password-reset/check"}
+        and method == "POST"
+    ):
+
+        @csrf_protect
+        def recovery_view(raw):
+            schema = {
+                "password-reset/request": account_recovery.ResetRequestInput,
+                "password-reset/confirm": account_recovery.ResetConfirmInput,
+                "password-reset/check": account_recovery.ResetCheckInput,
+            }[route]
+            parsed = schema(data=data)
+            parsed.is_valid(raise_exception=True)
+            if route.endswith("check"):
+                return Response({"valid": account_recovery.valid_link(parsed.validated_data)})
+            if route.endswith("request"):
+                account_recovery.request_reset(request, parsed.validated_data["email"])
+            else:
+                account_recovery.confirm(parsed.validated_data)
+                logout(request)
+            return Response({"ok": True})
+
+        return recovery_view(request._request)
     if route == "logout" and method == "POST":
         signed_in(request)
         logout(request)
@@ -298,6 +341,33 @@ def handle(request, route):
             request.user, parsed.validated_data["current_password"], parsed.validated_data["new_password"]
         )
         update_session_auth_hash(request, user)
+        return Response({"ok": True})
+    if route == "onboarding" and method == "GET":
+        return Response(onboarding.overview(request.user))
+    if route.startswith("onboarding/") and method == "POST":
+        onboarding.require(request.user)
+        action = route.split("/")[1]
+        schemas = {
+            "preview": onboarding.ImportInput,
+            "confirm": onboarding.ConfirmImportInput,
+            "staff": onboarding.StaffInput,
+            "invite": onboarding.InviteInput,
+            "staff-status": onboarding.StaffStatusInput,
+        }
+        if action not in schemas:
+            return Response({"detail": "Unknown onboarding action."}, status=404)
+        parsed = schemas[action](data=data)
+        parsed.is_valid(raise_exception=True)
+        values = parsed.validated_data
+        if action == "preview":
+            return Response(onboarding.preview_import(request.user, values))
+        if action == "confirm":
+            return Response(onboarding.confirm_import(request.user, values["operation_id"], values["reason"]))
+        if action == "staff":
+            return Response({"id": onboarding.create_staff(request.user, values).pk})
+        if action == "invite":
+            return Response({"id": str(onboarding.invite(request.user, values).pk)})
+        onboarding.staff_status(request.user, values)
         return Response({"ok": True})
     if route == "academic" and method == "GET":
         return Response(academic_api.metadata(request.user))

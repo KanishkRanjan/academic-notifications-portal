@@ -43,18 +43,18 @@ These are implementation milestones, not a claim of production readiness. The re
 | Core portal | Public content, policies, forms, polls, permissions and notification persistence | Implemented locally |
 | Academic administration | Structure, accounts, progression and pending-schedule corrections | Implemented locally |
 | Management screens | Rules, scoped overrides, reports, exemptions, retries and poll reporting | Complete locally; evidence below |
-| Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Next self-contained phase |
-| Public analytics | Anonymous aggregate views, clearly separated from account opens | Planned |
+| Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Complete locally; evidence below |
+| Public analytics | Anonymous aggregate views, clearly separated from account opens | Next self-contained phase |
 | Google Meet connector | Organizer OAuth, space creation and attendance import | Pending; real-account verification requires configuration |
 | Production readiness | Scanner, SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
 
 ## Remaining work
 
 1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
-3. Extend manual provisioning with CSV import, nonstudent staff-account onboarding, password reset and college SSO. Academic year/batch/subject setup, student accounts, empty-college initialization and batch-targeted timetable creation are implemented. Pending future roster transfers now support reasoned cancellation and replacement. Do not deploy demo accounts.
+3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
 4. Add anonymous aggregate view counters and surface them distinctly from named authenticated opens. Current analytics expose recipient-account opens and acknowledgements only.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
-6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. Add login rate limiting and operational backup/retention policies before production.
+6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. API login and recovery now have shared database limits. Configure proxy/admin login controls and operational backup/retention policies before production.
 7. Expand mobile and keyboard verification, error recovery and accessibility checks across management screens. The initial frontend uses custom CSS, not Bootstrap, Tailwind or shadcn UI. BuzzForm's core operations are reused with a portal-specific adapter; its complete upstream builder/renderer application is not embedded.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
 
@@ -131,3 +131,25 @@ Category changes apply to future publications. Exemptions retain the original re
 - No dependency or database schema changed. Validation used the existing local application and freshly migrated test databases; full clean installation, production deployment and external-provider checks were not rerun.
 
 The next self-contained phase is account onboarding and recovery. Google OAuth/live attendance, college SSO, anonymous view analytics, real scanner/SMTP, deployment and the other production checks remain outstanding. Timed-assignment and editable-response configuration screens remain follow-up interface work outside this completed management list.
+
+
+## Account onboarding and recovery phase
+
+Academic administration now includes an Onboarding tab for batch-scoped CSV import, staff account creation/status, invitation history and resend. Imports preview all rows, require a reason and confirm within 30 minutes. They are atomic, revalidate conflicts and create accounts only once under concurrent retries. Staff and imported accounts have no usable initial password; invitation links establish one. No roles, staff privileges or Django admin access are granted by creating an account.
+
+Recovery uses Django's token generator and SetPasswordForm. The UI checks a link before showing password fields, clears the fragment from the address bar and supports both initial loading and same-document fragment navigation. Tokens travel in fragments rather than page-request query strings. The trusted origin is configured, and requires HTTPS for production mail. Public recovery responses are generic. Password changes invalidate the token and old sessions; concurrent token consumption succeeds once.
+
+Account mail has a persistent worker, failure/backoff state, credential-state checks and private local file transport. Invitation requests have timestamps, resend limits and supersession of older queued invitations. Public reset requests are not listed in staff invitation history. API login and recovery request limits use hashed keys in PostgreSQL and work across workers; a pruning command removes expired counters.
+
+### Verification for account onboarding
+
+- `scripts/check` passed with **87 PostgreSQL tests**, Ruff, formatting, migration drift, Django checks, TypeScript and the production build. Added tests cover invalid CSV/duplicates, atomic rollback after preview, safe retries, owner protection, privilege injection, invitation supersession/limits, CSRF, password strength/matching, token expiry/reuse, session invalidation, stale queued mail and trusted-origin configuration.
+- Real PostgreSQL concurrency tests cover duplicate import confirmations, one-time token consumption and shared rate limits.
+- The live contract runner includes the exact onboarding response schema used by the interface.
+- The browser uploaded a synthetic CSV through the native file chooser, selected year/batch/cohort, previewed and created two accounts, then rejected a duplicate import with a row-level error. Staff creation, deactivation/reactivation, invitation resend/supersession and delivery refresh were exercised against the real application.
+- Recovery browser execution covered the generic request response, fragment clearing, invalid-link explanation and requesting another link. Same-document fragment navigation failed before the handler change and passed on its exact rerun after the fix. Password entry and saving were not automated in the browser; valid activation/reset and reuse rejection were exercised through real HTTP requests and PostgreSQL tests.
+- At 390-pixel width, the staff onboarding view had no horizontal page overflow. Desktop onboarding and recovery layouts were visually inspected. These are representative checks, not a full accessibility audit.
+- Fresh database smoke: migrated a separate empty PostgreSQL database through `0008`, bootstrapped the owner with `DEBUG=0`, then ran loopback HTTP with development cookie settings. Created the academic structure, previewed/confirmed/retried an import, delivered a private file invitation, checked and consumed the token, rejected reuse, signed in as the student, verified private administration denial and queued recovery. This proves new-database initialization and the exercised HTTP path, not a new dependency installation, production HTTPS or Docker.
+- No dependency was added. External SMTP, college SSO, Google account access and production deployment remain unverified. Local mail transport acceptance is not inbox delivery evidence.
+
+The next self-contained phase is anonymous aggregate view analytics, with authenticated opens kept distinct. College SSO, production mail/scanning/deployment, broader mobile/keyboard verification and capacity testing remain outstanding.

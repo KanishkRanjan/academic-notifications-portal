@@ -9,9 +9,10 @@ import {
   type WorkspaceStart,
   errorMessage,
 } from "../lib/academic";
+import { AccountOnboarding } from "./onboarding";
 import { RosterManager, BatchSelect } from "./roster";
 
-const tabSchema = z.enum(["students", "structure", "transfers"]);
+const tabSchema = z.enum(["students", "structure", "transfers", "onboarding"]);
 export function AcademicAdmin({
   session,
   changed,
@@ -24,6 +25,11 @@ export function AcademicAdmin({
   const can = (permission: string) =>
     session.areas.some((a) => a.permissions.includes(permission));
   const tabs = [
+    {
+      id: "onboarding",
+      label: "Onboarding",
+      allowed: can("accounts.provision"),
+    },
     {
       id: "students",
       label: "Students & accounts",
@@ -105,7 +111,9 @@ export function AcademicAdmin({
             id={`academic-${tab}`}
             aria-labelledby={`tab-${tab}`}
           >
-            {tab === "students" ? (
+            {tab === "onboarding" ? (
+              <AccountOnboarding data={data} changed={refresh} />
+            ) : tab === "students" ? (
               <StudentAccounts data={data} changed={refresh} />
             ) : tab === "structure" ? (
               <AcademicStructure

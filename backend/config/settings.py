@@ -116,3 +116,11 @@ CSRF_COOKIE_SAMESITE = "Lax"
 
 # Academic date ranges follow the college calendar, independently of UTC storage.
 ACADEMIC_TIME_ZONE = os.environ.get("ACADEMIC_TIME_ZONE", "Asia/Kolkata")
+
+# Recovery links use configuration, never the incoming Host header.
+ACCOUNT_PUBLIC_ORIGIN = os.environ.get("ACCOUNT_PUBLIC_ORIGIN", "http://127.0.0.1:3100")
+PASSWORD_RESET_TIMEOUT = int(os.environ.get("PASSWORD_RESET_TIMEOUT", "3600"))
+ACCOUNT_RESET_IP_LIMIT = int(os.environ.get("ACCOUNT_RESET_IP_LIMIT", "100"))
+ACCOUNT_RESET_EMAIL_LIMIT = int(os.environ.get("ACCOUNT_RESET_EMAIL_LIMIT", "3"))
+ACCOUNT_LOGIN_IP_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_IP_LIMIT", "200"))
+ACCOUNT_LOGIN_USER_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_USER_LIMIT", "10"))

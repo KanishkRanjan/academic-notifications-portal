@@ -404,3 +404,36 @@ class AttendanceSession(models.Model):
     display_name = models.CharField(max_length=200)
     starts = models.DateTimeField()
     ends = models.DateTimeField()
+
+
+class StudentImport(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
+    cohort = models.ForeignKey(AdmissionCohort, on_delete=models.PROTECT)
+    starts = models.DateTimeField()
+    rows = models.JSONField()
+    created = models.DateTimeField(default=timezone.now)
+    confirmed = models.BooleanField(default=False)
+    users = models.ManyToManyField(USER, related_name="student_imports", blank=True)
+
+
+class AccountMail(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    requested_by = models.ForeignKey(
+        USER, null=True, related_name="requested_account_mail", on_delete=models.PROTECT
+    )
+    purpose = models.CharField(max_length=10, choices=[("invite", "invite"), ("reset", "reset")])
+    credential_stamp = models.CharField(max_length=64)
+    status = models.CharField(max_length=10, default="queued")
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    error = models.CharField(max_length=200, blank=True)
+    created = models.DateTimeField(default=timezone.now)
+
+
+class AuthRateLimit(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    starts = models.DateTimeField(default=timezone.now)
+    count = models.PositiveIntegerField(default=0)

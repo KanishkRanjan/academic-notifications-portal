@@ -8,8 +8,8 @@ from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
-from portal import polls, publishing, roster
-from portal.models import Membership, Batch, RosterCorrection
+from portal import polls, publishing, roster, onboarding, account_recovery
+from portal.models import Membership, Batch, RosterCorrection, AccountMail, AuthRateLimit
 
 
 @override_settings(DEBUG=True)
@@ -99,3 +99,61 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(RosterCorrection.objects.count(), 1)
         prior.refresh_from_db()
         self.assertIsNone(prior.ends)
+
+    def test_simultaneous_import_confirmation_creates_accounts_once(self):
+        owner = User.objects.get(username="owner")
+        student = User.objects.get(username="student").student
+        batch = Membership.objects.get(student=student).batch
+        preview = onboarding.preview_import(
+            owner,
+            {
+                "csv": "username,email,first_name,last_name,registration\nimport.concurrent,concurrent@example.invalid,Aya,Sen,CONCURRENT-1\n",
+                "batch": batch,
+                "cohort": student.admission_cohort,
+                "starts": timezone.now(),
+            },
+        )
+
+        def confirm():
+            return onboarding.confirm_import(
+                User.objects.get(username="owner"), preview["id"], "Concurrent confirmation"
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [confirm, confirm]))
+        self.assertTrue(all(result["count"] == 1 for result in results))
+        self.assertEqual(User.objects.filter(username="import.concurrent").count(), 1)
+        self.assertEqual(AccountMail.objects.count(), 1)
+
+    def test_reset_token_can_be_consumed_once_under_concurrency(self):
+        from django.contrib.auth.tokens import default_token_generator
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        user = User.objects.get(username="student")
+        data = {
+            "uid": urlsafe_base64_encode(force_bytes(user.pk)),
+            "token": default_token_generator.make_token(user),
+            "password": "Concurrent-Campus#3827",
+            "confirmation": "Concurrent-Campus#3827",
+        }
+
+        def reset():
+            try:
+                account_recovery.confirm(data)
+                return "saved"
+            except ValidationError:
+                return "invalid"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [reset, reset]))
+        self.assertCountEqual(results, ["saved", "invalid"])
+
+    def test_request_limits_apply_across_concurrent_workers(self):
+        def attempt():
+            return account_recovery.allowed("synthetic-test", "same-key", 1, 3600)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [attempt, attempt]))
+        self.assertCountEqual(results, [True, False])
+        self.assertEqual(AuthRateLimit.objects.get().count, 1)

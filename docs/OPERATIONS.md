@@ -73,6 +73,36 @@ Run delivery about once a minute and reminders daily. Reminder keys prevent more
 
 Uploads remain unavailable without a scanner. A ClamAV `clamscan` executable is compatible with the one-file, zero-exit contract. Installation and live scanner operation have not been verified here. Do not use `/bin/true` or another bypass as a production scanner.
 
+## Account invitations and recovery
+
+`accounts.provision` controls import previews, confirmations, staff creation, staff status and invitation management. Accounts created by bulk import and the staff form have unusable initial passwords and no delegated responsibilities. Assign permission bundles separately. Existing manual student creation and owner bootstrap retain their forced initial-password change flow.
+
+Use a trusted configured origin for recovery links. `ACCOUNT_PUBLIC_ORIGIN` must contain only an origin, without credentials, path, query or fragment. HTTPS is required when `DEBUG=0`; production mail is rejected if the origin is unsafe. The incoming Host header is never used to build the link.
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `ACCOUNT_PUBLIC_ORIGIN` | `http://127.0.0.1:3100` | Development only; use the college's HTTPS origin in production |
+| `PASSWORD_RESET_TIMEOUT` | 3600 seconds | Invitation and recovery token lifetime |
+| `ACCOUNT_RESET_EMAIL_LIMIT` | 3 per hour | Recovery requests per email address |
+| `ACCOUNT_RESET_IP_LIMIT` | 100 per hour | Recovery requests per connection IP |
+| `ACCOUNT_LOGIN_USER_LIMIT` | 10 per 15 minutes | API login attempts per username |
+| `ACCOUNT_LOGIN_IP_LIMIT` | 200 per 15 minutes | API login attempts per connection IP |
+
+Limits use hashed identifiers and PostgreSQL transactions across workers. They count requests, including successful API logins. Review these limits for shared college networks. The application uses `REMOTE_ADDR` and ignores untrusted forwarding headers; configure the proxy and edge limits deliberately. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
+
+Schedule the account-mail worker about once a minute and prune expired rate counters daily:
+
+```sh
+./scripts/manage deliver_account_mail
+./scripts/manage prune_auth_limits
+```
+
+This worker is separate from announcement delivery. It generates Django reset tokens only when sending and never stores raw tokens or links in the account-mail table. Mail fails with backoff and eventually marks the request failed. The Invitations screen can queue a new invitation while an account awaits setup, limited to three requests per hour. A new invitation skips older queued/retrying invitations. Accounts that became inactive or changed credentials skip stale queued mail.
+
+The local file-mail directory is restricted to the process owner. It contains credential-bearing links: never publish it, attach it to issues or expose it through the web server. The UI shows delivery status without links, and does not expose public recovery requests in the staff invitation list. Treat mail archives and database backups as private. SMTP acceptance does not prove inbox arrival.
+
+CSV previews store identity data, never passwords. Each preview is tied to its author, batch and cohort, expires for confirmation after 30 minutes, and creates every account in one transaction. Duplicate or malformed input blocks confirmation; a new conflict at confirmation rolls back the entire import. Completed imports remain idempotent on retry. Account deactivation retains memberships, submissions, permissions and audit history. Owner and self-deactivation are protected.
+
 ## Production containers
 
 The supplied `deploy/compose.yml`, Dockerfiles and Caddyfile are configuration artifacts, not a verified deployment. They have not been built or run in this environment. On this Mac, verify Docker's engine storage and build cache are on mounted `/Volumes/Shared` before any container build. Do not fall back to the system volume.
@@ -90,7 +120,7 @@ docker compose -f deploy/compose.yml run --rm backend python backend/manage.py c
 docker compose -f deploy/compose.yml up -d
 ```
 
-The command examples assume configuration and volume ownership have been prepared. Demo seeding intentionally refuses to run with `DEBUG=0`. Manual student provisioning and empty-college bootstrap are implemented. Bulk import, staff-account onboarding and reset flows remain unfinished; do not deploy demo accounts as a college service. See STATUS.md for remaining production work, including login throttling, monitoring and the Google connector.
+The command examples assume configuration and volume ownership have been prepared. Demo seeding intentionally refuses to run with `DEBUG=0`. Manual student provisioning and empty-college bootstrap are implemented. Bulk import, staff-account onboarding and reset flows are implemented locally. College SSO and production mail/deployment verification remain unfinished; do not deploy demo accounts as a college service. See STATUS.md for remaining production work, including login throttling, monitoring and the Google connector.
 
 ## Backup and restore
 

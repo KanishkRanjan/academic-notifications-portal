@@ -76,7 +76,28 @@ Individual changes follow **student → academic year → study year → batch**
 
 Use **Scheduled changes** to replace or cancel a pending roster placement. Record a reason and review the correction. Replacements retain the effective time; changing the date uses cancellation followed by a new individual change. Cancelled schedules remain visible in membership history. Changes that have taken effect cannot be edited, and later dependent schedules must be corrected first.
 
-For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV imports, staff-account onboarding and SSO remain follow-up work.
+For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV import, staff-account onboarding and recovery are available under Onboarding. College SSO remains follow-up work.
+
+## Account onboarding and recovery
+
+Use **Academic administration → Onboarding** to import students, create staff accounts and inspect invitation delivery. Import one batch at a time: select academic year, study year, batch and intake cohort, then upload or paste a UTF-8 CSV with exactly these headers:
+
+```csv
+username,email,first_name,last_name,registration
+aya.sen,aya@example.edu,Aya,Sen,CSIM-2027-001
+```
+
+Files support up to 500 students and 250 KB. The preview creates no accounts. Fix every reported error, then confirm with a reason within 30 minutes. Confirmation is atomic and retry-safe; it rechecks duplicates. Imported and staff accounts start with no usable password and receive an invitation to establish one. Staff creation grants no responsibilities or Django administrator access.
+
+**Forgot password?** on sign-in, or `/#recover`, requests a new link. Responses do not disclose whether an active account exists. Django checks password strength, expiry and one-time use, and resetting invalidates old sessions. Recovery secrets use a URL fragment, cleared on opening; they are not sent in a normal page request. Passwords and reset links are never shown in the staff screens.
+
+Run the separate account-mail worker to process invitations and recovery requests:
+
+```sh
+./scripts/manage deliver_account_mail
+```
+
+The default transport writes private local mail files, not real email. Configure `ACCOUNT_PUBLIC_ORIGIN` and verified SMTP before deployment. See [account operations](docs/OPERATIONS.md#account-invitations-and-recovery) for limits, workers and security details.
 
 ## Reports and management controls
 
@@ -103,6 +124,8 @@ backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
 backend/portal/roster.py      Annual rollover planning and scheduled membership changes
 backend/portal/academic.py    Academic setup, student provisioning and enrolments
+backend/portal/onboarding.py  CSV previews, account creation and invitations
+backend/portal/account_recovery.py  Django reset tokens and request limits
 backend/portal/forms.py       Schema and response validation
 backend/portal/polls.py       Participation, answers and aggregate protection
 backend/portal/files.py       Validation, quarantine and downloads
