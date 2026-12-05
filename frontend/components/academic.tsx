@@ -780,19 +780,30 @@ function StudentAccounts({
                         <li key={m.id}>
                           <strong>{m.batch}</strong>
                           <span className="badge purple">
-                            {new Date(m.starts) > new Date()
-                              ? "Scheduled"
-                              : m.ends && new Date(m.ends) <= new Date()
-                                ? "Previous"
-                                : "Current"}{" "}
+                            {m.cancelled_at
+                              ? "Cancelled"
+                              : new Date(m.starts) > new Date()
+                                ? "Scheduled"
+                                : m.ends && new Date(m.ends) <= new Date()
+                                  ? "Previous"
+                                  : "Current"}{" "}
                             · {m.status}
                           </span>
                           <small>
-                            {new Date(m.starts).toLocaleString()} to{" "}
-                            {m.ends
-                              ? new Date(m.ends).toLocaleString()
-                              : "ongoing"}
+                            {m.cancelled_at ? (
+                              `Planned for ${new Date(m.starts).toLocaleString()}; cancelled ${new Date(m.cancelled_at).toLocaleString()}`
+                            ) : (
+                              <>
+                                {new Date(m.starts).toLocaleString()} to{" "}
+                                {m.ends
+                                  ? new Date(m.ends).toLocaleString()
+                                  : "ongoing"}
+                              </>
+                            )}
                           </small>
+                          {m.correction_reason && (
+                            <small>Reason: {m.correction_reason}</small>
+                          )}
                         </li>
                       ))}
                     </ol>

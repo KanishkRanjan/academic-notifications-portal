@@ -2223,3 +2223,4 @@ pre {
 .rollover-row .check input { width: 18px; height: 18px; }
 .rollover-row .field { margin-top: 12px; }
 @media (max-width: 600px) { .batch-cascade { grid-template-columns: 1fr; } .rollover-row { padding: 16px; } }
+.scheduled-editor { min-width: 0; margin-top: 24px; }

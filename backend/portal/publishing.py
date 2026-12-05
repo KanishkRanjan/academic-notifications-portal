@@ -13,7 +13,7 @@ def audience(scope, at=None):
     at = at or timezone.now()
     memberships = (
         Membership.objects.filter(
-            starts__lte=at, status__in=["active", "repeat"], student__user__is_active=True
+            cancelled_at=None, starts__lte=at, status__in=["active", "repeat"], student__user__is_active=True
         )
         .filter(Q(ends__isnull=True) | Q(ends__gt=at))
         .select_related("student", "batch")
@@ -26,7 +26,7 @@ def audience(scope, at=None):
         memberships = memberships.filter(batch__period_id=scope.period_id)
     if scope.offering_id:
         ids = (
-            Enrolment.objects.filter(offering_id=scope.offering_id, starts__lte=at)
+            Enrolment.objects.filter(offering_id=scope.offering_id, starts__lte=at, cancelled_at=None)
             .filter(Q(ends__isnull=True) | Q(ends__gt=at))
             .values_list("student_id", flat=True)
         )

@@ -83,6 +83,24 @@ class StudentStatusInput(StrictInput):
     reason = serializers.CharField(max_length=500)
 
 
+class ScheduleCorrectionInput(StrictInput):
+    operation_id = serializers.UUIDField()
+    membership_id = serializers.IntegerField(min_value=1)
+    action = serializers.ChoiceField(choices=["cancel", "replace"])
+    batch_id = serializers.IntegerField(min_value=1, required=False)
+    status = serializers.ChoiceField(
+        choices=["active", "repeat", "defer", "leave", "withdraw", "graduate"], required=False
+    )
+    reason = serializers.CharField(max_length=500)
+
+    def validate(self, attrs):
+        if attrs["action"] == "replace" and not {"batch_id", "status"}.issubset(attrs):
+            raise serializers.ValidationError("Choose a batch and outcome for the replacement.")
+        if attrs["action"] == "cancel" and ({"batch_id", "status"} & attrs.keys()):
+            raise serializers.ValidationError("Cancellation cannot include a replacement destination.")
+        return attrs
+
+
 class PasswordInput(StrictInput):
     current_password = serializers.CharField(trim_whitespace=False, max_length=128)
     new_password = serializers.CharField(trim_whitespace=False, min_length=12, max_length=128)
@@ -138,14 +156,18 @@ def metadata(user):
                     "history": [
                         {
                             "id": m.pk,
+                            "cancelled_at": m.cancelled_at.isoformat() if m.cancelled_at else None,
+                            "correction_reason": next(
+                                (c.request["reason"] for c in m.corrections.all()), None
+                            ),
                             "batch": str(m.batch),
                             "starts": m.starts.isoformat(),
                             "ends": m.ends.isoformat() if m.ends else None,
                             "status": m.status,
                         }
-                        for m in student.membership_set.select_related(
-                            "batch__period", "batch__year"
-                        ).order_by("-starts")
+                        for m in student.membership_set.select_related("batch__period", "batch__year")
+                        .prefetch_related("corrections")
+                        .order_by("-starts")
                     ],
                 }
             )
@@ -176,7 +198,9 @@ def metadata(user):
                 "area_id": Area.objects.filter(scope__offering=o).values_list("pk", flat=True).first(),
                 "period": o.period_id,
                 "batches": list(o.batches.values_list("pk", flat=True)),
-                "enrolled": Enrolment.objects.filter(offering=o, starts__lte=timezone.now())
+                "enrolled": Enrolment.objects.filter(
+                    offering=o, starts__lte=timezone.now(), cancelled_at=None
+                )
                 .filter(Q(ends=None) | Q(ends__gt=timezone.now()))
                 .count(),
             }

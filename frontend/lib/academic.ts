@@ -51,6 +51,8 @@ export const academicSchema = z.object({
       history: z.array(
         z.object({
           id: z.number(),
+          cancelled_at: z.string().nullable(),
+          correction_reason: z.string().nullable(),
           batch: z.string(),
           starts: z.string(),
           ends: z.string().nullable(),
@@ -70,3 +72,28 @@ export function errorMessage(value: unknown) {
     ? value.message
     : "The request could not be completed.";
 }
+
+export const outcomeSchema = z.enum([
+  "active",
+  "repeat",
+  "defer",
+  "leave",
+  "withdraw",
+  "graduate",
+]);
+
+export const scheduledSchema = z.array(
+  z.object({
+    id: z.number(),
+    student_id: z.number(),
+    name: z.string(),
+    registration: z.string(),
+    batch_id: z.number(),
+    batch: z.string(),
+    status: outcomeSchema,
+    starts: z.string(),
+    previous_batch_id: z.number().nullable(),
+    previous_batch: z.string().nullable(),
+    has_later_change: z.boolean(),
+  }),
+);

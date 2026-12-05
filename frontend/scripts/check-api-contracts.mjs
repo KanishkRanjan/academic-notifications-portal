@@ -83,9 +83,10 @@ session = await request("session", client.sessionSchema);
 csrf = session.csrf;
 await request("workspace", client.workspaceSchema);
 await request("academic", academic.academicSchema);
+await request("roster/scheduled", academic.scheduledSchema);
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, forms and polls.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, forms and polls.",
 );

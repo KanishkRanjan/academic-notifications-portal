@@ -74,7 +74,9 @@ Open **Academic administration** as the owner or an authorized user. Create acad
 
 Individual changes follow **student → academic year → study year → batch**. Batch choices are filtered by the selected year. Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch automatically at midnight on the new year's first day in `ACADEMIC_TIME_ZONE`. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
 
-For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV imports, staff-account onboarding, SSO and changing an already confirmed future transfer remain follow-up work.
+Use **Scheduled changes** to replace or cancel a pending roster placement. Record a reason and review the correction. Replacements retain the effective time; changing the date uses cancellation followed by a new individual change. Cancelled schedules remain visible in membership history. Changes that have taken effect cannot be edited, and later dependent schedules must be corrected first.
+
+For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV imports, staff-account onboarding and SSO remain follow-up work.
 
 ## Email, uploads and meetings
 

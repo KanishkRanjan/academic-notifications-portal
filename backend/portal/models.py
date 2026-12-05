@@ -57,6 +57,8 @@ class AccountSecurity(models.Model):
 
 
 class Membership(models.Model):
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    roster_operation = models.ForeignKey("RosterOperation", null=True, blank=True, on_delete=models.PROTECT)
     student = models.ForeignKey(Student, on_delete=models.PROTECT)
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
     starts = models.DateTimeField()
@@ -83,6 +85,7 @@ class Offering(models.Model):
 
 
 class Enrolment(models.Model):
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     student = models.ForeignKey(Student, on_delete=models.PROTECT)
     offering = models.ForeignKey(Offering, on_delete=models.PROTECT)
     starts = models.DateTimeField()
@@ -181,6 +184,15 @@ class RosterOperation(models.Model):
     actor = models.ForeignKey(USER, on_delete=models.PROTECT)
     payload = models.JSONField()
     confirmed = models.BooleanField(default=False)
+    created = models.DateTimeField(default=timezone.now)
+
+
+class RosterCorrection(models.Model):
+    id = models.UUIDField(primary_key=True)
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    membership = models.ForeignKey(Membership, related_name="corrections", on_delete=models.PROTECT)
+    request = models.JSONField()
+    replacement_operation = models.ForeignKey(RosterOperation, null=True, on_delete=models.PROTECT)
     created = models.DateTimeField(default=timezone.now)
 
 

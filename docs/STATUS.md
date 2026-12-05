@@ -38,7 +38,7 @@ Subject/offering administration is now available in Academic administration. Goo
 
 1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
 2. Finish management screens for category rules, overwrite/sync editing, per-person reports/exemptions, failed-delivery retries and poll participation/identified-answer reporting. Policy editing now starts from the current item and delegated lifecycle controls reflect their separate permissions.
-3. Extend manual provisioning with CSV import, nonstudent staff-account onboarding, password reset and college SSO. Academic year/batch/subject setup, student accounts, empty-college initialization and batch-targeted timetable creation are implemented. Confirmed future transfers still need a cancellation/rescheduling workflow. Do not deploy demo accounts.
+3. Extend manual provisioning with CSV import, nonstudent staff-account onboarding, password reset and college SSO. Academic year/batch/subject setup, student accounts, empty-college initialization and batch-targeted timetable creation are implemented. Pending future roster transfers now support reasoned cancellation and replacement. Do not deploy demo accounts.
 4. Add anonymous aggregate view counters and surface them distinctly from named authenticated opens. Current analytics expose recipient-account opens and acknowledgements only.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
 6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. Add login rate limiting and operational backup/retention policies before production.
@@ -79,3 +79,21 @@ Policy editing now opens from the published item with content filled in. Revisio
 - The browser password dialog was inspected but password submission was not performed through browser automation. Password replacement and its private-access gates are covered by real Django requests and the fresh-database HTTP check.
 - Fresh database check: applied migrations to a separate empty PostgreSQL database, ran `bootstrap_college` with `DEBUG=0`, verified private initial credentials and no demo content, then exercised first-login password replacement and academic setup over loopback HTTP with development cookie settings. This validates new-database initialization, not a fresh dependency installation, production HTTPS or Docker.
 - No new dependency was introduced. Existing third-party notices still apply. Docker, production TLS, real SMTP/scanner/Google access, capacity and full accessibility checks remain unexecuted.
+
+
+## Scheduled progression corrections
+
+Scheduled changes now lists pending roster placements and supports replacement or cancellation with a required reason and an explicit review. Replacements use a new operation at the original effective time. Date changes use cancellation and a new individual transfer. Cancelled plans remain in membership history with their cancellation time and reason. Original operations, publication recipients, acknowledgements and submitted responses are retained.
+
+Corrections use the same roster permission and transaction lock as scheduling. They reject placements already in effect, stale requests and schedules with later dependencies. Identical correction UUID retries return the recorded result; conflicting reuse is rejected. The interface retains its correction UUID across a failed submission retry. Future subject enrolments follow the corrected membership plan; elapsed enrolment intervals remain stored.
+
+### Validation for this round
+
+- Full application checks passed with **64 PostgreSQL tests**, including simultaneous conflicting corrections, cancellation/replacement, repeat-year exceptions, exact effective boundaries, invalid-request rollback, UUID retries, expired previews, dependent transfers and stale unconfirmed previews. Ruff, migration drift, Django checks, TypeScript and the production build passed.
+- The publication-targeting regression test failed at the intended assertion when the cancelled-membership filter was temporarily removed, then passed after restoration.
+- Live HTTP contracts include the exact scheduled-progression schema used by the UI, alongside the existing session/content/academic/form/poll checks.
+- Real desktop browser execution replaced an existing repeat-year schedule, cancelled the replacement, and inspected the preserved cancelled records and unchanged current placement. The existing schedules came from the preceding version and were linked by the actual migration.
+- At 390-pixel width, a pending transfer was cancelled through review and confirmation with no horizontal overflow. A new transfer was then saved at a different date through the desktop individual-change flow. These are specific browser slices, not a full accessibility audit.
+- Migration `0007` ran against the existing local database and the empty PostgreSQL test database. An additional database test exercises linking a legacy confirmed membership to its operation. Dependencies were unchanged; a full clean installation, production upgrade, Docker and external providers were not rerun in this round.
+
+Initial placements from student provisioning are not editable roster transfers. Historical changes remain immutable through this correction workflow. Bulk account import, staff onboarding, password reset/SSO, remaining reporting/rule controls and the production work listed above remain outstanding.

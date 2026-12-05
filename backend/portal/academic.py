@@ -141,7 +141,7 @@ def sync_enrolments(student, batch, at, status="active"):
         else set()
     )
     changed_after_preview = (
-        Enrolment.objects.filter(student=student, starts__gt=at)
+        Enrolment.objects.filter(student=student, starts__gt=at, cancelled_at=None)
         .filter(Q(ends=None) | Q(ends__gt=at))
         .exclude(offering_id__in=eligible)
         .exists()
@@ -150,7 +150,9 @@ def sync_enrolments(student, batch, at, status="active"):
         raise ValidationError(
             "Subject enrolments changed after the effective date. Create a new transfer preview."
         )
-    active = Enrolment.objects.filter(student=student, starts__lte=at).filter(Q(ends=None) | Q(ends__gt=at))
+    active = Enrolment.objects.filter(student=student, starts__lte=at, cancelled_at=None).filter(
+        Q(ends=None) | Q(ends__gt=at)
+    )
     for enrolment in active:
         if enrolment.offering_id not in eligible:
             if enrolment.starts >= at:
@@ -182,7 +184,7 @@ def create_offering(actor, data):
     Area.objects.create(name=label[:100], category=category, scope=scope)
     at = timezone.now()
     memberships = Membership.objects.filter(
-        batch__in=batches, status__in=["active", "repeat"], student__user__is_active=True
+        batch__in=batches, status__in=["active", "repeat"], student__user__is_active=True, cancelled_at=None
     ).filter(Q(ends=None) | Q(ends__gt=at))
     for membership in memberships:
         starts = max(at, membership.starts)
