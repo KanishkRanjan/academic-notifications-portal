@@ -175,3 +175,25 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             list(pool.map(self.worker, [record] * 12))
         self.assertEqual(GuestViewDaily.objects.count(), 1)
         self.assertEqual(GuestViewDaily.objects.get().views, 12)
+
+    def test_simultaneous_meeting_creation_retry_captures_one_audience(self):
+        from portal import meetings
+        from portal.models import Meeting
+
+        values = {
+            "operation": uuid.uuid4(),
+            "title": "Concurrent meeting",
+            "area_id": Area.objects.get(name="General").pk,
+            "starts": timezone.now(),
+            "mode": "link",
+            "join_uri": "https://meet.google.com/abc-defg-hij",
+        }
+
+        def create():
+            return meetings.create(User.objects.get(username="owner"), values).pk
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            ids = list(pool.map(self.worker, [create] * 3))
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(Meeting.objects.count(), 1)
+        self.assertEqual(Meeting.objects.get().audience.count(), 2)

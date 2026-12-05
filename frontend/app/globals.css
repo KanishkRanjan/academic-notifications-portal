@@ -2296,3 +2296,7 @@ pre {
     gap: 3px;
   }
 }
+
+.meeting-actions {display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;}
+.meeting-conference {border-top:1px solid var(--border);padding-top:18px;margin-top:20px;}
+.meeting-conference strong {overflow-wrap:anywhere;}

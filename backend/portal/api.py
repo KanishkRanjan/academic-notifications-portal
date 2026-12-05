@@ -26,8 +26,13 @@ from . import (
     onboarding,
     account_recovery,
     view_analytics,
+    meetings,
+    google_meet,
 )
 from .models import (
+    GoogleIdentity,
+    Organizer,
+    Conference,
     Area,
     AccountSecurity,
     Scope,
@@ -255,7 +260,9 @@ def handle(request, route):
                     "email": "local file transport"
                     if "filebased" in __import__("django.conf", fromlist=["settings"]).settings.EMAIL_BACKEND
                     else "configured SMTP; delivery unverified",
-                    "meet": "not configured",
+                    "meet": "configured; Google account verification required"
+                    if google_meet.configured()
+                    else "not configured",
                 },
             }
         )
@@ -859,46 +866,62 @@ def handle(request, route):
             for user in poll.audience.all():
                 rows.append([user.username, Participation.objects.filter(poll=poll, user=user).exists()])
             return safe_csv(rows)
-    if route == "meetings" and method == "GET":
+    if route == "google/status" and method == "GET":
         return Response(
-            [
-                {
-                    "id": m.pk,
-                    "title": m.title,
-                    "starts": m.starts.isoformat(),
-                    "status": m.status,
-                    "area_id": m.area_id,
-                }
-                for m in Meeting.objects.select_related("area")
-                if request.user.pk in publishing.audience(m.area.scope)
-                or "meeting.manage" in access.resolve(request.user, m.area)["permissions"]
-            ]
+            {
+                "configured": google_meet.configured(),
+                "identity_connected": GoogleIdentity.objects.filter(user=request.user).exists(),
+                "organizer_connected": Organizer.objects.filter(user=request.user).exists(),
+                "can_organize": google_meet.organizer_allowed(request.user),
+                "connection_error": request.session.get("google_connection_error", ""),
+            }
         )
-    if route == "meetings" and method == "POST":
-        area = area_for(request, data, "meeting.create")
-        from urllib.parse import urlparse
+    if route == "google/connect" and method == "POST":
+        return Response({"url": google_meet.begin(request, data.get("purpose"))})
+    if route == "google/disconnect" and method == "POST":
+        try:
+            google_meet.disconnect(request.user)
+        except google_meet.ProviderError as error:
+            raise ValidationError(str(error)) from None
+        return Response({"ok": True})
+    if route == "google/callback" and method == "GET":
+        from django.http import HttpResponseRedirect
 
-        url = data.get("join_uri", "")
-        parsed = urlparse(url)
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname != "meet.google.com"
-            or parsed.username
-            or parsed.password
-        ):
-            raise ValidationError("Use a valid https://meet.google.com meeting link.")
-        meeting = Meeting.objects.create(
-            title=text(data, "title"),
-            starts=moment(data.get("starts")),
-            area=area,
-            organizer=request.user,
-            join_uri=url,
-            status="linked",
-        )
-        return Response({"id": meeting.pk})
-    if len(parts) == 3 and parts[0] == "meetings" and parts[2] == "join" and method == "POST":
+        try:
+            google_meet.complete(request._request)
+            result = "connected"
+            request.session.pop("google_connection_error", None)
+        except (ValidationError, google_meet.ProviderError) as error:
+            result = "failed"
+            request.session["google_connection_error"] = str(error)[:300]
+        response = HttpResponseRedirect("/?meet=" + result)
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+    if route == "meetings" and method == "GET":
+        return Response(meetings.listing(request.user))
+    if route == "meetings" and method == "POST":
+        parsed = meetings.CreateInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        return Response({"id": meetings.create(request.user, parsed.validated_data).pk})
+    if len(parts) == 3 and parts[0] == "meetings" and parts[1].isdecimal():
         meeting = get_object_or_404(Meeting, pk=parts[1])
-        if request.user.pk not in publishing.audience(meeting.area.scope):
-            access.require(request.user, "meeting.manage", meeting.area)
-        return Response({"url": meeting.join_uri})
+        if parts[2] == "join" and method == "POST":
+            if request.user.pk != meeting.organizer_id and not meetings.member(request.user, meeting):
+                access.require(request.user, "meeting.manage", meeting.area)
+            if not meeting.join_uri:
+                raise ValidationError("This meeting has no available join link yet.")
+            return Response({"url": meetings.link(meeting.join_uri)})
+        if parts[2] == "jobs" and method == "POST":
+            parsed = meetings.JobInput(data=data)
+            parsed.is_valid(raise_exception=True)
+            return Response({"id": str(meetings.queue(request.user, meeting, parsed.validated_data).pk)})
+    if (
+        len(parts) == 3
+        and parts[0] == "conferences"
+        and parts[1].isdecimal()
+        and parts[2] == "attendance"
+        and method == "GET"
+    ):
+        conference = get_object_or_404(Conference, pk=parts[1])
+        return Response(meetings.report(request.user, conference))
     return Response({"detail": "Endpoint not found."}, status=404)

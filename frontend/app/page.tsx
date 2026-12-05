@@ -46,13 +46,9 @@ import {
   type Poll,
   dateLabel,
 } from "../lib/api";
+import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
-import {
-  Workspace,
-  AccessManager,
-  Preferences,
-  Meetings,
-} from "../components/manage";
+import { Workspace, AccessManager, Preferences } from "../components/manage";
 
 import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
@@ -203,6 +199,7 @@ export default function Portal() {
         await refresh();
         if (recoveryMode) setRecovery(recoveryMode);
         const p = new URLSearchParams(window.location.search);
+        if (p.has("meet")) setView("meetings");
         if (p.get("post"))
           await openPost(
             Number(p.get("post")),

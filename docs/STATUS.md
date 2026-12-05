@@ -16,12 +16,12 @@ Updated 5 December 2026. This is the first direct implementation after disabling
 | Forms | Visual field creator, properties, reorder/remove, preview, version save/load/publish; typed restricted schema; targeted login-required responses, deadlines, receipts and CSV export; replaced versions reject new responses |
 | Polls | Identified and anonymous-answer modes, audience snapshots, duplicate protection, tracked participation, threshold-protected aggregates and separate staff reports |
 | Files | UUID storage names, size/extension/signature validation, image verification, quarantine, optional scanner contract, guarded downloads, inline images and native PDF preview |
-| Meetings | Protected Google Meet link sharing and authenticated audience-checked join; no audio/video hosting |
+| Meetings | Protected links, organizer OAuth, encrypted token refresh, queued space creation/association, exact-conference imports and private duration reports; real Google access unverified |
 | Operations | Locked dependencies, migrations, synthetic seed, verification commands, agent instructions, local backup/restore instructions, license inventory and notices |
 
 Category rules, scope overrides and synchronization, recipient exemptions/restoration, per-person reports, delivery retries and poll reporting now have management screens. Timed role assignments and editable form responses still lack full configuration controls in the UI. Core role editing, scoped assignment and revocation are available.
 
-Subject/offering administration is now available in Academic administration. Google connector records still do not imply completed OAuth or attendance workflows.
+Subject/offering administration is available in Academic administration. Google connector workflows are implemented and exercised locally; real Google account access remains unverified.
 
 ## Verification evidence
 
@@ -45,12 +45,12 @@ These are implementation milestones, not a claim of production readiness. The re
 | Management screens | Rules, scoped overrides, reports, exemptions, retries and poll reporting | Complete locally; evidence below |
 | Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Complete locally; evidence below |
 | Public analytics | Anonymous aggregate views, clearly separated from account opens | Complete locally; evidence below |
-| Google Meet connector | Organizer OAuth, space creation and attendance import | Pending; real-account verification requires configuration |
+| Google Meet connector | Organizer OAuth, space creation and attendance import | Implemented and tested locally; real-account acceptance pending |
 | Production readiness | Scanner, SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
 
 ## Remaining work
 
-1. Implement and test Google organizer OAuth, encrypted token lifecycle, automatic Meet space creation, conference/session imports, verified identity matching and attendance interval merging. The current UI explicitly states that attendance import is not configured. Setting `MEET_*` environment variables alone does not implement it.
+1. Configure and verify the implemented Google Meet connector with a real college Google account. Validate consent/scopes, Workspace access, account matching, multi-device rejoins, repeated conferences/imports and authorization expiry. Local protocol-fixture tests are not real Google acceptance evidence.
 3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
 5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
 6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. API login and recovery now have shared database limits. Configure proxy/admin login controls and operational backup/retention policies before production.
@@ -170,4 +170,23 @@ The counter stores no visitor identity, IP, fingerprint or individual event time
 - Browser execution inspected the private report with named opens and signed-out counts displayed separately, expanded daily totals and recorded a real signed-out policy view. Returning to the feed and reopening that version kept the database total at one; reloading the page increased it to two. No synthetic count was inserted into the local demo database.
 - At a 390-pixel viewport, the report had no horizontal page overflow. Desktop and mobile layouts were visually inspected. This is a representative responsive check, not a full keyboard or accessibility audit.
 
-The next planned phase is the Google Meet connector. Organizer OAuth, encrypted token storage, automatic space creation and attendance import still require implementation and real-account verification. Production scanner/SMTP/deployment, college SSO, wider accessibility checks and capacity testing remain outstanding.
+The Google Meet connector implementation follows in the phase below. Production scanner/SMTP/deployment, college SSO, wider accessibility checks and capacity testing remain outstanding.
+
+
+## Google Meet connector phase
+
+Public analytics was already marked complete. The Meet connector is now implemented and tested locally. Organizer OAuth uses session-bound expiring one-time state, PKCE, verified matching email and optional Workspace hosted-domain validation. Existing HTTPX and cryptography dependencies provide the protocol client and encrypted refresh-token storage. Organizer revocation and staged encryption-key rotation are supported. Student identity connection requests no Meet scopes and grants no portal responsibilities.
+
+The Meetings screen supports existing links, queued space creation/association, exact-conference discovery/import, connector status and private attendance reports. New meeting audiences are captured at save time. Legacy records retain dynamic scope behavior. The worker fetches every page and atomically replaces a completed conference import; failures preserve the preceding result. Reports merge overlapping devices/rejoins and separate unmatched participants. Missing imports are not absence, and duration is not proof of attention.
+
+Identical operation retries are safe. Read-job failures retry with backoff. Uncertain creation cannot be safely retried automatically and requires reconciliation using an existing Google link. API permissions and worker-time permissions are enforced separately. Provider credentials, join links and attendance are excluded from public reading. Configuration, scheduling, key rotation, callback-log redaction and real-account acceptance steps are documented in [MEET.md](MEET.md).
+
+### Verification for the Meet connector
+
+- `scripts/check` passed with **108 PostgreSQL tests**, Ruff, formatting, migration drift, Django checks, TypeScript and the production build. Connector tests use real HTTP requests to a loopback protocol fixture. They cover OAuth session binding/expiry/reuse/cancellation, encrypted storage/refresh/key rotation/revocation, identity validation, CSRF, disabled configuration, private/scoped reports, creation retries, pending/stale jobs, paginated imports, exact-conference validation, active-call denial, partial-failure rollback, repeat imports and interval merging. Concurrent identical meeting creation records one meeting and audience.
+- Browser execution used the real Next.js/Django application on a separate freshly migrated synthetic PostgreSQL database and a loopback provider fixture. It exercised organizer connection, new space creation, queued worker completion, conference discovery, exact-conference import and a private report with three overlapping/rejoined sessions merged into 40 minutes, plus an unmatched guest. Student screens showed the meeting without staff controls or attendance data. Test authentication and the student's verified identity were fixture setup, not evidence of a real Google student login.
+- The first browser create request exposed rejection of an empty link for automatic space creation. The corresponding PostgreSQL-backed HTTP test failed with the intended 400-versus-200 assertion before the validation fix, then passed. The same browser save succeeded after the fix and continued through import/reporting.
+- Desktop/student layouts and a 390-pixel management viewport were inspected. The responsive slice had no horizontal page overflow. This is not a full accessibility audit.
+- Migrations `0010` and `0011` ran on the existing local database and new test/browser databases. No package was added. A clean dependency installation, production upgrade, external Google consent/creation/attendance and production deployment were not validated. The normal local preview was restored with API connection controls disabled because real credentials are absent.
+
+Real Google-account acceptance remains pending, so this is not a claim that college Workspace integration is production-ready. The next self-contained production-readiness slice is real upload scanning and clean public/private attachment verification. SMTP, deployment/TLS, file/database restore, broader keyboard/accessibility checks and capacity testing remain outstanding.

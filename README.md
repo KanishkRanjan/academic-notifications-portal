@@ -54,7 +54,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
 - Protected file storage with file validation and quarantine, public published attachments, inline images and native PDF previews. Word and Excel documents download.
-- Authenticated Google Meet link sharing. Calls run on Google, never on this server.
+- Authenticated Google Meet link sharing, organizer OAuth, queued space creation/association, conference imports and private duration reports. Real Google-account verification remains pending. Calls run on Google, never on this server.
 
 Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
 
@@ -113,7 +113,7 @@ The default email transport writes files under `.runtime/mail`. Run `./scripts/m
 
 Uploads stay quarantined unless `UPLOAD_SCAN_COMMAND` names a trusted scanner executable that returns zero for a clean file. Unscanned files cannot be published or submitted as response uploads. Do not disable this check to make a demo appear successful.
 
-Meet link sharing works. Google OAuth, automatic space creation and attendance import are still pending. The application says so explicitly and does not fabricate attendance.
+Meet link sharing works without API configuration. The optional connector adds organizer OAuth, encrypted refresh tokens, queued space creation/association, exact-conference attendance imports and private reports. Run `./scripts/manage process_meet_jobs` to process queued work. Missing configuration disables API controls explicitly. See [Google Meet setup and limitations](docs/MEET.md). Connector behavior was tested with a loopback HTTP fixture, not a real Google account.
 
 ## Project map
 

@@ -35,6 +35,7 @@ const client = await schemas("api");
 const academic = await schemas("academic");
 const management = await schemas("management");
 const onboarding = await schemas("onboarding");
+const meetings = await schemas("meetings");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -86,6 +87,8 @@ csrf = session.csrf;
 await request("workspace", client.workspaceSchema);
 await request("academic", academic.academicSchema);
 await request("onboarding", onboarding.onboardingSchema);
+await request("google/status", meetings.googleStatusSchema);
+await request("meetings", meetings.meetingsSchema);
 await request("roster/scheduled", academic.scheduledSchema);
 const controls = await request("management", management.managementSchema);
 const reports = await request("reports", management.reportsSchema);
@@ -107,5 +110,5 @@ await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, onboarding, forms and polls.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, onboarding, meetings, Google configuration, forms and polls.",
 );

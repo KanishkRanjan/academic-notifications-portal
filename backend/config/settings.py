@@ -126,3 +126,13 @@ ACCOUNT_LOGIN_IP_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_IP_LIMIT", "200"))
 ACCOUNT_LOGIN_USER_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_USER_LIMIT", "10"))
 
 ANONYMOUS_VIEWS_ENABLED = os.environ.get("ANONYMOUS_VIEWS_ENABLED", "1") == "1"
+
+MEET_ALLOWED_DOMAIN = os.environ.get("MEET_ALLOWED_DOMAIN", "")
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {"google_callback": {"()": "portal.logging.GoogleCallbackFilter"}},
+    "handlers": {"portal_console": {"class": "logging.StreamHandler", "filters": ["google_callback"]}},
+    "loggers": {"django.server": {"handlers": ["portal_console"], "level": "INFO", "propagate": False}},
+}

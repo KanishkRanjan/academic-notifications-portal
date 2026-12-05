@@ -388,6 +388,10 @@ class Meeting(models.Model):
     join_uri = models.URLField(blank=True)
     status = models.CharField(max_length=20, default="unavailable")
     error = models.CharField(max_length=300, blank=True)
+    operation = models.UUIDField(null=True, unique=True)
+    creation_mode = models.CharField(max_length=12, default="link")
+    audience = models.ManyToManyField(USER, related_name="meeting_audience", blank=True)
+    audience_snapshotted = models.BooleanField(default=False)
 
 
 class Conference(models.Model):
@@ -395,6 +399,8 @@ class Conference(models.Model):
     resource = models.CharField(max_length=200, unique=True)
     status = models.CharField(max_length=20, default="unavailable")
     imported_at = models.DateTimeField(null=True)
+    starts = models.DateTimeField(null=True)
+    ends = models.DateTimeField(null=True)
 
 
 class AttendanceSession(models.Model):
@@ -446,3 +452,26 @@ class GuestViewDaily(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["revision", "day"], name="guest_view_revision_day")]
+
+
+class MeetAuthorization(models.Model):
+    state_hash = models.CharField(max_length=64, primary_key=True)
+    user = models.ForeignKey(USER, on_delete=models.CASCADE)
+    session_hash = models.CharField(max_length=64)
+    verifier_ciphertext = models.TextField()
+    purpose = models.CharField(max_length=12)
+    expires = models.DateTimeField()
+
+
+class MeetJob(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    meeting = models.ForeignKey(Meeting, on_delete=models.PROTECT)
+    conference = models.ForeignKey(Conference, null=True, on_delete=models.PROTECT)
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=12)
+    request_fingerprint = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=12, default="queued")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    started = models.DateTimeField(null=True)
+    error = models.CharField(max_length=300, blank=True)

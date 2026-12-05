@@ -58,7 +58,7 @@ This is application-level separation. Database administrators, transaction obser
 
 ## Meetings
 
-Meeting notices store a Google Meet link. It is excluded from the listing and returned only through an authenticated, audience-checked join action. The server does not carry video, audio or recordings. Automatic Google API creation, OAuth and attendance import remain unfinished; existing connector models do not imply implemented functionality.
+Meeting notices store a Google Meet link. It is excluded from the listing and returned only through an authenticated, audience-checked join action. The server does not carry video, audio or recordings. `google_meet.py` implements OAuth with session-bound expiring state, PKCE, verified self-identity binding and encrypted organizer token refresh. `meetings.py` captures new meeting audiences, queues space creation/association, discovers conferences and imports exact-conference participant sessions. `MeetJob` records attempts, status and failure details. Workers claim with row locks; imports fetch all pages before an atomic replacement. Creation with an uncertain remote outcome is not automatically repeated. Reports merge overlapping sessions and retain unmatched participants separately. API controls are disabled without valid configuration. Real Google-account access remains unverified; see [Meet operations](MEET.md).
 
 ## Granular content capabilities
 
