@@ -332,7 +332,12 @@ export function Meetings({ session }: { session: Session }) {
                 Last imported {new Date(report.imported_at).toLocaleString()}.
                 Totals merge overlapping devices and rejoins.
               </p>
-              <div className="table-wrap">
+              <div
+                className="table-wrap"
+                role="region"
+                aria-label="Conference attendance"
+                tabIndex={0}
+              >
                 <table>
                   <thead>
                     <tr>

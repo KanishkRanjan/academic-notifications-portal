@@ -48,7 +48,8 @@ These are implementation milestones, not a claim of production readiness. The re
 | Google Meet connector | Organizer OAuth, space creation and attendance import | Implemented and tested locally; real-account acceptance pending |
 | Upload scanning and previews | Real scanner, private/public files, retries and PDF.js | Complete locally; evidence below |
 | Deployment and recovery | Compose startup, HTTPS and database/upload restore | Complete in rehearsal; college rollout pending |
-| Production readiness | College deployment, providers, accessibility and capacity | Target environment checks remain |
+| Mobile, keyboard and error recovery | Shared navigation and dialogs, staff tabs and tables, data-load and draft recovery | Complete for the verified local flows |
+| Production readiness | College deployment, providers, broader accessibility testing and capacity | Target environment checks remain |
 
 ## Remaining work
 
@@ -56,7 +57,7 @@ These are implementation milestones, not a claim of production readiness. The re
 3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
 5. Run the Compose scanner and signature updater with official definitions on the target infrastructure. Configure supervision, alerts and college retention and cleanup policies.
 6. Verify the college hostname and certificate, edge/admin access controls, monitoring, backup schedule and recovery targets on the college infrastructure. Exercise college SMTP with a controlled recipient.
-7. Expand mobile and keyboard verification, error recovery and accessibility checks across management screens. The initial frontend uses custom CSS, not Bootstrap, Tailwind or shadcn UI. BuzzForm's core operations are reused with a portal-specific adapter; its complete upstream builder/renderer application is not embedded.
+7. Run a broader accessibility review with assistive technology, additional browsers and real devices. The verified keyboard and recovery flows are recorded below.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
 
 Keep this list current. Do not describe the complete specification as delivered while these workflows remain unfinished.
@@ -224,4 +225,20 @@ The offline snapshot command captures PostgreSQL and private upload bytes in one
 - A native PostgreSQL rehearsal backed up a synthetic publication and submitted form, refused a populated destination and a damaged bundle, and restored to a new database and upload directory. Django verified the public file bytes, private file access for its student owner, signed-out denial and the preserved submission receipt.
 - The hosted rehearsal passed a fresh Compose startup, college bootstrap, login over HTTPS, restart, and recovery of the database and uploaded files into a fresh stack. It verified that the restored submission receipt and attachment access matched the source. The container job also checked that the scanner image contains the ClamAV executable. [GitHub Actions run](https://github.com/KanishkRanjan/academic-notifications-portal/actions/runs/47695397339)
 
-College deployment, live SMTP, real Google account access, deployment monitoring and load testing remain open. The next application phase is broader mobile and keyboard verification, accessibility and recovery from workflow errors.
+College deployment, live SMTP, real Google account access, deployment monitoring and load testing remain open. The mobile and keyboard phase follows below.
+
+## Mobile, keyboard and error-recovery phase
+
+The mobile menu moves keyboard focus into navigation when it opens, restores focus to its toggle on Escape, and moves focus to the main content when a view is selected. Sign-in, recovery, and password-change dialogs use native modal behavior with keyboard focus containment. The academic administration, onboarding, and reports tabs support arrow keys, Home, End, Enter, and Space. Staff tables can scroll independently of the page. Instructions, notices, errors, and table text use darker colors.
+
+Academic administration and onboarding show retry controls when loading fails. A version report can be retried with the same version selected. Publishing shows draft-save errors beside the save control and preserves the entered text. The UI prevents a second save while a save is already pending.
+
+### Verification for mobile, keyboard and error recovery
+
+- Chrome exercised the production Next.js build against Django with a freshly migrated PostgreSQL fixture and real student and owner logins. The sampled views fit 320- and 390-pixel viewports. Browser checks covered keyboard focus, tab selection, modal dismissal, a password recovery request, horizontal scrolling inside a report, student policies and preferences, onboarding, transfers, permissions, reports, and publishing.
+- The mobile menu regression failed on the original code with focus still on the toggle. The same test passed after the change. The browser also exposed a long CSV header that extended onboarding beyond the 320-pixel viewport. The header now wraps, and the repeated viewport assertion passed.
+- Browser-controlled faults interrupted the academic, onboarding and draft requests. A simulated HTML gateway failure interrupted a version report. Retries went through to the real server. The report kept its version, and a retried draft saved once with the text the user had entered. The draft request was blocked before reaching Django. A response lost after a server commit was outside this rehearsal.
+- All 120 PostgreSQL tests passed with ClamAV enabled. Ruff, Django and migration checks, TypeScript, and the production build passed.
+- The [local demo guide](DEMO.md#check-keyboard-navigation-and-recovery) lists the checks. Keyboard execution and the Chrome accessibility tree cover the exercised flows. Assistive-technology, other-browser, and real-device reviews remain open.
+
+The next application phase is to measure public feed and permission checks with representative college data, then address the bottlenecks the measurements identify.

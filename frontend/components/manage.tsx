@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import {
   Plus,
@@ -27,6 +27,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
+import { LoadError } from "./interaction";
 import { UploadStatus } from "./uploads";
 import type { WorkspaceStart } from "../lib/academic";
 function errorText(e: unknown) {
@@ -88,6 +89,14 @@ export function Workspace({
     initial.type === "revision" ? initial.post.id : null,
   );
   const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [draftError, setDraftError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const editorTitle = useRef<HTMLInputElement>(null);
+  const editorToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) editorTitle.current?.focus();
+  }, [open]);
   const allowed = (post: Post, action: string) =>
     session.areas.some(
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
@@ -106,6 +115,7 @@ export function Workspace({
     setSummary("");
     setEffective("");
     setOpen(true);
+    setDraftError("");
     setMessage("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -120,13 +130,22 @@ export function Workspace({
     setReason("");
     setEffective("");
     setOpen(true);
+    setDraftError("");
     setMessage("");
   }
   async function refresh() {
     setWorkspace(await api("workspace", schema));
   }
+  async function reload() {
+    setLoadError("");
+    try {
+      await refresh();
+    } catch (err) {
+      setLoadError(errorText(err));
+    }
+  }
   useEffect(() => {
-    void refresh().catch((e) => setMessage(errorText(e)));
+    void reload();
   }, []);
   async function transition(id: number, action: string) {
     try {
@@ -150,7 +169,9 @@ export function Workspace({
         </div>
         {canWrite && (
           <button
+            ref={editorToggle}
             className="button primary"
+            disabled={saving}
             onClick={() => (open ? setOpen(false) : newUpdate())}
           >
             <Plus size={17} />
@@ -163,11 +184,17 @@ export function Workspace({
           {message}
         </p>
       )}
+      {loadError && (
+        <LoadError message={loadError} retry={() => void reload()} />
+      )}
       {open && (
         <form
           className="panel editor"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (saving) return;
+            setSaving(true);
+            setDraftError("");
             try {
               const result = await api(
                 "posts",
@@ -190,9 +217,12 @@ export function Workspace({
               );
               setMessage(`Draft revision ${result.revision_id} saved.`);
               setOpen(false);
-              await refresh();
+              void reload();
+              requestAnimationFrame(() => editorToggle.current?.focus());
             } catch (e) {
-              setMessage(errorText(e));
+              setDraftError(errorText(e));
+            } finally {
+              setSaving(false);
             }
           }}
         >
@@ -242,6 +272,7 @@ export function Workspace({
             Title
             <input
               required
+              ref={editorTitle}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               maxLength={200}
@@ -309,9 +340,14 @@ export function Workspace({
               />
             </label>
           )}
-          <button className="button primary">
+          {draftError && (
+            <p role="alert" className="error">
+              {draftError}
+            </p>
+          )}
+          <button className="button primary" disabled={saving}>
             <Save size={16} />
-            Save draft
+            {saving ? "Saving draft…" : "Save draft"}
           </button>
         </form>
       )}
@@ -863,7 +899,12 @@ export function AccessManager() {
             </button>
             {inspection && <pre>{inspection}</pre>}
           </div>
-          <div className="panel table-wrap section-spaced">
+          <div
+            className="panel table-wrap section-spaced"
+            role="region"
+            aria-label="Active assignments"
+            tabIndex={0}
+          >
             <h2>Active assignments</h2>
             <table>
               <thead>

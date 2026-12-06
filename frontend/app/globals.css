@@ -1,6 +1,6 @@
 :root {
   --ink: #20233c;
-  --muted: #76798b;
+  --muted: #626578;
   --accent: #6b57da;
   --accent-dark: #5142b5;
   --line: #e9eaf1;
@@ -47,12 +47,8 @@ a {
   color: var(--accent);
   text-decoration: none;
 }
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: 3px solid #b5a5ff;
+:focus-visible {
+  outline: 3px solid var(--accent-dark);
   outline-offset: 3px;
 }
 button {
@@ -1154,18 +1150,20 @@ main {
   gap: 9px;
 }
 .fine-print {
-  font-size: 10px;
-  line-height: 1.8;
-  color: #a59dae;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #625670;
   margin-top: 17px;
+  overflow-wrap: anywhere;
 }
 .error {
-  color: #bc5a68;
+  color: #8e3446;
   background: #fff0f2;
   border-radius: 8px;
   padding: 13px 16px;
-  font-size: 12px;
+  font-size: 13px;
   margin: 12px 0;
+  overflow-wrap: anywhere;
 }
 .alert {
   display: flex;
@@ -1177,7 +1175,7 @@ main {
   border: 1px solid #e5e0f3;
   border-radius: 9px;
   padding: 14px 18px;
-  color: #8b7b9f;
+  color: #625670;
   font-size: 12px;
   margin: 16px 0;
 }
@@ -1483,7 +1481,15 @@ main {
   padding: 5px 0;
 }
 .table-wrap {
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
+}
+.load-error {
+  margin-block: 16px;
+}
+.load-error .button {
+  margin-top: 8px;
 }
 table {
   width: 100%;
@@ -1494,15 +1500,15 @@ table {
 th {
   font-size: 10px;
   letter-spacing: 0.4px;
-  color: #a99bb4;
-  font-weight: 500;
+  color: #655971;
+  font-weight: 600;
   padding: 12px;
   border-bottom: 1px solid var(--line);
 }
 td {
   padding: 18px 12px;
   border-bottom: 1px solid var(--line);
-  color: #8e809b;
+  color: #625670;
 }
 td strong {
   font-size: 12px;
@@ -1537,29 +1543,30 @@ td select {
   font-size: 10px;
   color: #a698b2;
 }
-.modal-overlay {
+.modal {
   position: fixed;
   inset: 0;
+  margin: auto;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 35px;
+  overflow-y: auto;
+  box-shadow: 0 30px 100px #1a102e25;
+}
+.modal::backdrop {
   background: #211a3e65;
   backdrop-filter: blur(5px);
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
 }
-.modal {
-  position: relative;
-  max-width: 440px;
-  width: 100%;
-  padding: 35px;
-  box-shadow: 0 30px 100px #1a102e25;
+body:has(dialog[open]) {
+  overflow: hidden;
 }
 .modal-close {
   position: absolute;
   right: 18px;
   top: 18px;
-  color: #aaa0b5;
+  color: #625670;
 }
 .modal h2 {
   font-size: 23px;
@@ -1873,7 +1880,7 @@ pre {
   }
   .sidebar.mobile-open {
     display: flex;
-    width: 255px;
+    width: min(255px, 100%);
     top: 68px;
   }
   .main-shell {
@@ -1888,9 +1895,11 @@ pre {
     z-index: 40;
   }
   .mobile-menu {
-    display: flex;
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 44px;
+    min-height: 44px;
     padding: 0;
-    margin-right: 5px;
   }
   .topbar-actions {
     gap: 12px;
@@ -1906,6 +1915,15 @@ pre {
   }
   main {
     padding: 26px 19px 45px;
+  }
+  html {
+    scroll-padding-top: 80px;
+  }
+  :is(.breadcrumb, .page-heading > div, .two-columns > *) {
+    min-width: 0;
+  }
+  .page-heading {
+    flex-wrap: wrap;
   }
   .page-heading h1 {
     font-size: 28px;
@@ -2069,7 +2087,7 @@ pre {
   padding: 10px 17px;
   border-radius: 8px;
   font-size: 14px;
-  color: #83768f;
+  color: #5f526d;
 }
 .admin-tabs button.selected {
   background: #fff;

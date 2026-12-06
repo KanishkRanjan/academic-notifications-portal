@@ -28,6 +28,7 @@ import {
   Inbox,
   Sparkles,
 } from "lucide-react";
+import { Dialog } from "../components/interaction";
 import {
   api,
   areaLabel,
@@ -129,6 +130,17 @@ export default function Portal() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [mobile, setMobile] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (mobile)
+      sidebar.current?.querySelector<HTMLButtonElement>("nav button")?.focus();
+  }, [mobile]);
+  function closeMenu() {
+    setMobile(false);
+    menuButton.current?.focus();
+  }
   const refresh = useCallback(async () => {
     const current = await loadSession();
     setSession(current);
@@ -219,6 +231,7 @@ export default function Portal() {
     setActiveForm(null);
     setMobile(false);
     window.history.pushState({}, "", "/");
+    main.current?.focus();
   }
   const latest = posts.find((p) => p.kind !== "timetable");
   const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
@@ -288,9 +301,21 @@ export default function Portal() {
         Skip to content
       </a>
       <aside
-        inert={
-          loginOpen || passwordOpen || mustChangePassword || recovery !== null
-        }
+        id="campus-navigation"
+        ref={sidebar}
+        aria-label="Campus navigation"
+        onKeyDown={(event) => {
+          if (mobile && event.key === "Escape") closeMenu();
+        }}
+        onBlur={(event) => {
+          if (
+            mobile &&
+            event.relatedTarget &&
+            !event.currentTarget.contains(event.relatedTarget) &&
+            event.relatedTarget !== menuButton.current
+          )
+            setMobile(false);
+        }}
         className={`sidebar ${mobile ? "mobile-open" : ""}`}
       >
         <a className="brand" href="/" aria-label="Campus home">
@@ -315,6 +340,7 @@ export default function Portal() {
           {navigation.map((n) => (
             <button
               key={n.id}
+              aria-current={view === n.id && !detail ? "page" : undefined}
               className={`nav-item ${view === n.id && !detail ? "active" : ""}`}
               onClick={() => navigate(n.id)}
             >
@@ -330,6 +356,7 @@ export default function Portal() {
           <>
             <div className="nav-label">PERSONAL</div>
             <button
+              aria-current={view === "inbox" && !detail ? "page" : undefined}
               className={`nav-item ${view === "inbox" ? "active" : ""}`}
               onClick={() => navigate("inbox")}
             >
@@ -341,6 +368,9 @@ export default function Portal() {
             </button>
             <button
               className="nav-item"
+              aria-current={
+                view === "preferences" && !detail ? "page" : undefined
+              }
               onClick={() => navigate("preferences")}
             >
               <Settings2 size={19} />
@@ -359,6 +389,9 @@ export default function Portal() {
             {canManagePublishing && (
               <>
                 <button
+                  aria-current={
+                    view === "workspace" && !detail ? "page" : undefined
+                  }
                   className={`nav-item ${view === "workspace" ? "active" : ""}`}
                   onClick={() => {
                     setWorkspaceStart({ type: "new" });
@@ -371,13 +404,23 @@ export default function Portal() {
               </>
             )}
             {canReport && (
-              <button className="nav-item" onClick={() => navigate("reports")}>
+              <button
+                className="nav-item"
+                aria-current={
+                  view === "reports" && !detail ? "page" : undefined
+                }
+                onClick={() => navigate("reports")}
+              >
                 <BarChart3 size={19} />
                 Reports & controls
               </button>
             )}
             {can("roles.manage") && (
-              <button className="nav-item" onClick={() => navigate("access")}>
+              <button
+                className="nav-item"
+                aria-current={view === "access" && !detail ? "page" : undefined}
+                onClick={() => navigate("access")}
+              >
                 <ShieldCheck size={19} />
                 Permissions
               </button>
@@ -385,7 +428,11 @@ export default function Portal() {
             {(can("roster.manage") ||
               can("academic.manage") ||
               can("accounts.provision")) && (
-              <button className="nav-item" onClick={() => navigate("roster")}>
+              <button
+                className="nav-item"
+                aria-current={view === "roster" && !detail ? "page" : undefined}
+                onClick={() => navigate("roster")}
+              >
                 <Users size={19} />
                 Academic administration
               </button>
@@ -431,18 +478,19 @@ export default function Portal() {
           )}
         </div>
       </aside>
-      <div
-        className="main-shell"
-        inert={
-          loginOpen || passwordOpen || mustChangePassword || recovery !== null
-        }
-      >
+      <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumb">
             <button
               className="mobile-menu"
+              ref={menuButton}
               aria-label="Toggle navigation"
-              onClick={() => setMobile((v) => !v)}
+              aria-expanded={mobile}
+              aria-controls="campus-navigation"
+              onClick={() => (mobile ? closeMenu() : setMobile(true))}
+              onKeyDown={(event) => {
+                if (mobile && event.key === "Escape") closeMenu();
+              }}
             >
               <Menu size={22} />
             </button>
@@ -478,7 +526,7 @@ export default function Portal() {
             )}
           </div>
         </header>
-        <main id="main" tabIndex={-1}>
+        <main id="main" ref={main} tabIndex={-1}>
           {error && (
             <div role="alert" className="error alert">
               {error}
@@ -966,6 +1014,10 @@ export default function Portal() {
                 detail.historical ? detail.revision_id : undefined,
               );
             setLoginOpen(false);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body)
+                main.current?.focus();
+            });
           }}
         />
       )}
@@ -1291,88 +1343,78 @@ function LoginDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   return (
-    <div
-      className="modal-overlay"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
+    <Dialog
+      heading="login-heading"
+      onDismiss={busy ? undefined : close}
+      dismissOnBackdrop
     >
-      <section
-        className="modal panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="login-heading"
-        onKeyDown={(e) => {
-          if (e.key === "Escape") close();
+      <button
+        className="modal-close"
+        aria-label="Close sign in"
+        disabled={busy}
+        onClick={close}
+      >
+        <X size={20} />
+      </button>
+      <span className="brand-mark">
+        <GraduationCap />
+      </span>
+      <h2 id="login-heading">Welcome to your campus.</h2>
+      <p className="muted">
+        Sign in to respond, acknowledge, and stay on top of your updates.
+      </p>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          try {
+            await loadSession();
+            await api("login", okSchema, { username, password });
+            await loggedIn();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Sign in failed.");
+          } finally {
+            setBusy(false);
+          }
         }}
       >
-        <button
-          className="modal-close"
-          aria-label="Close sign in"
-          onClick={close}
-        >
-          <X size={20} />
+        <label className="field">
+          Username
+          <input
+            data-initial-focus=""
+            autoComplete="username"
+            required
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          Password
+          <input
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        <button disabled={busy} className="button primary full-width">
+          {busy ? "Signing in…" : "Sign in"}
         </button>
-        <span className="brand-mark">
-          <GraduationCap />
-        </span>
-        <h2 id="login-heading">Welcome to your campus.</h2>
-        <p className="muted">
-          Sign in to respond, acknowledge, and stay on top of your updates.
-        </p>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            try {
-              await loadSession();
-              await api("login", okSchema, { username, password });
-              await loggedIn();
-            } catch (e) {
-              setError(e instanceof Error ? e.message : "Sign in failed.");
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <label className="field">
-            Username
-            <input
-              autoFocus
-              autoComplete="username"
-              required
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            Password
-            <input
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
-          {error && (
-            <p role="alert" className="error">
-              {error}
-            </p>
-          )}
-          <button disabled={busy} className="button primary full-width">
-            {busy ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-        <button className="text-button" onClick={forgot}>
-          Forgot password?
-        </button>
-        <p className="fine-print">
-          Accounts are provisioned by your college. Public announcements are
-          available without signing in.
-        </p>
-      </section>
-    </div>
+      </form>
+      <button className="text-button" onClick={forgot}>
+        Forgot password?
+      </button>
+      <p className="fine-print">
+        Accounts are provisioned by your college. Public announcements are
+        available without signing in.
+      </p>
+    </Dialog>
   );
 }
 function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {

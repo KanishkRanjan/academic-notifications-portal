@@ -27,3 +27,14 @@ Inspect poll participation and non-voters in both privacy modes. Anonymous repor
 For onboarding, open Academic administration → Onboarding. Select an academic year, study year, batch and intake cohort. Upload a small synthetic CSV with the exact documented headers; preview and confirm with a reason. Verify new students and their memberships, then preview the same file again and verify duplicate errors block creation. Create a synthetic staff account and verify no responsibilities were assigned. Exercise protected owner controls and staff deactivation/reactivation. Inspect invitation history, request a fresh invitation and run `deliver_account_mail` with the local file transport, then refresh statuses.
 
 Use Forgot password or `/#recover` to request recovery and verify the generic response. An invalid or expired fragment link should explain the problem and offer another request. A human completes any password-entry browser walkthrough. Server and live HTTP tests exercise valid setup/reset, session invalidation and one-time use without displaying passwords or tokens. Do not publish private mail files or account links.
+
+## Check keyboard navigation and recovery
+
+Use a local demo with synthetic accounts. Set the browser viewport to 320 or 390 CSS pixels, then repeat at desktop width.
+
+1. Press Tab from a fresh page and follow **Skip to content**. On mobile, open **Toggle navigation** with Enter. Focus moves into the menu. Press Escape to close it and return focus to the toggle. Select a view and verify focus moves to the main content.
+2. Open **Sign in**. Press Tab and Shift+Tab through the dialog, then close it with Escape. Focus returns to the button that opened it. Sign in as a student and repeat with **Change password** from **Preferences**.
+3. As the owner, open **Academic administration**. Use Left Arrow, Right Arrow, Home, and End to move among tabs. Press Enter or Space to select one. Press Tab to reach the active panel. Repeat in **Onboarding** and **Reports & controls**.
+4. Select a published version in **Reports & controls**. Focus **Version recipients** with Tab. Use the arrow keys to scroll the table when it exceeds the available width. The surrounding page fits the viewport.
+5. In browser testing tools, block `/api/academic`, `/api/onboarding`, or `/api/reports/content/*` before opening the corresponding page or report. Confirm the page reports the error. Unblock the request and choose **Try again**. For report details, verify the selected version stays selected.
+6. In **Workspace**, enter a synthetic draft. Block the POST to `/api/posts` before it reaches the server, then choose **Save draft**. Confirm the error appears next to the save controls and your text remains. Unblock the request and save. Verify the draft appears in the list.

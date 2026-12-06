@@ -136,8 +136,12 @@ export async function api<T>(
         ? {}
         : { "Content-Type": "application/json", "X-CSRFToken": csrf },
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => {
+    throw new Error(
+      "Could not reach the portal. Check your connection and try again.",
+    );
   });
-  const raw: unknown = await response.json();
+  const raw: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = z
       .object({ detail: z.union([z.string(), z.array(z.string())]) })

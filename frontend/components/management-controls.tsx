@@ -336,7 +336,12 @@ function AreaControls({
           effect; other rules still apply.
         </p>
         {data.overwrites.length ? (
-          <div className="table-wrap">
+          <div
+            className="table-wrap"
+            role="region"
+            aria-label="Permission overrides"
+            tabIndex={0}
+          >
             <table>
               <thead>
                 <tr>

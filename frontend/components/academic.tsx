@@ -9,6 +9,7 @@ import {
   type WorkspaceStart,
   errorMessage,
 } from "../lib/academic";
+import { LoadError, SectionTabs } from "./interaction";
 import { AccountOnboarding } from "./onboarding";
 import { RosterManager, BatchSelect } from "./roster";
 
@@ -24,28 +25,34 @@ export function AcademicAdmin({
 }) {
   const can = (permission: string) =>
     session.areas.some((a) => a.permissions.includes(permission));
-  const tabs = [
-    {
-      id: "onboarding",
-      label: "Onboarding",
-      allowed: can("accounts.provision"),
-    },
-    {
-      id: "students",
-      label: "Students & accounts",
-      allowed: can("accounts.provision"),
-    },
-    {
-      id: "structure",
-      label: "Years, batches & subjects",
-      allowed: can("academic.manage"),
-    },
-    {
-      id: "transfers",
-      label: "Transfers & promotions",
-      allowed: can("roster.manage"),
-    },
-  ];
+  const tabs = (
+    [
+      {
+        id: "onboarding",
+        label: "Onboarding",
+        allowed: can("accounts.provision"),
+      },
+      {
+        id: "students",
+        label: "Students & accounts",
+        allowed: can("accounts.provision"),
+      },
+      {
+        id: "structure",
+        label: "Years, batches & subjects",
+        allowed: can("academic.manage"),
+      },
+      {
+        id: "transfers",
+        label: "Transfers & promotions",
+        allowed: can("roster.manage"),
+      },
+    ] satisfies {
+      id: z.infer<typeof tabSchema>;
+      label: string;
+      allowed: boolean;
+    }[]
+  ).filter((item) => item.allowed);
   const [tab, setTab] = useState<z.infer<typeof tabSchema>>(
     can("accounts.provision")
       ? "students"
@@ -59,11 +66,18 @@ export function AcademicAdmin({
     setData(await api("academic", academicSchema));
     await changed();
   }
+  async function load() {
+    setError("");
+    try {
+      setData(await api("academic", academicSchema));
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
   useEffect(() => {
-    void api("academic", academicSchema)
-      .then(setData)
-      .catch((e) => setError(errorMessage(e)));
+    void load();
   }, []);
+  const current = tabs.find((item) => item.id === tab)?.id ?? tabs[0]?.id;
   return (
     <section>
       <div className="page-heading">
@@ -76,57 +90,34 @@ export function AcademicAdmin({
           </p>
         </div>
       </div>
-      <div
-        className="admin-tabs"
-        role="tablist"
-        aria-label="Academic administration"
-      >
-        {tabs
-          .filter((t) => t.allowed)
-          .map((t) => (
-            <button
-              role="tab"
-              aria-selected={tab === t.id}
-              aria-controls={`academic-${t.id}`}
-              id={`tab-${t.id}`}
-              className={tab === t.id ? "selected" : ""}
-              key={t.id}
-              onClick={() => setTab(tabSchema.parse(t.id))}
-            >
-              {t.label}
-            </button>
-          ))}
-      </div>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {!data && !error ? (
-        <div className="loading">Loading academic records…</div>
-      ) : (
-        data && (
-          <div
-            role="tabpanel"
-            id={`academic-${tab}`}
-            aria-labelledby={`tab-${tab}`}
-          >
-            {tab === "onboarding" ? (
-              <AccountOnboarding data={data} changed={refresh} />
-            ) : tab === "students" ? (
-              <StudentAccounts data={data} changed={refresh} />
-            ) : tab === "structure" ? (
-              <AcademicStructure
-                data={data}
-                session={session}
-                changed={refresh}
-                compose={compose}
-              />
-            ) : (
-              <RosterManager data={data} changed={refresh} />
-            )}
-          </div>
-        )
+      {current && (
+        <SectionTabs
+          label="Academic administration"
+          items={tabs}
+          selected={current}
+          onSelect={setTab}
+        >
+          {error ? (
+            <LoadError message={error} retry={() => void load()} />
+          ) : !data ? (
+            <div className="loading" role="status">
+              Loading academic records…
+            </div>
+          ) : current === "onboarding" ? (
+            <AccountOnboarding data={data} changed={refresh} />
+          ) : current === "students" ? (
+            <StudentAccounts data={data} changed={refresh} />
+          ) : current === "structure" ? (
+            <AcademicStructure
+              data={data}
+              session={session}
+              changed={refresh}
+              compose={compose}
+            />
+          ) : (
+            <RosterManager data={data} changed={refresh} />
+          )}
+        </SectionTabs>
       )}
     </section>
   );
@@ -414,7 +405,12 @@ function AcademicStructure({
           {message}
         </p>
       )}
-      <div className="panel table-wrap section-spaced">
+      <div
+        className="panel table-wrap section-spaced"
+        role="region"
+        aria-label="Batches and publishing"
+        tabIndex={0}
+      >
         <h2>Batches & publishing</h2>
         <p className="muted small">
           Publish a timetable or update to a specific year and batch.
@@ -483,7 +479,12 @@ function AcademicStructure({
           </div>
         )}
       </div>
-      <div className="panel table-wrap section-spaced">
+      <div
+        className="panel table-wrap section-spaced"
+        role="region"
+        aria-label="Subject offerings"
+        tabIndex={0}
+      >
         <h2>Subject offerings</h2>
         <table>
           <thead>
@@ -757,7 +758,12 @@ function StudentAccounts({
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
-      <div className="panel table-wrap">
+      <div
+        className="panel table-wrap"
+        role="region"
+        aria-label="Student accounts"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>

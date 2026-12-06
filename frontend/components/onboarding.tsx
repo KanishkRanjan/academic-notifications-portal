@@ -4,6 +4,7 @@ import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { onboardingSchema, importPreviewSchema } from "../lib/onboarding";
+import { LoadError, SectionTabs } from "./interaction";
 import { BatchSelect } from "./roster";
 const tabSchema = z.enum(["import", "staff", "invitations"]);
 export function AccountOnboarding({
@@ -21,53 +22,54 @@ export function AccountOnboarding({
   async function refresh() {
     setRecords(await api("onboarding", onboardingSchema));
   }
+  async function load() {
+    setMessage("");
+    try {
+      await refresh();
+    } catch (err) {
+      setMessage(errorMessage(err));
+    }
+  }
   useEffect(() => {
-    void refresh().catch((e) => setMessage(errorMessage(e)));
+    void load();
   }, []);
   return (
     <section>
-      <div className="admin-tabs">
-        {[
-          { id: "import", name: "Import students" },
-          { id: "staff", name: "Staff accounts" },
-          { id: "invitations", name: "Invitations" },
-        ].map((t) => (
-          <button
-            key={t.id}
-            className={tab === t.id ? "selected" : ""}
-            onClick={() => setTab(tabSchema.parse(t.id))}
-          >
-            {t.name}
-          </button>
-        ))}
-      </div>
-      <p className="notice">
-        New accounts receive an invitation to set their own password. Creating
-        an account grants no staff responsibilities. Assign those separately in
-        Permissions. Mail is queued and needs the configured account-mail
-        worker.
-      </p>
-      {message && (
-        <p role="alert" className="error">
-          {message}
+      <SectionTabs
+        label="Onboarding"
+        items={[
+          { id: "import", label: "Import students" },
+          { id: "staff", label: "Staff accounts" },
+          { id: "invitations", label: "Invitations" },
+        ]}
+        selected={tab}
+        onSelect={setTab}
+      >
+        <p className="notice">
+          New accounts receive an invitation to set their own password. Creating
+          an account grants no staff responsibilities. Assign those separately
+          in Permissions. Mail is queued and needs the configured account-mail
+          worker.
         </p>
-      )}
-      {!records ? (
-        <p>Loading onboarding…</p>
-      ) : tab === "import" ? (
-        <ImportStudents
-          data={data}
-          records={records}
-          changed={async () => {
-            await refresh();
-            await changed();
-          }}
-        />
-      ) : tab === "staff" ? (
-        <StaffAccounts records={records} changed={refresh} />
-      ) : (
-        <Invitations records={records} changed={refresh} />
-      )}
+        {message ? (
+          <LoadError message={message} retry={() => void load()} />
+        ) : !records ? (
+          <p role="status">Loading onboarding…</p>
+        ) : tab === "import" ? (
+          <ImportStudents
+            data={data}
+            records={records}
+            changed={async () => {
+              await refresh();
+              await changed();
+            }}
+          />
+        ) : tab === "staff" ? (
+          <StaffAccounts records={records} changed={refresh} />
+        ) : (
+          <Invitations records={records} changed={refresh} />
+        )}
+      </SectionTabs>
     </section>
   );
 }
@@ -247,7 +249,12 @@ function ImportStudents({
                 </ul>
               </div>
             )}
-            <div className="table-wrap">
+            <div
+              className="table-wrap"
+              role="region"
+              aria-label="CSV preview rows"
+              tabIndex={0}
+            >
               <table>
                 <thead>
                   <tr>
@@ -317,7 +324,12 @@ function ImportStudents({
         )}
       </fieldset>
       <h3 className="section-spaced">Your recent import previews</h3>
-      <div className="panel table-wrap">
+      <div
+        className="panel table-wrap"
+        role="region"
+        aria-label="Recent import previews"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
@@ -474,7 +486,12 @@ function StaffAccounts({
           {message}
         </p>
       )}
-      <div className="panel table-wrap section-spaced">
+      <div
+        className="panel table-wrap section-spaced"
+        role="region"
+        aria-label="Staff accounts"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
@@ -605,7 +622,12 @@ function Invitations({
           {message}
         </p>
       )}
-      <div className="panel table-wrap section-spaced">
+      <div
+        className="panel table-wrap section-spaced"
+        role="region"
+        aria-label="Invitations"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>

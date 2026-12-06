@@ -11,6 +11,7 @@ import {
   pollReportSchema,
   type Management,
 } from "../lib/management";
+import { LoadError, SectionTabs } from "./interaction";
 import { ManagementControls } from "./management-controls";
 const tabs = z.enum(["content", "polls", "delivery", "controls"]);
 export function Reports({
@@ -32,27 +33,41 @@ export function Reports({
       (p) => p === "content.reports" || /^content\.\w+\.reports$/.test(p),
     ),
   );
-  const available = [
-    { id: "content", label: "Content reports", show: content },
-    { id: "polls", label: "Poll reports", show: can("poll.participation") },
-    {
-      id: "delivery",
-      label: "Email delivery",
-      show: can("notification.retry"),
-    },
-    {
-      id: "controls",
-      label: "Rules & permissions",
-      show: can("notification.rules.manage") || can("overwrites.manage"),
-    },
-  ];
+  const available = (
+    [
+      { id: "content", label: "Content reports", show: content },
+      { id: "polls", label: "Poll reports", show: can("poll.participation") },
+      {
+        id: "delivery",
+        label: "Email delivery",
+        show: can("notification.retry"),
+      },
+      {
+        id: "controls",
+        label: "Rules & permissions",
+        show: can("notification.rules.manage") || can("overwrites.manage"),
+      },
+    ] satisfies { id: z.infer<typeof tabs>; label: string; show: boolean }[]
+  ).filter((item) => item.show);
+  const current =
+    available.find((item) => item.id === tab)?.id ?? available[0]?.id;
   async function refresh() {
     setData(await api("management", managementSchema));
   }
+  async function reload() {
+    setRefreshing(true);
+    setMessage("");
+    try {
+      await refresh();
+      setGeneration((v) => v + 1);
+    } catch (err) {
+      setMessage(errorMessage(err));
+    } finally {
+      setRefreshing(false);
+    }
+  }
   useEffect(() => {
-    const first = available.find((t) => t.show);
-    if (first) setTab(tabs.parse(first.id));
-    void refresh().catch((e) => setMessage(errorMessage(e)));
+    void reload();
   }, []);
   return (
     <section>
@@ -68,69 +83,61 @@ export function Reports({
         <button
           className="button"
           disabled={refreshing}
-          onClick={async () => {
-            setRefreshing(true);
-            setMessage("");
-            try {
-              await refresh();
-              setGeneration((v) => v + 1);
-            } catch (e) {
-              setMessage(errorMessage(e));
-            } finally {
-              setRefreshing(false);
-            }
-          }}
+          onClick={() => void reload()}
         >
           {refreshing ? "Refreshing…" : "Refresh reports"}
         </button>
-      </div>
-      <div className="admin-tabs">
-        {available
-          .filter((t) => t.show)
-          .map((t) => (
-            <button
-              className={tab === t.id ? "selected" : ""}
-              key={t.id}
-              onClick={() => setTab(tabs.parse(t.id))}
-            >
-              {t.label}
-            </button>
-          ))}
       </div>
       {message && (
         <p role="alert" className="error">
           {message}
         </p>
       )}
-      {!data ? (
-        <p>Loading management tools…</p>
-      ) : tab === "content" ? (
-        <ContentReports key={generation} />
-      ) : tab === "polls" ? (
-        <PollReports key={generation} data={data} />
-      ) : tab === "delivery" ? (
-        <Deliveries data={data} refresh={refresh} />
-      ) : (
-        <ManagementControls
-          data={data}
-          changed={async () => {
-            await refresh();
-            await changed();
-          }}
-        />
+      {current && (
+        <SectionTabs
+          label="Reports & controls"
+          items={available}
+          selected={current}
+          onSelect={setTab}
+        >
+          {!data ? (
+            !message && <p role="status">Loading management tools…</p>
+          ) : current === "content" ? (
+            <ContentReports key={generation} />
+          ) : current === "polls" ? (
+            <PollReports key={generation} data={data} />
+          ) : current === "delivery" ? (
+            <Deliveries data={data} refresh={refresh} />
+          ) : (
+            <ManagementControls
+              data={data}
+              changed={async () => {
+                await refresh();
+                await changed();
+              }}
+            />
+          )}
+        </SectionTabs>
       )}
     </section>
   );
 }
 function ContentReports() {
   const selectedRequest = useRef(0);
+  const versionSelect = useRef<HTMLSelectElement>(null);
   const [reports, setReports] = useState<z.infer<typeof reportsSchema>>([]);
+  const [listStatus, setListStatus] = useState<
+    { kind: "loading" | "ready" } | { kind: "error"; message: string }
+  >({ kind: "loading" });
   const [selected, setSelected] = useState<
     z.infer<typeof reportsSchema>[number] | null
   >(null);
-  const [detail, setDetail] = useState<z.infer<
-    typeof contentReportSchema
-  > | null>(null);
+  const [reportStatus, setReportStatus] = useState<
+    | { kind: "idle" | "loading" }
+    | { kind: "error"; message: string }
+    | { kind: "ready"; detail: z.infer<typeof contentReportSchema> }
+  >({ kind: "idle" });
+  const detail = reportStatus.kind === "ready" ? reportStatus.detail : null;
   const [person, setPerson] = useState<z.infer<typeof personalSchema> | null>(
     null,
   );
@@ -142,18 +149,33 @@ function ContentReports() {
   );
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  async function refresh() {
-    setReports(await api("reports", reportsSchema));
-    if (selected)
-      setDetail(
-        await api(
-          `reports/content/${selected.revision_id}`,
-          contentReportSchema,
-        ),
-      );
+  async function loadReports() {
+    setListStatus({ kind: "loading" });
+    try {
+      setReports(await api("reports", reportsSchema));
+      setListStatus({ kind: "ready" });
+    } catch (err) {
+      setListStatus({ kind: "error", message: errorMessage(err) });
+    }
+  }
+  async function loadVersion(id: number) {
+    const request = ++selectedRequest.current;
+    if (!id) {
+      setReportStatus({ kind: "idle" });
+      return;
+    }
+    setReportStatus({ kind: "loading" });
+    try {
+      const detail = await api(`reports/content/${id}`, contentReportSchema);
+      if (selectedRequest.current === request)
+        setReportStatus({ kind: "ready", detail });
+    } catch (err) {
+      if (selectedRequest.current === request)
+        setReportStatus({ kind: "error", message: errorMessage(err) });
+    }
   }
   useEffect(() => {
-    void refresh().catch((e) => setMessage(errorMessage(e)));
+    void loadReports();
   }, []);
   return (
     <section>
@@ -167,45 +189,58 @@ function ContentReports() {
           {message}
         </p>
       )}
-      <label className="field">
-        Published version
-        <select
-          aria-label="Published version"
-          value={selected?.revision_id ?? 0}
-          onChange={async (e) => {
-            setDetail(null);
-            setPerson(null);
-            setAction(null);
-            const report = reports.find(
-              (r) => r.revision_id === Number(e.target.value),
-            );
-            setSelected(report ?? null);
-            selectedRequest.current = report?.revision_id ?? 0;
-            if (report)
-              try {
-                const loaded = await api(
-                  `reports/content/${report.revision_id}`,
-                  contentReportSchema,
-                );
-                if (selectedRequest.current === report.revision_id)
-                  setDetail(loaded);
-              } catch (err) {
-                setMessage(errorMessage(err));
-              }
-          }}
-        >
-          <option value={0}>Choose a published version</option>
-          {reports.map((r) => (
-            <option key={r.revision_id} value={r.revision_id}>
-              {r.title} · Version {r.number}
-            </option>
-          ))}
-        </select>
-      </label>
-      {!reports.length && (
+      {listStatus.kind === "loading" && (
+        <p role="status">Loading published versions…</p>
+      )}
+      {listStatus.kind === "error" && (
+        <LoadError
+          message={listStatus.message}
+          retry={() => void loadReports()}
+        />
+      )}
+      {listStatus.kind === "ready" && (
+        <label className="field">
+          Published version
+          <select
+            ref={versionSelect}
+            disabled={busy}
+            value={selected?.revision_id ?? 0}
+            onChange={(event) => {
+              const id = Number(event.target.value);
+              setPerson(null);
+              setAction(null);
+              setMessage("");
+              setSelected(
+                reports.find((report) => report.revision_id === id) ?? null,
+              );
+              void loadVersion(id);
+            }}
+          >
+            <option value={0}>Choose a published version</option>
+            {reports.map((r) => (
+              <option key={r.revision_id} value={r.revision_id}>
+                {r.title} · Version {r.number}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {listStatus.kind === "ready" && !reports.length && (
         <p className="empty">
           No published versions within your reporting permissions.
         </p>
+      )}
+      {reportStatus.kind === "loading" && (
+        <p role="status">Loading this version’s report…</p>
+      )}
+      {selected && reportStatus.kind === "error" && (
+        <LoadError
+          message={reportStatus.message}
+          retry={() => {
+            versionSelect.current?.focus();
+            void loadVersion(selected.revision_id);
+          }}
+        />
       )}
       {selected && detail && (
         <>
@@ -257,7 +292,12 @@ function ContentReports() {
               placeholder="Name or username"
             />
           </label>
-          <div className="panel table-wrap">
+          <div
+            className="panel table-wrap"
+            role="region"
+            aria-label="Version recipients"
+            tabIndex={0}
+          >
             <table>
               <thead>
                 <tr>
@@ -365,8 +405,8 @@ function ContentReports() {
                     reason,
                   });
                   setAction(null);
-                  await refresh();
                   setPerson(null);
+                  await loadVersion(selected.revision_id);
                   setMessage(
                     "Recipient requirement updated. The audience snapshot and acknowledgement history are retained.",
                   );
@@ -410,7 +450,12 @@ function ContentReports() {
         </>
       )}
       {person && (
-        <div className="panel table-wrap section-spaced">
+        <div
+          className="panel table-wrap section-spaced"
+          role="region"
+          aria-label="Student report"
+          tabIndex={0}
+        >
           <h3>Student report: {personName}</h3>
           <p>Only versions within your reporting permissions are included.</p>
           <table>
@@ -482,7 +527,12 @@ function Deliveries({
           <option value="all">All</option>
         </select>
       </label>
-      <div className="panel table-wrap">
+      <div
+        className="panel table-wrap"
+        role="region"
+        aria-label="Email delivery"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
@@ -655,7 +705,12 @@ function PollReports({ data }: { data: Management }) {
               <option value="pending">Not yet voted</option>
             </select>
           </label>
-          <div className="panel table-wrap">
+          <div
+            className="panel table-wrap"
+            role="region"
+            aria-label="Poll participation"
+            tabIndex={0}
+          >
             <table>
               <thead>
                 <tr>
@@ -696,7 +751,12 @@ function PollReports({ data }: { data: Management }) {
               </div>
             ))}
           {report.mode === "identified" && report.answers && (
-            <div className="panel table-wrap section-spaced">
+            <div
+              className="panel table-wrap section-spaced"
+              role="region"
+              aria-label="Identified answers"
+              tabIndex={0}
+            >
               <h3>Identified answers</h3>
               <table>
                 <thead>
@@ -778,7 +838,12 @@ function GuestViewReport({
       </div>
       <details className="guest-view-details">
         <summary>Daily signed-out views</summary>
-        <div className="table-wrap">
+        <div
+          className="table-wrap"
+          role="region"
+          aria-label="Daily signed-out views"
+          tabIndex={0}
+        >
           <table>
             <thead>
               <tr>
