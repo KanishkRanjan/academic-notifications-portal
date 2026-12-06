@@ -18,6 +18,7 @@ select_target() {
 }
 prepare_target() {
     mkdir -p "$PORTAL_DATA_ROOT/postgres" "$PORTAL_DATA_ROOT/private" "$PORTAL_DATA_ROOT/static" "$PORTAL_DATA_ROOT/mail"
+    chmod 711 "$PORTAL_DATA_ROOT/postgres"
     chmod 755 "$PORTAL_DATA_ROOT/static"
     sudo chown 10001:10001 "$PORTAL_DATA_ROOT/private" "$PORTAL_DATA_ROOT/static" "$PORTAL_DATA_ROOT/mail"
 }
@@ -28,7 +29,7 @@ cleanup() {
         select_target "$target"
         if [ "$status" -ne 0 ]; then
             compose ps -a >&2 || true
-            compose logs --tail 40 init backend gateway >&2 || true
+            compose logs --tail 40 db init backend gateway >&2 || true
         fi
         compose --profile scanning down --volumes --remove-orphans || true
     done
@@ -36,7 +37,13 @@ cleanup() {
 }
 trap cleanup EXIT
 verify() {
-    compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$work/ca.crt"
+    attempt=0
+    until compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$work/ca.crt" 2>/dev/null &&
+          curl --silent --fail --max-time 3 --cacert "$work/ca.crt" "$PORTAL_ORIGIN/api/health" >/dev/null; do
+        attempt=$((attempt + 1))
+        test "$attempt" -lt 15 || { echo 'HTTPS gateway did not become ready.' >&2; return 1; }
+        sleep 1
+    done
     python3 deploy/rehearsal/verify.py "$PORTAL_ORIGIN" "$work/ca.crt" "$work/ids.json"
 }
 select_target source
