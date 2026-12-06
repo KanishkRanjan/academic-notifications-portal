@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 6 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
+Updated 7 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
 
 ## Implemented locally
 
@@ -47,14 +47,15 @@ These are implementation milestones, not a claim of production readiness. The re
 | Public analytics | Anonymous aggregate views, clearly separated from account opens | Complete locally; evidence below |
 | Google Meet connector | Organizer OAuth, space creation and attendance import | Implemented and tested locally; real-account acceptance pending |
 | Upload scanning and previews | Real scanner, private/public files, retries and PDF.js | Complete locally; evidence below |
-| Production readiness | SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
+| Deployment and recovery | Compose startup, HTTPS and database/upload restore | Complete in rehearsal; college rollout pending |
+| Production readiness | College deployment, providers, accessibility and capacity | Target environment checks remain |
 
 ## Remaining work
 
 1. Configure and verify the implemented Google Meet connector with a real college Google account. Validate consent/scopes, Workspace access, account matching, multi-device rejoins, repeated conferences/imports and authorization expiry. Local protocol-fixture tests are not real Google acceptance evidence.
 3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
-5. Deploy and supervise the implemented scanner worker and signature updates in the target environment. Local ClamAV/official-database verification and PDF.js preview are complete; scanner container/service integration and college retention/cleanup policies remain operational work.
-6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. API login and recovery now have shared database limits. Configure proxy/admin login controls and operational backup/retention policies before production.
+5. Run the Compose scanner and signature updater with official definitions on the target infrastructure. Configure supervision, alerts and college retention and cleanup policies.
+6. Verify the college hostname and certificate, edge/admin access controls, monitoring, backup schedule and recovery targets on the college infrastructure. Exercise college SMTP with a controlled recipient.
 7. Expand mobile and keyboard verification, error recovery and accessibility checks across management screens. The initial frontend uses custom CSS, not Bootstrap, Tailwind or shadcn UI. BuzzForm's core operations are reused with a portal-specific adapter; its complete upstream builder/renderer application is not embedded.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
 
@@ -212,3 +213,15 @@ Public post PDFs now use locally bundled PDF.js 6.5.438 with responsive page ren
 - Migration `0012` ran on the existing local database, fresh test databases and the synthetic browser database. Full clean OS/container installation, live SMTP, real Google-account acceptance, production scanner service deployment, complete file/database restore and capacity checks remain unexecuted. The normal preview is restored after isolated testing.
 
 Setup and recovery are in [UPLOADS.md](UPLOADS.md). The next production-readiness slice is deployment startup and backup/restore rehearsal, including scanner worker configuration. Broader keyboard/accessibility verification, SMTP and external Google acceptance remain pending.
+
+## Deployment and recovery phase
+
+Compose gates startup on database readiness, successful migrations and static collection, and healthy web services. Caddy exposes the rehearsal gateway over loopback HTTPS with a local CA. The optional scanning profile defines a ClamAV worker and FreshClam updater. The college certificate, routing and provider credentials belong to the target environment.
+
+The offline snapshot command captures PostgreSQL and private upload bytes in one bundle with checksums. The restore command requires a fresh destination and rejects a modified bundle. Operators pause the application and all scheduled writers during capture. The [operations guide](OPERATIONS.md#backup-and-restore) documents startup, backup, recovery and the checks to run before reopening access.
+
+- Local `scripts/check` passed with all 120 PostgreSQL tests and real ClamAV configured, plus lint, migration drift, TypeScript and the production build.
+- A native PostgreSQL rehearsal backed up a synthetic publication and submitted form, refused a populated destination and a damaged bundle, and restored to a new database and upload directory. Django verified the public file bytes, private file access for its student owner, signed-out denial and the preserved submission receipt.
+- The hosted rehearsal passed a fresh Compose startup, college bootstrap, login over HTTPS, restart, and recovery of the database and uploaded files into a fresh stack. It verified that the restored submission receipt and attachment access matched the source. The container job also checked that the scanner image contains the ClamAV executable. [GitHub Actions run](https://github.com/KanishkRanjan/academic-notifications-portal/actions/runs/47695397339)
+
+College deployment, live SMTP, real Google account access, deployment monitoring and load testing remain open. The next application phase is broader mobile and keyboard verification, accessibility and recovery from workflow errors.
