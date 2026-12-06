@@ -47,3 +47,10 @@ jobs:
           done
           cd frontend
           npm run test:contracts
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rehearse fresh startup and database plus upload recovery
+        run: ./deploy/rehearse

@@ -58,6 +58,8 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
 
+Deploy and rehearse recovery using the [operations guide](docs/OPERATIONS.md#production-containers).
+
 ## Verification
 
 ```sh

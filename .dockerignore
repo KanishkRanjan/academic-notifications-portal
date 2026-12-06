@@ -9,3 +9,5 @@
 **/*.tsbuildinfo
 .pytest_cache
 .ruff_cache
+
+frontend/public/pdfjs

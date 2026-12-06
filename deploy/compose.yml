@@ -1,40 +1,115 @@
+x-app: &app
+  image: campus-portal-backend:local
+  build:
+    context: ..
+    dockerfile: deploy/backend.Dockerfile
+    target: app
+  env_file: ${PORTAL_ENV_FILE:-../.env}
+  environment:
+    DEBUG: '0'
+    DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD:?Set a database password}@db:5432/academic_portal
+    ALLOWED_HOSTS: ${PORTAL_HOST:-localhost},localhost
+    CSRF_TRUSTED_ORIGINS: ${PORTAL_ORIGIN:-https://localhost:8443}
+    ACCOUNT_PUBLIC_ORIGIN: ${PORTAL_ORIGIN:-https://localhost:8443}
+    SECURE_SSL_REDIRECT: '1'
+    PRIVATE_STORAGE: /app/.runtime/private
+  volumes:
+    - ${PORTAL_DATA_ROOT:?Set an absolute data path}/private:/app/.runtime/private
+    - ${PORTAL_DATA_ROOT}/static:/app/.runtime/static
+    - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
+
 services:
   db:
     image: postgres:18
+    restart: unless-stopped
     environment:
       POSTGRES_DB: academic_portal
       POSTGRES_USER: portal
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - ${PORTAL_DATA_ROOT:?Set an absolute data path}/postgres:/var/lib/postgresql
+      - ${PORTAL_DATA_ROOT}/postgres:/var/lib/postgresql
     healthcheck:
-      test: [CMD-SHELL, pg_isready -U portal -d academic_portal]
-      interval: 5s
-      retries: 12
-  backend:
-    build:
-      context: ..
-      dockerfile: deploy/backend.Dockerfile
-    env_file: ../.env
-    environment:
-      DEBUG: '0'
-      DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
-    volumes:
-      - ${PORTAL_DATA_ROOT}/private:/app/.runtime/private
-      - ${PORTAL_DATA_ROOT}/static:/app/.runtime/static
-      - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U portal -d academic_portal]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  init:
+    <<: *app
+    command: [sh, -ec, 'python backend/manage.py migrate --noinput && python backend/manage.py collectstatic --noinput']
     depends_on:
       db:
         condition: service_healthy
+  backend:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://localhost:8100/api/health', headers={'X-Forwarded-Proto':'https'}), timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  scanner:
+    <<: *app
+    profiles: [scanning]
+    image: campus-portal-scanner:local
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: scanner
+    restart: unless-stopped
+    environment:
+      DEBUG: '0'
+      DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
+      PRIVATE_STORAGE: /app/.runtime/private
+      UPLOAD_SCAN_COMMAND: /app/scripts/clamav-scan
+      CLAMAV_TMPDIR: /app/.runtime/tmp
+    volumes:
+      - ${PORTAL_DATA_ROOT}/private:/app/.runtime/private:ro
+      - signatures:/var/lib/clamav:ro
+    command: [python, backend/manage.py, scan_uploads, --watch]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      signatures:
+        condition: service_started
+  signatures:
+    image: campus-portal-scanner:local
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: scanner
+    profiles: [scanning]
+    restart: unless-stopped
+    command: [freshclam, --config-file=/app/freshclam.conf, --daemon, --foreground]
+    volumes:
+      - signatures:/var/lib/clamav
   frontend:
     build:
       context: ..
       dockerfile: deploy/frontend.Dockerfile
-    depends_on: [backend]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3100/').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
   gateway:
     image: caddy:2
-    ports: ['127.0.0.1:8080:8080']
+    restart: unless-stopped
+    environment:
+      PORTAL_HOST: ${PORTAL_HOST:-localhost}
+    ports: ['127.0.0.1:${PORTAL_PORT:-8443}:8443']
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PORTAL_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
       - ${PORTAL_DATA_ROOT}/static:/srv/static:ro
-    depends_on: [backend, frontend]
+      - caddy-data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+volumes:
+  signatures:
+  caddy-data:

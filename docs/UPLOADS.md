@@ -30,7 +30,7 @@ Or supervise a continuing worker:
 ./scripts/manage scan_uploads --watch --interval 5
 ```
 
-`./scripts/dev` starts the watching scanner alongside Django and Next.js. Production must supervise the worker separately and schedule FreshClam updates. The supplied Compose/deployment configuration has not yet been updated or verified with a scanner service. Missing configuration leaves uploads quarantined. A configured but missing executable, timeout, invalid database or other scanner error never releases a file.
+`./scripts/dev` starts the watching scanner alongside Django and Next.js. Production must supervise the worker separately and schedule FreshClam updates. The Compose `scanning` profile defines the scanner and signature updater. Verify the official signature update and an actual scan in the target environment before allowing real uploads. Missing configuration leaves uploads quarantined. A configured but missing executable, timeout, invalid database or other scanner error never releases a file.
 
 The adapter passes resource limits and blocks encrypted/over-limit documents through ClamAV alerts. It rejects official databases older than three days. It uses no shell expansion, file removal, cloud upload or user-supplied scanner flags. It suppresses raw scanner output so document content, paths and signature details do not enter application logs. Operators should diagnose scanner/database availability separately using controlled test files.
 

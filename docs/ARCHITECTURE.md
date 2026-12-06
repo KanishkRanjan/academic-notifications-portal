@@ -6,7 +6,7 @@ Next.js serves a client application and forwards development API requests to Dja
 
 Django owns PostgreSQL, permissions, publication, recipients, form validation and private downloads. The HTTP boundary parses dates, choices, field schemas and identifiers. Services enforce permissions and transaction rules even when called independently of the frontend. Django Admin is an owner-only, read-only data inspector. Stock user/group editors are removed to prevent them becoming a delegation bypass.
 
-Production configuration puts Caddy in front of both servers and serves collected Django static assets. PostgreSQL and Django have no public port in the supplied Compose file. The container path has not yet been executed here. See OPERATIONS.md.
+Production configuration puts Caddy in front of both servers and serves collected Django static assets. PostgreSQL and Django have no public port in the supplied Compose file. Compose runs migrations and static collection before serving traffic. See [Operations](OPERATIONS.md) for portable deployment and recovery commands and [Status](STATUS.md) for verification.
 
 ## Identity and audiences
 
