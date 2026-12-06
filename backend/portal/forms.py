@@ -84,7 +84,15 @@ def validate_answers(version, data, user):
                     pk=value, owner=user, form_version=version, scan="clean", submission=None
                 ).exists()
             )
+        if kind == "upload" and valid:
+            from .files import verified_bytes
+
+            verified_bytes(Upload.objects.get(pk=value))
         if not valid:
+            if kind == "upload":
+                raise ValidationError(
+                    f"{f['label']}: choose your file and wait for its scan to pass before submitting."
+                )
             raise ValidationError(f"Invalid answer for {f['label']}.")
     return data
 

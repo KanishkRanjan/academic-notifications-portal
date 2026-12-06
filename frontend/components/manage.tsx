@@ -27,6 +27,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
+import { UploadStatus } from "./uploads";
 import type { WorkspaceStart } from "../lib/academic";
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : "The request failed.";
@@ -368,23 +369,14 @@ export function Workspace({
                   {link}
                 </a>
               ))}
-              {r.attachments.map((file) =>
-                file.scan === "clean" ? (
-                  <a
-                    className="attachment"
-                    href={`/api/files/${file.id}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    key={file.id}
-                  >
-                    {file.filename}
-                  </a>
-                ) : (
-                  <p className="notice" key={file.id}>
-                    {file.filename} · {file.scan}
-                  </p>
-                ),
-              )}
+              {r.attachments.map((file) => (
+                <UploadStatus
+                  key={file.id}
+                  id={file.id}
+                  removable={r.state === "draft" && allowed(r, "write")}
+                  changed={refresh}
+                />
+              ))}
             </details>
             <div className="draft-actions">
               {r.state === "draft" &&
@@ -432,8 +424,9 @@ export function Workspace({
                             f,
                           );
                           setMessage(
-                            `Attachment stored: ${result.scan}. Unscanned files cannot be published.`,
+                            `Attachment stored: ${result.scan}. Use Refresh scan status after the scanner worker runs.`,
                           );
+                          await refresh();
                         } catch (e) {
                           setMessage(errorText(e));
                         }

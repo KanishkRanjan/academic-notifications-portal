@@ -28,3 +28,8 @@ Regenerate after changing locks:
 No OpnForm AGPL/Enterprise implementation, unlicensed Formcn source, or Form.io server is included. BuzzForm is used as a headless dependency; the hosted builder application was inspected as upstream reference and is not copied into the portal.
 
 Primary references: [sharp licensing](https://sharp.pixelplumbing.com/install/#licensing), [Psycopg source and license](https://github.com/psycopg/psycopg), and the installed license texts retained in this directory. The LGPL components are dependencies, not a decision to open-source the portal. Review their distribution obligations if delivering binaries or images to another organization.
+
+
+PDF.js 6.5.438 is Apache-2.0. Its worker, codecs, CMaps and standard fonts are self-hosted; standard-font license notices are included by `scripts/license_inventory.py` and copied with the generated assets. Optional transitive native canvas packages retain their own notices even though the portal uses browser canvas.
+
+ClamAV 1.5.5 was installed separately for local scanning and is GPL-2.0. No ClamAV binary or implementation is bundled in this source repository; the adapter invokes an operator-configured executable. Its [license text](licenses/ClamAV-GPL-2.0.txt) is retained. Distributing ClamAV binaries or images carries its own notice and corresponding-source obligations. This is separate from the license decision for the portal's original code. [Official ClamAV source and license](https://github.com/Cisco-Talos/clamav/blob/clamav-1.5.5/COPYING.txt).

@@ -327,6 +327,11 @@ class Upload(models.Model):
     digest = models.CharField(max_length=64)
     scan = models.CharField(max_length=15, default="quarantined")
     scan_detail = models.CharField(max_length=200, blank=True)
+    scan_attempts = models.PositiveSmallIntegerField(default=0)
+    scan_started = models.DateTimeField(null=True)
+    next_scan = models.DateTimeField(default=timezone.now)
+    scanned_at = models.DateTimeField(null=True)
+    removed_at = models.DateTimeField(null=True)
     revision = models.ForeignKey(
         Revision, null=True, blank=True, related_name="attachments", on_delete=models.PROTECT
     )

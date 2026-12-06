@@ -46,6 +46,7 @@ import {
   type Poll,
   dateLabel,
 } from "../lib/api";
+import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
 import { Workspace, AccessManager, Preferences } from "../components/manage";
@@ -1164,10 +1165,9 @@ function PostDetail({
                   src={`/api/files/${file.id}`}
                 />
               ) : file.mime === "application/pdf" ? (
-                <iframe
-                  title={file.filename}
+                <PdfPreview
                   src={`/api/files/${file.id}`}
-                  className="pdf-preview"
+                  filename={file.filename}
                 />
               ) : null}
               <a

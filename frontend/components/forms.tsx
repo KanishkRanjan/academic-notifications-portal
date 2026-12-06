@@ -11,7 +11,6 @@ import {
   Type,
   ListChecks,
   Check,
-  Upload,
 } from "lucide-react";
 import {
   insertNode,
@@ -26,9 +25,10 @@ import {
   type Session,
   api,
   areaLabel,
-  upload,
   dateLabel,
 } from "../lib/api";
+
+import { ResponseUpload } from "./uploads";
 
 const fieldLabels: Record<Field["type"], string> = {
   text: "Short answer",
@@ -47,14 +47,15 @@ export function FormFields({
   onChange,
   versionId,
   disabled = false,
+  onUploadBusy,
 }: {
   fields: Field[];
   values: Record<string, unknown>;
   onChange: (key: string, value: unknown) => void;
   versionId?: number;
   disabled?: boolean;
+  onUploadBusy?: (key: string, busy: boolean) => void;
 }) {
-  const [error, setError] = useState("");
   const instance = useId();
   return (
     <div className="fields">
@@ -130,38 +131,14 @@ export function FormFields({
               I confirm
             </label>
           ) : field.type === "upload" ? (
-            <div className="upload-area">
-              <Upload size={22} />
-              <input
-                aria-labelledby={`${instance}-${field.id}-label`}
-                disabled={disabled || !versionId}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (file && versionId)
-                    try {
-                      const result = await upload(
-                        `forms/${versionId}/upload`,
-                        file,
-                      );
-                      if (result.scan !== "clean")
-                        throw new Error(
-                          "File is quarantined until a configured scanner approves it.",
-                        );
-                      onChange(field.id, result.id);
-                      setError("");
-                    } catch (err) {
-                      setError(
-                        err instanceof Error ? err.message : "Upload failed.",
-                      );
-                    }
-                }}
-              />
-              <small>
-                PDF, image, Word or Excel · 10 MB maximum. Scanning is required.
-              </small>
-            </div>
+            <ResponseUpload
+              labelId={`${instance}-${field.id}-label`}
+              versionId={versionId}
+              value={values[field.id]}
+              disabled={disabled}
+              onChange={(value) => onChange(field.id, value)}
+              onBusyChange={(busy) => onUploadBusy?.(field.id, busy)}
+            />
           ) : (
             <input
               aria-labelledby={`${instance}-${field.id}-label`}
@@ -186,11 +163,6 @@ export function FormFields({
           )}
         </div>
       ))}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
     </div>
   );
 }
@@ -205,6 +177,8 @@ export function ResponseForm({
   const [receipt, setReceipt] = useState(form.receipt);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const uploadingAny = Object.values(uploading).some(Boolean);
   const closed = new Date(form.deadline) < new Date();
   return (
     <section className="panel form-response">
@@ -249,7 +223,10 @@ export function ResponseForm({
             fields={form.schema.fields}
             values={values}
             versionId={form.version_id}
-            disabled={closed}
+            disabled={closed || busy}
+            onUploadBusy={(key, pending) =>
+              setUploading((current) => ({ ...current, [key]: pending }))
+            }
             onChange={(key, value) =>
               setValues((v) => ({ ...v, [key]: value }))
             }
@@ -259,7 +236,10 @@ export function ResponseForm({
               {error}
             </p>
           )}
-          <button disabled={busy || closed} className="button primary">
+          <button
+            disabled={busy || closed || uploadingAny}
+            className="button primary"
+          >
             {closed
               ? "Form closed"
               : busy

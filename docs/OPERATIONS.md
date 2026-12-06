@@ -56,7 +56,7 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | `DEFAULT_FROM_EMAIL` | Authorized sender address |
 | `DJANGO_ORIGIN` | Next.js server-side backend destination; default loopback port 8100 |
 
-`MEET_*` settings are reserved. Setting them does not enable an implemented OAuth or attendance flow yet.
+The optional `MEET_*` connector is implemented locally; see [Meet setup and unverified real-account acceptance](MEET.md).
 
 Do not put real student email addresses in a demo database configured to use SMTP. File transport is the tested default. Live SMTP delivery has not been verified.
 
@@ -71,7 +71,7 @@ Schedule these commands using your deployment scheduler. No scheduler is automat
 
 Run delivery about once a minute and reminders daily. Reminder keys prevent more than one reminder per recipient per day. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies.
 
-Uploads remain unavailable without a scanner. A ClamAV `clamscan` executable is compatible with the one-file, zero-exit contract. Installation and live scanner operation have not been verified here. Do not use `/bin/true` or another bypass as a production scanner.
+Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under supervision and schedule official ClamAV signature updates. The adapter distinguishes clean, rejected and operational-error outcomes. Local real-engine verification passed; production scanner service deployment remains separate. See [upload operations](UPLOADS.md).
 
 ## Account invitations and recovery
 

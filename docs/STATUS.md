@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 5 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
+Updated 6 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
 
 ## Implemented locally
 
@@ -15,7 +15,7 @@ Updated 5 December 2026. This is the first direct implementation after disabling
 | Permissions | Custom role bundles; multiple scoped assignments; type-specific content capabilities; role editing/revocation; rank/delegation guards; scoped overwrite resolver and effective-permissions inspector |
 | Forms | Visual field creator, properties, reorder/remove, preview, version save/load/publish; typed restricted schema; targeted login-required responses, deadlines, receipts and CSV export; replaced versions reject new responses |
 | Polls | Identified and anonymous-answer modes, audience snapshots, duplicate protection, tracked participation, threshold-protected aggregates and separate staff reports |
-| Files | UUID storage names, size/extension/signature validation, image verification, quarantine, optional scanner contract, guarded downloads, inline images and native PDF preview |
+| Files | Private UUID storage, queued scans, real ClamAV integration, retries, integrity checks, guarded downloads, inline images and local PDF.js previews |
 | Meetings | Protected links, organizer OAuth, encrypted token refresh, queued space creation/association, exact-conference imports and private duration reports; real Google access unverified |
 | Operations | Locked dependencies, migrations, synthetic seed, verification commands, agent instructions, local backup/restore instructions, license inventory and notices |
 
@@ -46,13 +46,14 @@ These are implementation milestones, not a claim of production readiness. The re
 | Account onboarding and recovery | CSV import, staff accounts and password-reset flow | Complete locally; evidence below |
 | Public analytics | Anonymous aggregate views, clearly separated from account opens | Complete locally; evidence below |
 | Google Meet connector | Organizer OAuth, space creation and attendance import | Implemented and tested locally; real-account acceptance pending |
-| Production readiness | Scanner, SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
+| Upload scanning and previews | Real scanner, private/public files, retries and PDF.js | Complete locally; evidence below |
+| Production readiness | SMTP, deployment, restore, accessibility and capacity | Pending; external-environment checks remain |
 
 ## Remaining work
 
 1. Configure and verify the implemented Google Meet connector with a real college Google account. Validate consent/scopes, Workspace access, account matching, multi-device rejoins, repeated conferences/imports and authorization expiry. Local protocol-fixture tests are not real Google acceptance evidence.
 3. Configure and verify college SSO if selected. CSV import, nonstudent staff onboarding, invitations and password recovery are implemented locally. Academic setup, progression and empty-college initialization are also implemented. Do not deploy demo accounts.
-5. Exercise a real scanner and clean public/private upload lifecycle. Quarantine and authorization were tested; a simulated clean status in an authorization test is not scanner integration evidence. PDFs currently use native browser preview; PDF.js remains a possible follow-up.
+5. Deploy and supervise the implemented scanner worker and signature updates in the target environment. Local ClamAV/official-database verification and PDF.js preview are complete; scanner container/service integration and college retention/cleanup policies remain operational work.
 6. Exercise live SMTP with a controlled recipient, Google account access, container startup, HTTPS/session behavior, deployment monitoring and an end-to-end file/database restore. API login and recovery now have shared database limits. Configure proxy/admin login controls and operational backup/retention policies before production.
 7. Expand mobile and keyboard verification, error recovery and accessibility checks across management screens. The initial frontend uses custom CSS, not Bootstrap, Tailwind or shadcn UI. BuzzForm's core operations are reused with a portal-specific adapter; its complete upstream builder/renderer application is not embedded.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
@@ -189,4 +190,25 @@ Identical operation retries are safe. Read-job failures retry with backoff. Unce
 - Desktop/student layouts and a 390-pixel management viewport were inspected. The responsive slice had no horizontal page overflow. This is not a full accessibility audit.
 - Migrations `0010` and `0011` ran on the existing local database and new test/browser databases. No package was added. A clean dependency installation, production upgrade, external Google consent/creation/attendance and production deployment were not validated. The normal local preview was restored with API connection controls disabled because real credentials are absent.
 
-Real Google-account acceptance remains pending, so this is not a claim that college Workspace integration is production-ready. The next self-contained production-readiness slice is real upload scanning and clean public/private attachment verification. SMTP, deployment/TLS, file/database restore, broader keyboard/accessibility checks and capacity testing remain outstanding.
+Real Google-account acceptance remains pending, so this is not a claim that college Workspace integration is production-ready. That upload-scanning slice is completed below. SMTP, deployment/TLS, file/database restore, broader keyboard/accessibility checks and capacity testing remain outstanding.
+
+
+## Upload scanning and attachment verification phase
+
+Uploads now enter private quarantine and a separate worker scans them. Exit 0 is clean, exit 1 is rejection, and scanner errors/timeouts stay blocked with bounded retries. PostgreSQL row claims prevent duplicate concurrent scans. Missing/changed/symlinked files fail integrity checks; downloads serve the exact verified bytes. Draft writers can detach an attachment while retaining its stored record. Clients cannot set a clean result or override rejection.
+
+Student upload references survive the wait for scanning. The UI shows pending/scanning/clean/rejected/error status, refresh and eligible retry actions. Submission is blocked while uploading and the server requires a clean file before accepting a response. `scripts/dev` starts a watching scan worker; production supervision and FreshClam scheduling remain operator responsibilities.
+
+Public post PDFs now use locally bundled PDF.js 6.5.438 with responsive page rendering, navigation, readable page text and a direct-file fallback. The previous native iframe was blank in the actual browser; the replacement rendered the document correctly without loosening the file response security policy. Images remain inline and Word/Excel files download. The package, worker, fonts and codecs are locked and self-hosted; font notices and the separately installed ClamAV GPL license are retained.
+
+### Verification for upload scanning
+
+- `scripts/check` passed with **120 PostgreSQL tests and no skips when `PORTAL_TEST_SCAN_COMMAND` was set**, plus Ruff, formatting, migration drift, Django checks, TypeScript and the production build. The default suite skips the two opt-in ClamAV cases; that distinction also applies to hosted CI unless a scanner is provisioned.
+- Actual ClamAV 1.5.5 scanned clean PDF, PNG, DOCX and XLSX files using official signature databases fetched and verified by FreshClam. It rejected the harmless standard EICAR file inside a DOCX archive. The same tests exercised real publication, private response submission, byte-preserving downloads and guest/private denials. Engine/signatures/temp files remain on mounted `/Volumes/Shared`, outside the source repository.
+- Contract tests cover error versus detection, missing executables, timeouts, bounded retry, client status injection, unauthorized inspection, changed/missing/symlinked storage, post-scan mutation, rollback on write failure, rejected attachment removal and stale claims. A real concurrent-worker test records one scan attempt for one upload. Simulated processes in those cases test the worker protocol, not antivirus detection.
+- The exit-2 regression test failed at its intended quarantine-versus-rejection assertion with the misclassification restored temporarily, then passed after restoring the fix. The first real-engine run exposed test cleanup closing Django's test connection; consuming the streamed response fixed that test harness issue. A PDF-prefixed EICAR string was not a valid standard test payload; the exact standard file inside an archive was then detected.
+- Browser execution used a freshly migrated synthetic PostgreSQL database, the actual Django/Next application and the real scanner. A student uploaded a PDF, was blocked from submitting while pending, refreshed a passed result and received a persistent submission receipt. A publisher attached PDF/image files, observed successful scans and published them. Guest reading rendered the PDF content and inline image. A two-page document advanced to page two and returned to page one with the expected readable text. The mobile PDF view at 390 pixels had no horizontal page overflow. Authentication used test fixture sessions; it was not a new login test or full accessibility audit.
+- A separate fresh frontend dependency installation ran `npm ci` and the new PDF asset postinstall successfully. The frontend Dockerfile now copies that helper before its install step; this was validated as a clean npm install stage, not an actual Docker build or container boot.
+- Migration `0012` ran on the existing local database, fresh test databases and the synthetic browser database. Full clean OS/container installation, live SMTP, real Google-account acceptance, production scanner service deployment, complete file/database restore and capacity checks remain unexecuted. The normal preview is restored after isolated testing.
+
+Setup and recovery are in [UPLOADS.md](UPLOADS.md). The next production-readiness slice is deployment startup and backup/restore rehearsal, including scanner worker configuration. Broader keyboard/accessibility verification, SMTP and external Google acceptance remain pending.

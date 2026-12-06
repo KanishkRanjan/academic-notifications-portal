@@ -20,6 +20,7 @@ try:
         )
     )
     processes.append(subprocess.Popen(["npm", "run", "dev"], cwd=root / "frontend", start_new_session=True))
+    processes.append(subprocess.Popen(["scripts/manage", "scan_uploads", "--watch"], start_new_session=True))
     print("Campus: http://127.0.0.1:3100", flush=True)
     while all(p.poll() is None for p in processes):
         time.sleep(1)

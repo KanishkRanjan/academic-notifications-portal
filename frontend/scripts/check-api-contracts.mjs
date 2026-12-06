@@ -36,6 +36,7 @@ const academic = await schemas("academic");
 const management = await schemas("management");
 const onboarding = await schemas("onboarding");
 const meetings = await schemas("meetings");
+const uploads = await schemas("uploads");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -84,7 +85,10 @@ if (!password)
 await request("login", client.okSchema, { username, password });
 session = await request("session", client.sessionSchema);
 csrf = session.csrf;
-await request("workspace", client.workspaceSchema);
+const workspace = await request("workspace", client.workspaceSchema);
+for (const revision of [...workspace.drafts, ...workspace.published])
+  for (const attachment of revision.attachments)
+    await request(`files/${attachment.id}/status`, uploads.uploadStatusSchema);
 await request("academic", academic.academicSchema);
 await request("onboarding", onboarding.onboardingSchema);
 await request("google/status", meetings.googleStatusSchema);

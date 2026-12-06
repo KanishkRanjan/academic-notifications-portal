@@ -29,6 +29,9 @@ for location, entry in lock["packages"].items():
         for file in path.iterdir():
             if file.is_file() and file.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "OFL")):
                 notices.append(f"\n## {name} / {file.name}\n\n" + file.read_text(errors="replace"))
+    if name == "pdfjs-dist":
+        for file in sorted((path / "standard_fonts").glob("LICENSE*")):
+            notices.append(f"\n## {name} / standard_fonts/{file.name}\n\n" + file.read_text())
 for package in sorted(importlib.metadata.distributions(), key=lambda p: p.metadata["Name"].lower()):
     md = package.metadata
     license_name = (

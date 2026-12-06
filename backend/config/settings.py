@@ -136,3 +136,5 @@ LOGGING = {
     "handlers": {"portal_console": {"class": "logging.StreamHandler", "filters": ["google_callback"]}},
     "loggers": {"django.server": {"handlers": ["portal_console"], "level": "INFO", "propagate": False}},
 }
+
+UPLOAD_SCAN_TIMEOUT = int(os.environ.get("UPLOAD_SCAN_TIMEOUT", "60"))

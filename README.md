@@ -8,7 +8,7 @@ This repository is developed directly. The software factory has been disabled fo
 
 ## Run locally
 
-Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22 and PostgreSQL 18. The Python and npm dependencies are locked. On the owner's Mac, the checkout, dependencies, database and build caches must be on mounted `/Volumes/Shared`.
+Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer in the 22.x series and PostgreSQL 18. The Python and npm dependencies are locked. On the owner's Mac, the checkout, dependencies, database and build caches must be on mounted `/Volumes/Shared`.
 
 ```sh
 cd /Volumes/Shared/academic-notifications-portal
@@ -53,7 +53,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
-- Protected file storage with file validation and quarantine, public published attachments, inline images and native PDF previews. Word and Excel documents download.
+- Protected file storage with file validation and quarantine, public published attachments, inline images and locally bundled PDF.js previews. Word and Excel documents download.
 - Authenticated Google Meet link sharing, organizer OAuth, queued space creation/association, conference imports and private duration reports. Real Google-account verification remains pending. Calls run on Google, never on this server.
 
 Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
@@ -111,7 +111,7 @@ Use **Refresh reports** after a delivery worker runs. A retry queues a delivery;
 
 The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.
 
-Uploads stay quarantined unless `UPLOAD_SCAN_COMMAND` names a trusted scanner executable that returns zero for a clean file. Unscanned files cannot be published or submitted as response uploads. Do not disable this check to make a demo appear successful.
+Uploads enter quarantine and the scanner worker checks them before publication, response submission or download. `scripts/dev` starts that worker; production must supervise `./scripts/manage scan_uploads --watch` separately. Configure the supplied ClamAV adapter and official signature updates using [upload scanning operations](docs/UPLOADS.md). Missing configuration and scanner errors keep files blocked. The local scanner was exercised with official databases and the harmless EICAR test file. PDF.js renders PDFs in the page; images display inline and Office files download.
 
 Meet link sharing works without API configuration. The optional connector adds organizer OAuth, encrypted refresh tokens, queued space creation/association, exact-conference attendance imports and private reports. Run `./scripts/manage process_meet_jobs` to process queued work. Missing configuration disables API controls explicitly. See [Google Meet setup and limitations](docs/MEET.md). Connector behavior was tested with a loopback HTTP fixture, not a real Google account.
 

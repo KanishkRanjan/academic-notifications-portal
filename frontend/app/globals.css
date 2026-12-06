@@ -2300,3 +2300,17 @@ pre {
 .meeting-actions {display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;}
 .meeting-conference {border-top:1px solid var(--border);padding-top:18px;margin-top:20px;}
 .meeting-conference strong {overflow-wrap:anywhere;}
+
+.upload-status {padding:18px;border:1px solid var(--border);border-radius:14px;margin:12px 0;background:#fff;min-width:0;}
+.upload-status-heading {display:flex;align-items:center;flex-wrap:wrap;gap:10px;}
+.upload-status-heading strong {overflow-wrap:anywhere;}
+.upload-status-actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;}
+.upload-status-actions .button {font-size:12px;}
+
+.pdf-reader {background:#f4f1fa;border:1px solid var(--border);border-radius:14px;padding:16px;min-width:0;overflow:hidden;}
+.pdf-reader-toolbar {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;}
+.pdf-reader-toolbar strong {overflow-wrap:anywhere;}
+.pdf-reader-toolbar>div {display:flex;flex-wrap:wrap;align-items:center;gap:10px;}
+.pdf-reader-toolbar .button {font-size:12px;padding:8px 12px;}
+.pdf-reader canvas {display:block;max-width:100%;height:auto;margin:0 auto;background:#fff;border-radius:4px;}
+.pdf-page-text {margin-top:14px;font-size:13px;overflow-wrap:anywhere;}

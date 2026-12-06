@@ -356,6 +356,18 @@ def handle(request, route):
     if len(parts) == 2 and parts[0] == "files" and method == "GET":
         return files.download(request.user, get_object_or_404(Upload, pk=parts[1]))
     signed_in(request)
+    if len(parts) == 3 and parts[0] == "files" and parts[2] in {"status", "retry", "remove"}:
+        upload = get_object_or_404(Upload, pk=parts[1])
+        if parts[2] == "status" and method == "GET":
+            return Response(files.status(request.user, upload))
+        if method == "POST" and parts[2] in {"retry", "remove"}:
+            if data != {}:
+                raise ValidationError("This action accepts no file status supplied by the client.")
+            if parts[2] == "retry":
+                files.retry(request.user, upload)
+            else:
+                files.remove(request.user, upload)
+            return Response({"ok": True})
     if route == "password" and method == "POST":
         parsed = academic_api.PasswordInput(data=data)
         parsed.is_valid(raise_exception=True)

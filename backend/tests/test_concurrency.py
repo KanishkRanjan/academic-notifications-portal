@@ -197,3 +197,31 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(len(set(ids)), 1)
         self.assertEqual(Meeting.objects.count(), 1)
         self.assertEqual(Meeting.objects.get().audience.count(), 2)
+
+    def test_concurrent_scan_workers_claim_each_upload_once(self):
+        import tempfile
+        import sys
+        from pathlib import Path
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from portal import files, upload_scanning
+        from portal.models import FormVersion, Upload
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scanner = root / "scanner"
+            scanner.write_text(
+                "#!" + sys.executable + "\nimport time\ntime.sleep(0.2)\nraise SystemExit(0)\n"
+            )
+            scanner.chmod(0o700)
+            with override_settings(PRIVATE_STORAGE=root, UPLOAD_SCAN_COMMAND=str(scanner)):
+                files.store(
+                    User.objects.get(username="student"),
+                    SimpleUploadedFile("scan.pdf", b"%PDF-1.4\nsynthetic"),
+                    form_version=FormVersion.objects.first(),
+                )
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    result = list(pool.map(self.worker, [upload_scanning.process_one] * 3))
+                self.assertEqual(result.count(True), 1)
+                upload = Upload.objects.get()
+                self.assertEqual(upload.scan_attempts, 1)
+                self.assertEqual(upload.scan, "clean")

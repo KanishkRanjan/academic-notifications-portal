@@ -48,7 +48,7 @@ BuzzForm builder-core supplies immutable field insertion, removal and ordering. 
 
 The stored portal schema has `fields`, each containing `id`, `type`, `label`, `required` and optional `options`. The server rejects unknown keys/types and unexpected response fields. It validates choices, finite numbers, dates, checkbox values, required answers and file ownership. Published versions retain their schema, eligibility and responses. Default policy allows one response; the backend also supports editable responses with revisions.
 
-Uploads use UUID storage names outside web roots. Public post files and private response files use different authorization paths. Uploaded files are validated and quarantined. Only a configured scanner can mark them clean. PDFs currently use browser-native preview, not PDF.js.
+Uploads use UUID storage names outside web roots. Public post files and private response files use different authorization paths. Uploaded files are validated and quarantined. Only a configured scanner can mark them clean. `upload_scanning.py` claims pending uploads with PostgreSQL locks and performs size/digest checks before and after the external scan. Downloads serve those verified bytes. Scanner errors retry with backoff while blocking access; rejection cannot be manually overridden. Draft removal retains the upload record and bytes. See [upload operations](UPLOADS.md). PDF.js now renders public post PDFs using locally bundled worker/font/CMap/codec assets. The component renders one bounded canvas page at a time, supplies readable page text and retains a direct-file fallback.
 
 ## Poll privacy
 
