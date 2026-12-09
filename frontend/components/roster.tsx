@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { z } from "zod";
+import { usePortalTab } from "../lib/portal-location";
 import { api } from "../lib/api";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 import {
@@ -106,9 +107,12 @@ export function RosterManager({
   data: AcademicData;
   changed: () => Promise<void>;
 }) {
-  const [mode, setMode] = useState<"individual" | "annual" | "scheduled">(
+  const [mode, setMode] = usePortalTab(
+    "progression",
+    ["individual", "annual", "scheduled"] as const,
     "individual",
   );
+
   const [studentId, setStudentId] = useState(0);
   const [batch, setBatch] = useState(0);
   const [status, setStatus] = useState<Outcome>("active");

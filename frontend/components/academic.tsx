@@ -9,6 +9,7 @@ import {
   type WorkspaceStart,
   errorMessage,
 } from "../lib/academic";
+import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { RosterManager } from "./roster";
@@ -79,7 +80,9 @@ export function AcademicAdmin({
       allowed: boolean;
     }[]
   ).filter((item) => item.allowed);
-  const [tab, setTab] = useState<z.infer<typeof tabSchema>>(
+  const [tab, setTab] = usePortalTab(
+    "tab",
+    tabSchema.options,
     can("accounts.provision")
       ? "students"
       : can("academic.manage")
@@ -117,7 +120,7 @@ export function AcademicAdmin({
           label="Academic administration"
           items={tabs}
           selected={current}
-          onSelect={setTab}
+          onSelect={(next) => setTab(next, ["onboarding", "progression"])}
         >
           {error ? (
             <LoadError message={error} retry={() => void load()} />

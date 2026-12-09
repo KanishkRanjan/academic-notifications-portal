@@ -9,7 +9,7 @@ CAPABILITIES = frozenset(
 )
 CAPABILITIES = (
     CAPABILITIES
-    | {"academic.manage", "accounts.provision", "accounts.recover"}
+    | {"academic.manage", "accounts.provision", "accounts.recover", "announcement.topics.manage"}
     | {
         f"content.{kind}.{action}"
         for kind in ("general", "subject", "exam", "policy", "timetable")
@@ -20,6 +20,7 @@ CAPABILITIES = (
 GLOBAL_ONLY = frozenset(
     {
         "academic.manage",
+        "announcement.topics.manage",
         "accounts.provision",
         "accounts.recover",
         "roles.manage",

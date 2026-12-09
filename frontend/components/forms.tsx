@@ -264,7 +264,7 @@ export function FormBuilder({
 }: {
   session: Session;
   initial?: PortalForm;
-  saved: () => void;
+  saved: (version: number) => void;
 }) {
   const areas = session.areas.filter((a) =>
     a.permissions.includes("form.manage"),
@@ -517,10 +517,7 @@ export function FormBuilder({
                   ...(initial ? { form_id: initial.id } : {}),
                 },
               );
-              setMessage(
-                `Draft version saved. Return to Forms workspace to publish version ${result.version_id}.`,
-              );
-              saved();
+              saved(result.version_id);
             } catch (e) {
               setMessage(e instanceof Error ? e.message : "Save failed.");
             } finally {

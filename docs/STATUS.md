@@ -28,6 +28,14 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- URL navigation and drafts. Chromium at 1280 and 390 px verified Back, Forward, and reload across public pages, academic tabs, reports, the publishing editor, and saved drafts. A saved exam draft reopened at its revision. Staff form versions and student form responses reopened from their URLs. The PostgreSQL suite ran 145 tests with two optional scanner cases skipped. TypeScript and the production build passed.
+
+- White page surfaces and borderless post reading verified in Chromium at 1280 and 390 px across the overview, announcements, examinations, policies, and post detail.
+
+- The Workspace hamburger button opens topic management in a dialog. Chromium verified keyboard opening, focus return on Escape, phone layout, and the full add-topic and publish flow. The production build passed.
+
+- Announcement topic management. Staff with the college-wide `announcement.topics.manage` permission can add topics from Announcements in Workspace. Migration `0020_managed_announcement_topics` preserved the three original topic slugs. Chromium created a topic, selected it on a draft, published it, and filtered to the post as a guest on a phone-sized viewport.
+
 - Announcement topics and dedicated pages. Chromium verified the public Announcements, Examinations, and Policies URLs, combined topic and search filters after refresh, return from an announcement with browser Back, and direct links to staff publication views at 1280 and 390 px. A revised topic list stayed on the draft while the published announcement kept its original topics. Migration `0019_announcement_revision_topics` was applied locally.
 
 - Publishing workspace categories. Chromium at 1280 and 390 px verified separate content tabs, publication status filtering, return from Form studio, and the dedicated timetable path. A browser-created exam draft appeared under Exams → Unpublished. The PostgreSQL suite ran 142 tests with two optional scanner tests skipped, and TypeScript and the production build passed.

@@ -112,6 +112,33 @@ class PortalTests(TestCase):
         self.assertTrue(Recipient.objects.filter(revision=first, user=self.student).exists())
         self.assertTrue(Recipient.objects.filter(revision=draft, user=self.student).exists())
 
+    def test_management_can_create_topics_for_published_announcements(self):
+        payload = {"label": "Alumni events"}
+        publisher = self.client_for(self.publisher)
+        self.assertEqual(
+            publisher.post("/api/announcement-topics", payload, content_type="application/json").status_code,
+            403,
+        )
+
+        owner = self.client_for(self.owner)
+        created = owner.post("/api/announcement-topics", payload, content_type="application/json")
+        self.assertEqual(created.status_code, 201, created.json())
+        self.assertEqual(created.json(), {"id": "alumni-events", **payload})
+        self.assertEqual(
+            owner.post(
+                "/api/announcement-topics", {"label": "ALUMNI EVENTS"}, content_type="application/json"
+            ).status_code,
+            400,
+        )
+        self.assertIn(created.json(), Client().get("/api/session").json()["announcement_topics"])
+        self.assertFalse(Client().get("/api/session").json()["can_manage_announcement_topics"])
+
+        revision = self.create_revision(topics=["alumni-events"])
+        publishing.transition(self.publisher, revision, "publish")
+        result = Client().get("/api/public/posts?topic=alumni-events").json()
+        self.assertEqual([post["revision_id"] for post in result], [revision.pk])
+        self.assertEqual(result[0]["topics"], [created.json()])
+
     def test_topic_selection_rejects_unknown_topics_and_non_announcement_posts(self):
         staff = self.client_for(self.owner)
         payload = {

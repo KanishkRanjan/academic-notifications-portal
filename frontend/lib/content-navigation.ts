@@ -10,6 +10,35 @@ export function publicSection(path: string) {
   );
 }
 
+export const portalPaths = {
+  overview: "/",
+  ...publicSections,
+  subject: "/subject-updates",
+  timetable: "/class-card",
+  forms: "/forms",
+  polls: "/polls",
+  meetings: "/meetings",
+  inbox: "/inbox",
+  workspace: "/workspace",
+  builder: "/form-studio",
+  access: "/permissions",
+  roster: "/academic-administration",
+  preferences: "/preferences",
+  reports: "/reports",
+} as const;
+
+export type View = keyof typeof portalPaths;
+
+export function portalView(path: string, params: URLSearchParams): View {
+  if (workspaceLocation(path)) return "workspace";
+  if (path === "/" && params.has("meet")) return "meetings";
+  return (
+    (Object.keys(portalPaths) as View[]).find(
+      (view) => portalPaths[view] === path,
+    ) ?? "overview"
+  );
+}
+
 export const workspaceTypes = [
   { id: "general", label: "Announcements", slug: "announcements" },
   { id: "exam", label: "Examinations", slug: "examinations" },

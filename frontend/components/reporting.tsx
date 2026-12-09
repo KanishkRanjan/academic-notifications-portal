@@ -12,6 +12,7 @@ import {
   pollReportSchema,
   type Management,
 } from "../lib/management";
+import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { ManagementControls } from "./management-controls";
 const tabs = z.enum(["content", "polls", "delivery", "controls"]);
@@ -25,7 +26,7 @@ export function Reports({
   const [data, setData] = useState<Management | null>(null);
   const [generation, setGeneration] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [tab, setTab] = useState<z.infer<typeof tabs>>("content");
+  const [tab, setTab] = usePortalTab("tab", tabs.options, "content");
   const [message, setMessage] = useState("");
   const can = (c: string) =>
     session.areas.some((a) => a.permissions.includes(c));

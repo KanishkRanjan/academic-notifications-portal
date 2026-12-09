@@ -4,6 +4,7 @@ import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { onboardingSchema } from "../lib/onboarding";
+import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { groupedOptions, Picker, singleValue } from "./picker";
 import { StudentGroupSetup } from "./student-groups";
@@ -15,7 +16,7 @@ export function AccountOnboarding({
   data: AcademicData;
   changed: () => Promise<void>;
 }) {
-  const [tab, setTab] = useState<z.infer<typeof tabSchema>>("groups");
+  const [tab, setTab] = usePortalTab("onboarding", tabSchema.options, "groups");
   const [records, setRecords] = useState<z.infer<
     typeof onboardingSchema
   > | null>(null);

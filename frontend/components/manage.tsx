@@ -10,9 +10,12 @@ import {
   ShieldCheck,
   Users,
   Download,
+  Menu,
+  X,
 } from "lucide-react";
 import {
   api,
+  announcementTopicSchema,
   contentAllowed,
   okSchema,
   postSchema,
@@ -27,9 +30,14 @@ import {
 } from "../lib/api";
 
 import { areaOptions, groupedOptions, Picker, singleValue } from "./picker";
-import { LoadError, SectionTabs } from "./interaction";
+import { Dialog, LoadError, SectionTabs } from "./interaction";
 import { UploadStatus } from "./uploads";
-import type { WorkspaceStart } from "../lib/academic";
+import {
+  routeId,
+  updatePortalLocation,
+  updatePortalParams,
+  usePortalLocation,
+} from "../lib/portal-location";
 import {
   workspaceLocation,
   workspacePath,
@@ -53,10 +61,8 @@ export function Workspace({
   session,
   changed,
   build,
-  initial = { type: "new" },
 }: {
   session: Session;
-  initial?: WorkspaceStart;
   changed: () => void;
   build: (form?: PortalForm) => void;
 }) {
@@ -74,36 +80,34 @@ export function Workspace({
     published: [],
     forms: [],
   });
-  const [open, setOpen] = useState(
-    initial.type === "targeted" || initial.type === "revision",
-  );
-  const [title, setTitle] = useState(
-    initial.type === "revision" ? initial.post.title : "",
-  );
-  const [body, setBody] = useState(
-    initial.type === "revision" ? initial.post.body : "",
-  );
+  const { pathname, params } = usePortalLocation();
+  const selection = workspaceLocation(pathname);
+  const category =
+    selection?.category ?? workspaceType(availableKinds[0] ?? "general");
+  const publication = selection?.publication ?? "drafts";
+  const composeMode = params.get("compose");
+  const editId = routeId(params, "edit");
+  const requestedArea = routeId(params, "area");
+  const requestedKind = params.get("type");
+  const draftId = routeId(params, "draft");
+  const editingPost = editId
+    ? workspace.published.find(
+        (post) => post.id === editId && post.kind === category,
+      )
+    : undefined;
+  const editorKey = editId
+    ? `edit:${category}:${editId}`
+    : composeMode
+      ? `compose:${category}:${composeMode}`
+      : "";
+  const [loadedEditor, setLoadedEditor] = useState("");
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const open = !!editorKey && editorKey === loadedEditor;
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
   const [summary, setSummary] = useState("");
-  const [kind, setKind] = useState(
-    initial.type === "revision"
-      ? initial.post.kind
-      : initial.type === "targeted"
-        ? initial.kind
-        : (availableKinds[0] ?? "general"),
-  );
-  const [area, setArea] = useState(
-    initial.type === "revision"
-      ? initial.post.area_id
-      : initial.type === "targeted"
-        ? initial.areaId
-        : kind === "timetable"
-          ? 0
-          : (areasFor(kind)[0]?.id ?? 0),
-  );
-  const [category, setCategory] = useState<WorkspaceType>(
-    initial.type === "forms" ? "forms" : workspaceType(kind),
-  );
-  const [publication, setPublication] = useState<PublicationStatus>("drafts");
+  const [kind, setKind] = useState("general");
+  const [area, setArea] = useState(0);
   const revisions = workspace.drafts.filter((post) => post.kind === category);
   const published = workspace.published.filter(
     (post) => post.kind === category,
@@ -112,62 +116,46 @@ export function Workspace({
     (form) => form.published === (publication === "published"),
   );
   const editorKinds = kind === "timetable" ? ["timetable"] : availableKinds;
-  const [topics, setTopics] = useState<string[]>(
-    initial.type === "revision"
-      ? initial.post.topics.map((topic) => topic.id)
-      : [],
+  const [topics, setTopics] = useState<string[]>([]);
+  const [availableTopics, setAvailableTopics] = useState(
+    session.announcement_topics,
   );
-  const initialCategory = useRef(category);
-
+  const [topicName, setTopicName] = useState("");
+  const [topicError, setTopicError] = useState("");
+  const [addingTopic, setAddingTopic] = useState(false);
+  useEffect(
+    () => setAvailableTopics(session.announcement_topics),
+    [session.announcement_topics],
+  );
+  const [topicManagerOpen, setTopicManagerOpen] = useState(false);
+  const [topicStatus, setTopicStatus] = useState("");
+  const topicMenu = useRef<HTMLButtonElement>(null);
+  const showTopicMenu =
+    category === "general" && session.can_manage_announcement_topics;
+  function closeTopicManager() {
+    setTopicManagerOpen(false);
+    requestAnimationFrame(() => topicMenu.current?.focus());
+  }
   useEffect(() => {
-    function readWorkspaceLocation() {
-      const selection = workspaceLocation(window.location.pathname);
-      if (selection) {
-        setCategory(selection.category);
-        setPublication(selection.publication);
-      }
-    }
     if (window.location.pathname === "/workspace") {
-      window.history.replaceState(
-        window.history.state,
-        "",
-        workspacePath(initialCategory.current, "drafts"),
-      );
+      const url = new URL(window.location.href);
+      url.pathname = workspacePath(category, "drafts");
+      updatePortalLocation(url, true);
     }
-    readWorkspaceLocation();
-    function onPopState() {
-      if (!workspaceLocation(window.location.pathname)) return;
-      readWorkspaceLocation();
-      setOpen(false);
-    }
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [category]);
 
   function showWorkspace(
     nextCategory: WorkspaceType,
     nextPublication: PublicationStatus,
   ) {
-    setCategory(nextCategory);
-    setPublication(nextPublication);
-    const path = workspacePath(nextCategory, nextPublication);
-    if (window.location.pathname !== path)
-      window.history.pushState(window.history.state, "", path);
+    updatePortalLocation(workspacePath(nextCategory, nextPublication));
   }
-  const [mandatory, setMandatory] = useState(
-    initial.type === "revision" && initial.post.mandatory,
-  );
+  const [mandatory, setMandatory] = useState(false);
   const [reason, setReason] = useState("");
-  const [ack, setAck] = useState(
-    initial.type === "revision" && initial.post.acknowledgement,
-  );
+  const [ack, setAck] = useState(false);
   const [effective, setEffective] = useState("");
-  const [links, setLinks] = useState(
-    initial.type === "revision" ? initial.post.links.join("\n") : "",
-  );
-  const [itemId, setItemId] = useState<number | null>(
-    initial.type === "revision" ? initial.post.id : null,
-  );
+  const [links, setLinks] = useState("");
+  const itemId = editingPost?.id ?? null;
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
   const [draftError, setDraftError] = useState("");
@@ -183,44 +171,75 @@ export function Workspace({
     );
   const canWrite = availableKinds.includes(category);
   const writableAreas = areasFor(kind);
-  function beginRevision(post: Detail) {
-    showWorkspace(workspaceType(post.kind), publication);
-    setTopics(post.topics.map((topic) => topic.id));
-    setItemId(post.id);
-    setTitle(post.title);
-    setBody(post.body);
-    setKind(post.kind);
-    setArea(post.area_id);
-    setLinks(post.links.join("\n"));
-    setAck(post.acknowledgement);
-    setMandatory(post.mandatory);
+  const editorKind =
+    composeMode === "new" &&
+    requestedKind &&
+    availableKinds.includes(requestedKind)
+      ? requestedKind
+      : category;
+  const initialAreas = areasFor(editorKind);
+  const editorArea =
+    editingPost?.area_id ??
+    (initialAreas.some((item) => item.id === requestedArea)
+      ? requestedArea
+      : composeMode === "targeted"
+        ? null
+        : (initialAreas[0]?.id ?? null));
+  const editorAllowed = Boolean(
+    editorArea &&
+    initialAreas.some((item) => item.id === editorArea) &&
+    (editId
+      ? editingPost
+      : composeMode === "targeted"
+        ? category === "subject" || category === "timetable"
+        : composeMode === "new" && availableKinds.includes(editorKind)),
+  );
+
+  useEffect(() => {
+    if (!editorKey) {
+      setLoadedEditor("");
+      return;
+    }
+    if (!editorAllowed || editorKey === loadedEditor) return;
+    setKind(editorKind);
+    setArea(editorArea ?? 0);
+    setTitle(editingPost?.title ?? "");
+    setBody(editingPost?.body ?? "");
+    setTopics(editingPost?.topics.map((topic) => topic.id) ?? []);
+    setLinks(editingPost?.links.join("\n") ?? "");
+    setAck(editingPost?.acknowledgement ?? false);
+    setMandatory(editingPost?.mandatory ?? false);
     setReason("");
     setSummary("");
     setEffective("");
-    setOpen(true);
     setDraftError("");
     setMessage("");
+    setLoadedEditor(editorKey);
+  }, [
+    editorAllowed,
+    editorArea,
+    editingPost,
+    editorKey,
+    loadedEditor,
+    editorKind,
+  ]);
+
+  function beginRevision(post: Detail) {
+    updatePortalLocation(
+      `${workspacePath(workspaceType(post.kind), "published")}?edit=${post.id}`,
+    );
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-  function newUpdate() {
-    setKind(category);
-    setTopics([]);
-    setArea(areasFor(category)[0]?.id ?? 0);
-    setItemId(null);
-    setTitle("");
-    setBody("");
-    setSummary("");
-    setLinks("");
-    setAck(false);
-    setMandatory(false);
-    setReason("");
-    setEffective("");
-    setOpen(true);
-    setDraftError("");
-    setMessage("");
-  }
+
+  useEffect(() => {
+    if (draftId)
+      document
+        .getElementById(`workspace-draft-${draftId}`)
+        ?.scrollIntoView({ block: "nearest" });
+  }, [draftId, workspace]);
   async function refresh() {
     setWorkspace(await api("workspace", schema));
+    setWorkspaceReady(true);
   }
   async function reload() {
     setLoadError("");
@@ -236,6 +255,8 @@ export function Workspace({
   async function transition(id: number, action: string) {
     try {
       await api(`revisions/${id}/${action}`, okSchema, {});
+      if (action === "publish" && draftId === id)
+        updatePortalParams({ draft: null }, true);
       setMessage("Revision updated.");
       await refresh();
       changed();
@@ -252,25 +273,54 @@ export function Workspace({
             Draft, review, and publish updates for the right audience.
           </p>
         </div>
-        {(canWrite || open || category === "forms") && (
-          <button
-            ref={editorToggle}
-            className="button primary"
-            disabled={saving}
-            onClick={() => {
-              if (open) setOpen(false);
-              else if (category === "forms") build();
-              else newUpdate();
-            }}
-          >
-            <Plus size={17} />
-            {open
-              ? "Close editor"
-              : category === "forms"
-                ? "New form"
-                : "New update"}
-          </button>
-        )}
+        <div className="workspace-heading-actions">
+          {(canWrite || open || category === "forms") && (
+            <button
+              ref={editorToggle}
+              className="button primary"
+              disabled={saving}
+              onClick={() => {
+                if (open)
+                  updatePortalParams(
+                    { compose: null, edit: null, type: null, area: null },
+                    true,
+                  );
+                else if (category === "forms") build();
+                else
+                  updatePortalParams({
+                    compose: "new",
+                    draft: null,
+                    type: null,
+                    area: null,
+                  });
+              }}
+            >
+              <Plus size={17} />
+              {open
+                ? "Close editor"
+                : category === "forms"
+                  ? "New form"
+                  : "New update"}
+            </button>
+          )}
+          {showTopicMenu && (
+            <button
+              ref={topicMenu}
+              type="button"
+              className="button workspace-topic-menu"
+              aria-label="Manage announcement topics"
+              aria-haspopup="dialog"
+              title="Manage announcement topics"
+              onClick={() => {
+                setTopicStatus("");
+                setTopicError("");
+                setTopicManagerOpen(true);
+              }}
+            >
+              <Menu size={20} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
       {message && (
         <p role="status" className="notice">
@@ -279,6 +329,92 @@ export function Workspace({
       )}
       {loadError && (
         <LoadError message={loadError} retry={() => void reload()} />
+      )}
+      {showTopicMenu && topicManagerOpen && (
+        <Dialog
+          heading="workspace-topics-heading"
+          onDismiss={closeTopicManager}
+          dismissOnBackdrop
+        >
+          <button
+            type="button"
+            className="icon-button modal-close"
+            aria-label="Close topic manager"
+            onClick={closeTopicManager}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+          <h2 id="workspace-topics-heading">Announcement topics</h2>
+          <form
+            className="editor"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!topicName.trim() || addingTopic) return;
+              setAddingTopic(true);
+              setTopicError("");
+              setTopicStatus("");
+              try {
+                const topic = await api(
+                  "announcement-topics",
+                  announcementTopicSchema,
+                  { label: topicName.trim() },
+                );
+                setAvailableTopics((current) => [...current, topic]);
+                setTopicName("");
+                setTopicStatus(
+                  `${topic.label} is now available in announcements.`,
+                );
+                changed();
+              } catch (error) {
+                setTopicError(errorText(error));
+              } finally {
+                setAddingTopic(false);
+              }
+            }}
+          >
+            <div
+              className="topic-filters"
+              aria-label="Existing announcement topics"
+            >
+              {availableTopics.map((topic) => (
+                <span key={topic.id} className="badge">
+                  {topic.label}
+                </span>
+              ))}
+            </div>
+            <label className="field">
+              New topic name
+              <input
+                data-initial-focus
+                value={topicName}
+                onChange={(event) => setTopicName(event.target.value)}
+                maxLength={60}
+                required
+              />
+            </label>
+            {topicStatus && (
+              <p role="status" className="notice">
+                {topicStatus}
+              </p>
+            )}
+            {topicError && (
+              <p role="alert" className="error">
+                {topicError}
+              </p>
+            )}
+            <button
+              className="button primary"
+              disabled={addingTopic || !topicName.trim()}
+            >
+              Add topic
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {editorKey && !open && workspaceReady && !editorAllowed && (
+        <p className="notice" role="status">
+          This editor is unavailable. Check your publishing permissions.
+        </p>
       )}
       {open && (
         <form
@@ -313,13 +449,15 @@ export function Workspace({
                   ...(itemId ? { item_id: itemId } : {}),
                 },
               );
-              showWorkspace(workspaceType(kind), "drafts");
+              updatePortalLocation(
+                `${workspacePath(workspaceType(kind), "drafts")}?draft=${result.revision_id}`,
+                true,
+              );
               setMessage(
                 kind === "policy"
                   ? "Policy draft saved. Use Attach file on the draft to add documents."
                   : `Draft revision ${result.revision_id} saved.`,
               );
-              setOpen(false);
               void reload();
               requestAnimationFrame(() => editorToggle.current?.focus());
             } catch (e) {
@@ -346,9 +484,9 @@ export function Workspace({
                 onChange={(e) => {
                   const next = e.target.value;
                   setKind(next);
-                  setArea(
-                    next === "timetable" ? 0 : (areasFor(next)[0]?.id ?? 0),
-                  );
+                  setArea(areasFor(next)[0]?.id ?? 0);
+                  if (composeMode === "new")
+                    updatePortalParams({ type: next, area: null }, true);
                 }}
               >
                 {editorKinds.map((v) => (
@@ -360,17 +498,21 @@ export function Workspace({
               label="Audience & area"
               nodes={areaOptions(writableAreas)}
               selected={singleValue(area)}
-              onChange={([id]) => setArea(Number(id))}
+              onChange={([id]) => {
+                setArea(Number(id));
+                if (composeMode === "new")
+                  updatePortalParams({ area: id }, true);
+              }}
               disabled={itemId !== null}
               placeholder={
                 kind === "timetable" ? "Choose a batch" : "Choose an audience"
               }
             />
           </div>
-          {kind === "general" && !!session.announcement_topics.length && (
+          {kind === "general" && !!availableTopics.length && (
             <fieldset className="announcement-topic-fields">
               <legend>Announcement topics (optional)</legend>
-              {session.announcement_topics.map((topic) => (
+              {availableTopics.map((topic) => (
                 <label className="choice" key={topic.id}>
                   <input
                     type="checkbox"
@@ -481,7 +623,7 @@ export function Workspace({
         selected={category}
         onSelect={(next) => {
           showWorkspace(next, publication);
-          setOpen(false);
+          setTopicManagerOpen(false);
           setMessage("");
         }}
       >
@@ -538,7 +680,11 @@ export function Workspace({
           {category !== "forms" && publication === "drafts" && (
             <div className="stack">
               {revisions.map((r) => (
-                <div className="panel draft-row" key={r.revision_id}>
+                <div
+                  className="panel draft-row"
+                  key={r.revision_id}
+                  id={`workspace-draft-${r.revision_id}`}
+                >
                   <div>
                     <span className="badge purple">{r.state}</span>
                     <h3>{r.title}</h3>
@@ -547,30 +693,54 @@ export function Workspace({
                       {r.author}
                     </p>
                   </div>
-                  <details className="revision-preview">
-                    <summary>Read this revision</summary>
-                    <p className="muted small">Change summary: {r.summary}</p>
-                    <div className="draft-body">{r.body}</div>
-                    {r.links.map((link) => (
-                      <a
-                        className="attachment"
-                        href={link}
-                        target="_blank"
-                        rel="noreferrer"
-                        key={link}
-                      >
-                        {link}
-                      </a>
-                    ))}
-                    {r.attachments.map((file) => (
-                      <UploadStatus
-                        key={file.id}
-                        id={file.id}
-                        removable={r.state === "draft" && allowed(r, "write")}
-                        changed={refresh}
-                      />
-                    ))}
-                  </details>
+                  <div className="revision-preview">
+                    <button
+                      type="button"
+                      className="text-button"
+                      aria-expanded={draftId === r.revision_id}
+                      onClick={() =>
+                        updatePortalParams({
+                          draft:
+                            draftId === r.revision_id
+                              ? null
+                              : String(r.revision_id),
+                        })
+                      }
+                    >
+                      {draftId === r.revision_id
+                        ? "Hide revision"
+                        : "Read this revision"}
+                    </button>
+                    {draftId === r.revision_id && (
+                      <div>
+                        <p className="muted small">
+                          Change summary: {r.summary}
+                        </p>
+                        <div className="draft-body">{r.body}</div>
+                        {r.links.map((link) => (
+                          <a
+                            className="attachment"
+                            href={link}
+                            target="_blank"
+                            rel="noreferrer"
+                            key={link}
+                          >
+                            {link}
+                          </a>
+                        ))}
+                        {r.attachments.map((file) => (
+                          <UploadStatus
+                            key={file.id}
+                            id={file.id}
+                            removable={
+                              r.state === "draft" && allowed(r, "write")
+                            }
+                            changed={refresh}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="draft-actions">
                     {r.state === "draft" &&
                       r.kind === "policy" &&
@@ -653,7 +823,11 @@ export function Workspace({
                 </p>
               )}
               {forms.map((f) => (
-                <div className="panel draft-row" key={f.version_id}>
+                <div
+                  className="panel draft-row"
+                  key={f.version_id}
+                  id={`workspace-draft-${f.version_id}`}
+                >
                   <div>
                     <span className="badge purple">
                       {f.published ? "Published" : "Draft"}

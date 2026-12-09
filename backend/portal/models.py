@@ -305,11 +305,15 @@ class RosterCorrection(models.Model):
     created = models.DateTimeField(default=timezone.now)
 
 
-ANNOUNCEMENT_TOPICS = {
-    "internships": "Internships",
-    "activities": "Activities",
-    "clubs": "Clubs",
-}
+class AnnouncementTopic(models.Model):
+    slug = models.SlugField(max_length=80, unique=True, allow_unicode=True)
+    label = models.CharField(max_length=60)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(models.functions.Lower("label"), name="unique_announcement_topic_label")
+        ]
 
 
 class ContentItem(models.Model):

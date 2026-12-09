@@ -1,5 +1,11 @@
 "use client";
-import { useCallback, useEffect, useState, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  useRef,
+  type MouseEvent,
+} from "react";
 import Image from "next/image";
 import { z } from "zod";
 import {
@@ -44,6 +50,7 @@ import {
   loadSession,
   sessionSchema,
   postSchema,
+  workspaceSchema,
   detailSchema,
   formSchema,
   pollSchema,
@@ -66,25 +73,21 @@ import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
 import { PasswordDialog } from "../components/password";
 import type { WorkspaceStart } from "../lib/academic";
-import { publicSection, publicSections } from "../lib/content-navigation";
+import {
+  portalPaths,
+  portalView,
+  workspacePath,
+  workspaceTypes,
+  type View,
+} from "../lib/content-navigation";
+import {
+  routeId,
+  returnToPortalList,
+  updatePortalLocation,
+  updatePortalParams,
+  usePortalLocation,
+} from "../lib/portal-location";
 
-type View =
-  | "overview"
-  | "general"
-  | "subject"
-  | "exam"
-  | "policy"
-  | "timetable"
-  | "forms"
-  | "polls"
-  | "inbox"
-  | "workspace"
-  | "builder"
-  | "access"
-  | "roster"
-  | "preferences"
-  | "reports"
-  | "meetings";
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "general", label: "Announcements", icon: Megaphone },
@@ -113,7 +116,11 @@ function takeRecoveryLink(): RecoveryMode | null {
       : uid && token
         ? { kind: "reset", uid, token }
         : null;
-  if (mode) window.history.replaceState({}, "", window.location.pathname);
+  if (mode)
+    updatePortalLocation(
+      window.location.pathname + window.location.search,
+      true,
+    );
   return mode;
 }
 
@@ -124,19 +131,28 @@ export default function Portal() {
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
-  const [view, setView] = useState<View>("overview");
-  const [query, setQuery] = useState("");
-  const [areaId, setAreaId] = useState("");
-  const [topicIds, setTopicIds] = useState<string[]>([]);
-  const [detail, setDetail] = useState<Detail | null>(null);
-  const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
-  const [editForm, setEditForm] = useState<PortalForm | undefined>();
+  const { pathname, params } = usePortalLocation();
+  const view = portalView(pathname, params);
+  const query = params.get("q") ?? "";
+  const areaId = params.get("area") ?? "";
+  const topicIds = params.getAll("topic");
+  const postId = routeId(params, "post");
+  const revisionId = routeId(params, "revision");
+  const formVersion =
+    view === "forms" || view === "builder" ? routeId(params, "version") : null;
+  const activeForm =
+    view === "forms"
+      ? forms.find((form) => form.version_id === formVersion)
+      : undefined;
+  const [reading, setReading] = useState<{
+    key: string;
+    post: Detail | null;
+  } | null>(null);
+  const readingKey = postId ? `${postId}:${revisionId ?? "current"}` : "";
+  const detail = reading?.key === readingKey ? reading.post : null;
   const [loginOpen, setLoginOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [recovery, setRecovery] = useState<RecoveryMode | null>(null);
-  const [workspaceStart, setWorkspaceStart] = useState<WorkspaceStart>({
-    type: "new",
-  });
   const mustChangePassword = session?.user?.must_change_password ?? false;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -152,8 +168,16 @@ export default function Portal() {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
     if (mobile)
-      sidebar.current?.querySelector<HTMLButtonElement>("nav button")?.focus();
+      sidebar.current?.querySelector<HTMLAnchorElement>("nav a")?.focus();
   }, [mobile]);
+  useEffect(() => {
+    const onPopState = () => {
+      setError("");
+      setMobile(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   function closeMenu() {
     setMobile(false);
     menuButton.current?.focus();
@@ -222,85 +246,69 @@ export default function Portal() {
   }, [view, session?.user, classCardRetry]);
   const guestViewsRecorded = useRef(new Set<number>());
   const postRequest = useRef(0);
-  const openPost = useCallback(
-    async (id: number, revision?: number, updateLocation = true) => {
-      const requestId = ++postRequest.current;
-      try {
-        const post = await api(
-          `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
-          detailSchema,
-        );
-        if (requestId !== postRequest.current) return;
-        setDetail(post);
-        if (
-          post.kind === "policy" &&
-          !revision &&
-          !post.historical &&
-          supportsOfflinePolicies()
-        ) {
-          void offlinePolicies({ type: "save-policy", id }).catch(() => {});
-        }
-        if (updateLocation) {
-          const current = new URL(window.location.href);
-          const url = new URL(
-            publicSection(current.pathname) ? current.href : "/",
-            current,
-          );
-          url.searchParams.set("post", String(id));
-          if (revision) url.searchParams.set("revision", String(revision));
-          else url.searchParams.delete("revision");
-          if (url.href !== current.href)
-            window.history.pushState(window.history.state, "", url);
-        }
-        const s = await loadSession();
-        if (s.user && !s.user.must_change_password)
-          await api(`revisions/${post.revision_id}/open`, okSchema, {});
-        if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
-          guestViewsRecorded.current.add(post.revision_id);
-          void api(
-            `public/revisions/${post.revision_id}/view`,
-            okSchema,
-            {},
-          ).catch(() => {
-            guestViewsRecorded.current.delete(post.revision_id);
-          });
-        }
-      } catch (e) {
-        if (requestId !== postRequest.current) return;
-        setError(
-          e instanceof Error ? e.message : "Could not open announcement.",
-        );
+  const readPost = useCallback(async (id: number, revision: number | null) => {
+    const requestId = ++postRequest.current;
+    const key = `${id}:${revision ?? "current"}`;
+    try {
+      const post = await api(
+        `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
+        detailSchema,
+      );
+      if (requestId !== postRequest.current) return;
+      setReading({ key, post });
+      if (
+        post.kind === "policy" &&
+        !revision &&
+        !post.historical &&
+        supportsOfflinePolicies()
+      ) {
+        void offlinePolicies({ type: "save-policy", id }).catch(() => {});
       }
-    },
-    [],
-  );
-  useEffect(() => {
-    function readLocation() {
-      const path = window.location.pathname;
-      const params = new URLSearchParams(window.location.search);
-      const next =
-        publicSection(path) ??
-        (path.startsWith("/workspace")
-          ? "workspace"
-          : params.has("meet")
-            ? "meetings"
-            : (window.history.state?.portalView ?? "overview"));
-      postRequest.current++;
-      setView(next);
-      setTopicIds(params.getAll("topic"));
-      setQuery(publicSection(path) ? (params.get("q") ?? "") : "");
-      setAreaId(publicSection(path) ? (params.get("area") ?? "") : "");
-      setDetail(null);
-      setActiveForm(null);
-      if (params.get("post")) {
-        void openPost(
-          Number(params.get("post")),
-          params.has("revision") ? Number(params.get("revision")) : undefined,
-          false,
-        );
+      const s = await loadSession();
+      if (s.user && !s.user.must_change_password)
+        await api(`revisions/${post.revision_id}/open`, okSchema, {});
+      if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
+        guestViewsRecorded.current.add(post.revision_id);
+        void api(
+          `public/revisions/${post.revision_id}/view`,
+          okSchema,
+          {},
+        ).catch(() => {
+          guestViewsRecorded.current.delete(post.revision_id);
+        });
       }
+    } catch (e) {
+      if (requestId !== postRequest.current) return;
+      setReading((current) =>
+        current?.key === key && current.post ? current : { key, post: null },
+      );
+      setError(e instanceof Error ? e.message : "Could not open announcement.");
     }
-    window.addEventListener("popstate", readLocation);
+  }, []);
+
+  function openPost(id: number, revision?: number) {
+    setError("");
+    const previous = Number(window.history.state?.portalBackSteps) || 0;
+    const steps = postId ? (previous ? previous + 1 : undefined) : 1;
+    updatePortalParams(
+      { post: String(id), revision: revision ? String(revision) : null },
+      false,
+      steps,
+    );
+    main.current?.focus();
+    window.scrollTo(0, 0);
+  }
+
+  const userId = session?.user?.id;
+  useEffect(() => {
+    postRequest.current++;
+    setReading(null);
+    if (postId && !loading) void readPost(postId, revisionId);
+    return () => {
+      postRequest.current++;
+    };
+  }, [postId, revisionId, loading, userId, readPost]);
+  useEffect(() => {
     void (async () => {
       try {
         const recoveryMode = takeRecoveryLink();
@@ -312,12 +320,13 @@ export default function Portal() {
           setError(
             "Could not sign in. Use your registered college Google account or contact management.",
           );
-        if (p.has("google-signin")) window.history.replaceState({}, "", "/");
+        if (p.has("google-signin"))
+          updatePortalParams({ "google-signin": null }, true);
         const recoveryToken = new URLSearchParams(
           window.location.hash.slice(1),
         ).get("student_recovery");
         if (recoveryToken) {
-          window.history.replaceState({}, "", "/");
+          updatePortalLocation("/", true);
           const result = await api(
             "student-google/redeem",
             z.object({ url: z.url() }),
@@ -325,15 +334,13 @@ export default function Portal() {
           );
           window.location.assign(result.url);
         }
-        readLocation();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Unable to connect.");
       } finally {
         setLoading(false);
       }
     })();
-    return () => window.removeEventListener("popstate", readLocation);
-  }, [refresh, openPost]);
+  }, [refresh]);
   const currentPolicyId =
     detail?.kind === "policy" && !detail.historical ? detail.id : null;
   useEffect(() => {
@@ -342,26 +349,41 @@ export default function Portal() {
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
   }, [currentPolicyId]);
-  function navigate(next: View) {
-    postRequest.current++;
-    setView(next);
+  function go(destination: string, replace = false) {
     setError("");
-    setDetail(null);
-    setActiveForm(null);
     setMobile(false);
-    setQuery("");
-    setAreaId("");
-    setTopicIds([]);
-    const section =
-      next in publicSections
-        ? publicSections[next as keyof typeof publicSections]
-        : null;
-    window.history.pushState(
-      { portalView: next },
-      "",
-      section ?? (next === "workspace" ? "/workspace" : "/"),
-    );
+    updatePortalLocation(destination, replace);
     main.current?.focus();
+  }
+
+  function followNavigation(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    )
+      return;
+    event.preventDefault();
+    go(event.currentTarget.href);
+  }
+
+  function navigate(next: View) {
+    go(portalPaths[next]);
+  }
+
+  function compose(start: WorkspaceStart) {
+    if (start.type === "revision") {
+      const kind = start.post.kind;
+      const category =
+        workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
+      go(`${workspacePath(category, "published")}?edit=${start.post.id}`);
+    } else if (start.type === "targeted") {
+      go(
+        `${workspacePath(start.kind, "drafts")}?compose=targeted&area=${start.areaId}`,
+      );
+    }
   }
 
   const activeTopics = (session?.announcement_topics ?? []).filter((topic) =>
@@ -369,21 +391,14 @@ export default function Portal() {
   );
 
   function filterTopics(topics: string[]) {
-    setTopicIds(topics);
     const url = new URL(window.location.href);
     url.searchParams.delete("topic");
     for (const topic of topics) url.searchParams.append("topic", topic);
-    if (url.href !== window.location.href)
-      window.history.pushState(window.history.state, "", url);
+    updatePortalLocation(url);
   }
+
   function updateListFilter(key: "q" | "area", value: string) {
-    if (key === "q") setQuery(value);
-    else setAreaId(value);
-    const url = new URL(window.location.href);
-    if (!publicSection(url.pathname)) return;
-    if (value) url.searchParams.set(key, value);
-    else url.searchParams.delete(key);
-    window.history.replaceState(window.history.state, "", url);
+    updatePortalParams({ [key]: value }, true);
   }
 
   const latest = posts.find((p) => p.kind !== "timetable");
@@ -400,7 +415,9 @@ export default function Portal() {
       ["write", "review", "approve", "publish"].some((action) =>
         contentAllowed(a, action),
       ),
-    ) || can("form.manage");
+    ) ||
+    can("form.manage") ||
+    !!session?.can_manage_announcement_topics;
   const filtered = posts.filter(
     (p) =>
       (view === "overview" || view === "inbox" || p.kind === view) &&
@@ -500,44 +517,47 @@ export default function Portal() {
         <div className="nav-label">YOUR CAMPUS</div>
         <nav>
           {navigation.map((n) => (
-            <button
+            <a
               key={n.id}
               aria-current={view === n.id && !detail ? "page" : undefined}
               className={`nav-item ${view === n.id && !detail ? "active" : ""}`}
-              onClick={() => navigate(n.id)}
+              href={portalPaths[n.id]}
+              onClick={followNavigation}
             >
               <n.icon size={19} />
               <span>{n.label}</span>
               {n.id === "policy" && pending.length > 0 && (
                 <span className="nav-count">{pending.length}</span>
               )}
-            </button>
+            </a>
           ))}
         </nav>
         {session?.user && (
           <>
             <div className="nav-label">PERSONAL</div>
-            <button
+            <a
               aria-current={view === "inbox" && !detail ? "page" : undefined}
               className={`nav-item ${view === "inbox" ? "active" : ""}`}
-              onClick={() => navigate("inbox")}
+              href={portalPaths.inbox}
+              onClick={followNavigation}
             >
               <Inbox size={19} />
               <span>Your inbox</span>
               {pending.length > 0 && (
                 <span className="nav-count">{pending.length}</span>
               )}
-            </button>
-            <button
+            </a>
+            <a
               className="nav-item"
               aria-current={
                 view === "preferences" && !detail ? "page" : undefined
               }
-              onClick={() => navigate("preferences")}
+              href={portalPaths.preferences}
+              onClick={followNavigation}
             >
               <Settings2 size={19} />
               Preferences
-            </button>
+            </a>
           </>
         )}
         {(canManagePublishing ||
@@ -551,55 +571,56 @@ export default function Portal() {
             <div className="nav-label">MANAGE</div>
             {canManagePublishing && (
               <>
-                <button
+                <a
                   aria-current={
                     view === "workspace" && !detail ? "page" : undefined
                   }
                   className={`nav-item ${view === "workspace" ? "active" : ""}`}
-                  onClick={() => {
-                    setWorkspaceStart({ type: "new" });
-                    navigate("workspace");
-                  }}
+                  href={portalPaths.workspace}
+                  onClick={followNavigation}
                 >
                   <FileText size={19} />
                   Workspace
-                </button>
+                </a>
               </>
             )}
             {canReport && (
-              <button
+              <a
                 className="nav-item"
                 aria-current={
                   view === "reports" && !detail ? "page" : undefined
                 }
-                onClick={() => navigate("reports")}
+                href={portalPaths.reports}
+                onClick={followNavigation}
               >
                 <BarChart3 size={19} />
                 Reports & controls
-              </button>
+              </a>
             )}
             {can("roles.manage") && (
-              <button
+              <a
                 className="nav-item"
                 aria-current={view === "access" && !detail ? "page" : undefined}
-                onClick={() => navigate("access")}
+                href={portalPaths.access}
+                onClick={followNavigation}
               >
                 <ShieldCheck size={19} />
                 Permissions
-              </button>
+              </a>
             )}
             {(can("roster.manage") ||
               can("academic.manage") ||
               can("accounts.provision") ||
               can("accounts.recover")) && (
-              <button
+              <a
                 className="nav-item"
                 aria-current={view === "roster" && !detail ? "page" : undefined}
-                onClick={() => navigate("roster")}
+                href={portalPaths.roster}
+                onClick={followNavigation}
               >
                 <Users size={19} />
                 Academic administration
-              </button>
+              </a>
             )}
           </>
         )}
@@ -720,7 +741,7 @@ export default function Portal() {
               </button>
             </div>
           )}
-          {loading ? (
+          {loading || (postId && reading?.key !== readingKey) ? (
             <div className="loading">
               <span className="spinner" />
               Opening your campus…
@@ -738,25 +759,31 @@ export default function Portal() {
                     (detail.kind !== "timetable" || a.batch_id !== null) &&
                     contentAllowed(a, "write", detail.kind),
                 )
-                  ? () => {
-                      setWorkspaceStart({ type: "revision", post: detail });
-                      navigate("workspace");
-                    }
+                  ? () => compose({ type: "revision", post: detail })
                   : undefined
               }
               login={() => setLoginOpen(true)}
               back={() => {
-                postRequest.current++;
-                setDetail(null);
+                setError("");
                 const url = new URL(window.location.href);
+                if (view === "overview") {
+                  const section =
+                    detail.kind === "exam" ||
+                    detail.kind === "policy" ||
+                    detail.kind === "subject" ||
+                    detail.kind === "timetable"
+                      ? detail.kind
+                      : "general";
+                  url.pathname = portalPaths[section];
+                }
                 url.searchParams.delete("post");
                 url.searchParams.delete("revision");
-                window.history.pushState(window.history.state, "", url);
+                returnToPortalList(url);
               }}
-              history={(revision) => void openPost(detail.id, revision)}
+              history={(revision) => openPost(detail.id, revision)}
               changed={async () => {
                 await refresh();
-                await openPost(detail.id);
+                await readPost(detail.id, revisionId);
               }}
             />
           ) : privateView && !session?.user ? (
@@ -1074,7 +1101,7 @@ export default function Portal() {
                   <>
                     <button
                       className="text-button back"
-                      onClick={() => setActiveForm(null)}
+                      onClick={() => returnToPortalList("/forms")}
                     >
                       Back to forms
                     </button>
@@ -1086,6 +1113,11 @@ export default function Portal() {
                   </>
                 ) : (
                   <>
+                    {formVersion && (
+                      <p className="notice">
+                        This form version is no longer available to you.
+                      </p>
+                    )}
                     <SectionTitle
                       label="FORMS & RESPONSES"
                       title="A simpler way to respond."
@@ -1094,10 +1126,7 @@ export default function Portal() {
                     {can("form.manage") && (
                       <button
                         className="button primary new-button"
-                        onClick={() => {
-                          setEditForm(undefined);
-                          navigate("builder");
-                        }}
+                        onClick={() => navigate("builder")}
                       >
                         <Plus size={17} />
                         Create a form
@@ -1108,7 +1137,13 @@ export default function Portal() {
                         <button
                           className="panel response-card"
                           key={f.version_id}
-                          onClick={() => setActiveForm(f)}
+                          onClick={() =>
+                            updatePortalLocation(
+                              `/forms?version=${f.version_id}`,
+                              false,
+                              1,
+                            )
+                          }
                         >
                           <span className="quick-icon schedule">
                             <FileText />
@@ -1162,42 +1197,37 @@ export default function Portal() {
               {view === "workspace" && session && (
                 <Workspace
                   session={session}
-                  initial={workspaceStart}
                   changed={() => void refresh()}
-                  build={(form) => {
-                    setEditForm(form);
-                    navigate("builder");
-                  }}
+                  build={(form) =>
+                    go(
+                      form
+                        ? `/form-studio?version=${form.version_id}`
+                        : "/form-studio",
+                    )
+                  }
                 />
               )}
               {view === "builder" && session && (
-                <>
-                  <button
-                    className="button"
-                    onClick={() => {
-                      setWorkspaceStart({ type: "forms" });
-                      navigate("workspace");
-                    }}
-                  >
-                    Back to Forms workspace
-                  </button>
-                  <FormBuilder
-                    key={editForm?.version_id ?? "new"}
-                    initial={editForm}
-                    session={session}
-                    saved={() => void refresh()}
-                  />
-                </>
+                <RoutedFormStudio
+                  key={`${userId}:${formVersion ?? "new"}`}
+                  session={session}
+                  version={formVersion}
+                  back={() => go(workspacePath("forms", "drafts"))}
+                  saved={(version) => {
+                    go(
+                      `${workspacePath("forms", "drafts")}?draft=${version}`,
+                      true,
+                    );
+                    void refresh();
+                  }}
+                />
               )}
               {view === "access" && session && <AccessManager />}
               {view === "roster" && session && (
                 <AcademicAdmin
                   session={session}
                   changed={refresh}
-                  compose={(start) => {
-                    setWorkspaceStart(start);
-                    navigate("workspace");
-                  }}
+                  compose={compose}
                 />
               )}
               {view === "preferences" && session && (
@@ -1227,11 +1257,6 @@ export default function Portal() {
           close={() => setLoginOpen(false)}
           loggedIn={async () => {
             await refresh();
-            if (detail)
-              await openPost(
-                detail.id,
-                detail.historical ? detail.revision_id : undefined,
-              );
             setLoginOpen(false);
             requestAnimationFrame(() => {
               if (document.activeElement === document.body)
@@ -1272,6 +1297,60 @@ export default function Portal() {
     </div>
   );
 }
+function RoutedFormStudio({
+  session,
+  version,
+  back,
+  saved,
+}: {
+  session: Session;
+  version: number | null;
+  back: () => void;
+  saved: (version: number) => void;
+}) {
+  const [form, setForm] = useState<PortalForm>();
+  const [message, setMessage] = useState("");
+  const canManage = session.areas.some((area) =>
+    area.permissions.includes("form.manage"),
+  );
+
+  useEffect(() => {
+    if (!version || !canManage) return;
+    let active = true;
+    void api("workspace", workspaceSchema).then(
+      ({ forms }) => {
+        if (!active) return;
+        const selected = forms.find((item) => item.version_id === version);
+        if (selected) setForm(selected);
+        else setMessage("This form version is unavailable.");
+      },
+      () => {
+        if (active) setMessage("Could not load this form version.");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [version, canManage]);
+
+  return (
+    <>
+      <button className="button" onClick={back}>
+        Back to Forms workspace
+      </button>
+      {!canManage || message ? (
+        <p className="notice" role="status">
+          {message || "You need permission to manage forms."}
+        </p>
+      ) : version && !form ? (
+        <p role="status">Loading form version…</p>
+      ) : (
+        <FormBuilder initial={form} session={session} saved={saved} />
+      )}
+    </>
+  );
+}
+
 function SectionTitle({
   label,
   title,
@@ -1415,7 +1494,7 @@ function PostDetail({
           </div>
         </div>
       )}
-      <article className="panel detail-panel">
+      <article className="detail-panel">
         <div className="post-meta">
           <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
           {post.topics.map((topic) => (

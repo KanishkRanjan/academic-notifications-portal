@@ -97,23 +97,12 @@ class Command(BaseCommand):
             )
             categories[name] = cat
             Area.objects.create(name=name, category=cat, scope=all_scope)
-        from portal.access import CAPABILITIES
+        from portal.access import CAPABILITIES, GLOBAL_ONLY
 
         role = Role.objects.create(
             name="Publishing team",
             rank=10,
-            capabilities=sorted(
-                CAPABILITIES
-                - {
-                    "academic.manage",
-                    "accounts.provision",
-                    "accounts.recover",
-                    "roles.manage",
-                    "roles.assign",
-                    "roster.manage",
-                    "notification.rules.manage",
-                }
-            ),
+            capabilities=sorted(CAPABILITIES - GLOBAL_ONLY),
         )
         Assignment.objects.create(
             user=users["publisher"],

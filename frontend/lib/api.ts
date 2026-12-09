@@ -8,10 +8,14 @@ export const areaSchema = z.object({
   category_id: z.number(),
   permissions: z.array(z.string()),
 });
-const announcementTopicSchema = z.object({ id: z.string(), label: z.string() });
+export const announcementTopicSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+});
 export const sessionSchema = z.object({
   csrf: z.string(),
   google_signin: z.boolean(),
+  can_manage_announcement_topics: z.boolean(),
   announcement_topics: z.array(announcementTopicSchema),
   user: z
     .object({

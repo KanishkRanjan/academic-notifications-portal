@@ -5,7 +5,7 @@
   --accent-dark: var(--brand-700);
   --line: var(--neutral-300);
   --border: var(--line);
-  --canvas: var(--neutral-100);
+  --canvas: var(--neutral-0);
   --radius: var(--corner-radius-12px);
   --control-radius: var(--corner-radius-8px);
   --font-ui: "Mona Sans Variable", system-ui, sans-serif;
@@ -735,9 +735,6 @@ main {
 }
 .back {
   margin-bottom: 20px;
-}
-.detail-panel {
-  padding: 38px;
 }
 .detail-panel h1 {
   font-size: 31px;
@@ -1844,10 +1841,6 @@ pre {
   font-size: 13px;
   color: var(--muted);
 }
-.revision-preview summary {
-  cursor: pointer;
-  font-weight: 600;
-}
 .draft-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2432,4 +2425,18 @@ pre {
 
 .announcement-topic-fields legend {
   padding-inline: 4px;
+}
+
+.workspace-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.button.workspace-topic-menu {
+  width: 44px;
+  height: 44px;
+  justify-content: center;
+  padding: 0;
 }

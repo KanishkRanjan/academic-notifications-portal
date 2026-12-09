@@ -34,7 +34,7 @@ from . import (
     account_domains,
 )
 from .models import (
-    ANNOUNCEMENT_TOPICS,
+    AnnouncementTopic,
     GoogleIdentity,
     Organizer,
     Conference,
@@ -107,6 +107,12 @@ def current_items():
     return ContentItem.objects.filter(withdrawn=False).select_related("area__scope", "area__category")
 
 
+def announcement_topics(request):
+    if not hasattr(request, "_announcement_topics"):
+        request._announcement_topics = dict(AnnouncementTopic.objects.values_list("slug", "label"))
+    return request._announcement_topics
+
+
 def revision_data(revision, request, detail=False):
     item = revision.item
     record = (
@@ -119,7 +125,11 @@ def revision_data(revision, request, detail=False):
         "revision_id": revision.pk,
         "number": revision.number,
         "kind": item.kind,
-        "topics": [{"id": topic, "label": ANNOUNCEMENT_TOPICS[topic]} for topic in revision.topics],
+        "topics": [
+            {"id": topic, "label": label}
+            for topic in revision.topics
+            if (label := announcement_topics(request).get(topic))
+        ],
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
@@ -262,8 +272,10 @@ def handle(request, route):
                 if user.is_authenticated
                 else None,
                 "google_signin": student_signin.configured(),
+                "can_manage_announcement_topics": "announcement.topics.manage"
+                in access.resolve(user, scope=Scope())["permissions"],
                 "announcement_topics": [
-                    {"id": topic, "label": label} for topic, label in ANNOUNCEMENT_TOPICS.items()
+                    {"id": topic, "label": label} for topic, label in announcement_topics(request).items()
                 ],
                 "areas": [
                     {
@@ -578,6 +590,9 @@ def handle(request, route):
             user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
         )
         return Response({"ok": True})
+    if route == "announcement-topics" and method == "POST":
+        topic = publishing.create_announcement_topic(request.user, text(data, "label", 60))
+        return Response({"id": topic.slug, "label": topic.label}, status=201)
     if route == "posts" and method == "POST":
         area = get_object_or_404(Area, pk=number(data.get("area_id")))
         values = {
