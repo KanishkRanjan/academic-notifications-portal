@@ -8,7 +8,7 @@ Django owns PostgreSQL, permissions, publication, recipients, form validation an
 
 Production configuration puts Caddy in front of both servers and serves collected Django static assets. PostgreSQL and Django have no public port in the supplied Compose file. Compose runs migrations and static collection before serving traffic. See [Operations](OPERATIONS.md) for portable deployment and recovery commands and [Status](STATUS.md) for verification.
 
-Portal sections use stable paths. Tabs, filters, post versions, and staff editor and draft selections use URL parameters. Workspace paths identify the content type and publication state. Saved drafts and form versions are restored from the authorized API. Announcement topics are optional metadata on a revision and are independent of its publishing area, recipient snapshot, and notification rules. Student filters use topics from the effective published revision.
+Portal sections use stable paths. Tabs, filters, post versions, and staff editor and draft selections use URL parameters. Workspace paths identify the content type and publication state. Saved drafts and form versions are restored from the authorized API. Announcements and policies share optional categories stored on each revision. A category is independent of the publishing area, recipient snapshot, and notification rules. Student filters use topics from the effective published revision.
 
 ## Identity and audiences
 

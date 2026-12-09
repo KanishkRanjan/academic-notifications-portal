@@ -107,9 +107,9 @@ def create_announcement_topic(actor, label):
     lock_portal()
     slug = slugify(label, allow_unicode=True)
     if not slug:
-        raise ValidationError("Enter a topic name containing letters or numbers.")
+        raise ValidationError("Enter a category name containing letters or numbers.")
     if AnnouncementTopic.objects.filter(Q(slug=slug) | Q(label__iexact=label)).exists():
-        raise ValidationError("A topic with this name already exists.")
+        raise ValidationError("A category with this name already exists.")
     topic = AnnouncementTopic.objects.create(slug=slug, label=label)
     audit(actor, "announcement.topic.create", topic.pk, label)
     return topic
@@ -123,13 +123,13 @@ def write_revision(actor, data, item=None):
     require_content(actor, "write", area, kind)
     topics = data.get("topics", [])
     if not isinstance(topics, list) or any(not isinstance(topic, str) for topic in topics):
-        raise ValidationError("Choose topics from the announcement topic list.")
-    if topics and kind != "general":
-        raise ValidationError("Topics are available for general announcements.")
+        raise ValidationError("Choose categories from the list.")
+    if topics and kind not in {"general", "policy"}:
+        raise ValidationError("Categories are available for announcements and policies.")
     if topics:
         known = list(AnnouncementTopic.objects.filter(slug__in=topics).values_list("slug", flat=True))
         if set(known) != set(topics):
-            raise ValidationError("Choose topics from the announcement topic list.")
+            raise ValidationError("Choose categories from the list.")
         topics = known
     if kind == "timetable" and not area.scope.batch_id:
         raise ValidationError("Choose a batch audience for this class card.")

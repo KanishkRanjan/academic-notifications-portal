@@ -139,7 +139,7 @@ class PortalTests(TestCase):
         self.assertEqual([post["revision_id"] for post in result], [revision.pk])
         self.assertEqual(result[0]["topics"], [created.json()])
 
-    def test_topic_selection_rejects_unknown_topics_and_non_announcement_posts(self):
+    def test_category_selection_rejects_unknown_categories_and_unsupported_content(self):
         staff = self.client_for(self.owner)
         payload = {
             "area_id": self.area.pk,
@@ -165,6 +165,52 @@ class PortalTests(TestCase):
             400,
         )
         self.assertFalse(ContentItem.objects.filter(title="Invalid topics").exists())
+
+    def test_shared_categories_remain_optional_and_follow_policy_revisions(self):
+        topic = publishing.create_announcement_topic(self.owner, "Attendance")
+        notice = self.create_revision(title="Attendance reminder", topics=[topic.slug])
+        publishing.transition(self.publisher, notice, "publish")
+        policy = publishing.write_revision(
+            self.publisher,
+            {
+                "title": "Attendance policy",
+                "body": "The attendance requirements.",
+                "summary": "Categorize policy",
+                "topics": [topic.slug, "activities"],
+                "acknowledgement": True,
+            },
+            self.policy,
+        )
+
+        guest = Client()
+        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=attendance").json(), [])
+        self.assertEqual(guest.get(f"/api/public/posts/{self.policy.pk}").json()["topics"], [])
+
+        publishing.transition(self.publisher, policy, "review")
+        publishing.transition(self.owner, policy, "approve")
+        Revision.objects.filter(pk=policy.pk).update(topics=["activities"])
+        with self.assertRaises(ValidationError):
+            publishing.transition(self.publisher, policy, "publish")
+        Revision.objects.filter(pk=policy.pk).update(topics=policy.topics)
+        publishing.transition(self.publisher, policy, "publish")
+
+        matches = guest.get("/api/public/posts?topic=attendance").json()
+        self.assertEqual({post["revision_id"] for post in matches}, {notice.pk, policy.pk})
+        matches = guest.get(
+            "/api/public/posts?kind=policy&topic=clubs&topic=attendance&q=requirements"
+        ).json()
+        self.assertEqual([post["revision_id"] for post in matches], [policy.pk])
+        self.assertEqual({category["id"] for category in matches[0]["topics"]}, {"attendance", "activities"})
+        historical = guest.get(f"/api/public/posts/{self.policy.pk}?revision={self.rev.pk}").json()
+        self.assertEqual(historical["topics"], [])
+        self.assertIn(
+            notice.pk, [post["revision_id"] for post in guest.get("/api/public/posts?kind=general").json()]
+        )
+        self.assertTrue(
+            any(not post["topics"] for post in guest.get("/api/public/posts?kind=general").json())
+        )
+        self.assertTrue(Recipient.objects.filter(revision=policy, user=self.student).exists())
+        self.assertTrue(Recipient.objects.filter(revision=self.rev, user=self.student).exists())
 
     def test_historical_warning_and_ack_denial(self):
         old = self.policy.revisions.get(number=1)

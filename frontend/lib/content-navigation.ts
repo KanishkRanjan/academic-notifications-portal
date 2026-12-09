@@ -72,3 +72,7 @@ export function workspacePath(
   const slug = workspaceTypes.find((item) => item.id === category)?.slug;
   return `/workspace/${slug}/${publication === "drafts" ? "unpublished" : "published"}`;
 }
+
+export function supportsContentCategories(kind: string) {
+  return kind === "general" || kind === "policy";
+}

@@ -39,6 +39,7 @@ import {
   usePortalLocation,
 } from "../lib/portal-location";
 import {
+  supportsContentCategories,
   workspaceLocation,
   workspacePath,
   workspaceTypes,
@@ -88,7 +89,6 @@ export function Workspace({
   const composeMode = params.get("compose");
   const editId = routeId(params, "edit");
   const requestedArea = routeId(params, "area");
-  const requestedKind = params.get("type");
   const draftId = routeId(params, "draft");
   const editingPost = editId
     ? workspace.published.find(
@@ -106,7 +106,7 @@ export function Workspace({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [summary, setSummary] = useState("");
-  const [kind, setKind] = useState("general");
+  const kind = category;
   const [area, setArea] = useState(0);
   const revisions = workspace.drafts.filter((post) => post.kind === category);
   const published = workspace.published.filter(
@@ -115,7 +115,6 @@ export function Workspace({
   const forms = workspace.forms.filter(
     (form) => form.published === (publication === "published"),
   );
-  const editorKinds = kind === "timetable" ? ["timetable"] : availableKinds;
   const [topics, setTopics] = useState<string[]>([]);
   const [availableTopics, setAvailableTopics] = useState(
     session.announcement_topics,
@@ -131,7 +130,8 @@ export function Workspace({
   const [topicStatus, setTopicStatus] = useState("");
   const topicMenu = useRef<HTMLButtonElement>(null);
   const showTopicMenu =
-    category === "general" && session.can_manage_announcement_topics;
+    supportsContentCategories(category) &&
+    session.can_manage_announcement_topics;
   function closeTopicManager() {
     setTopicManagerOpen(false);
     requestAnimationFrame(() => topicMenu.current?.focus());
@@ -171,13 +171,15 @@ export function Workspace({
     );
   const canWrite = availableKinds.includes(category);
   const writableAreas = areasFor(kind);
-  const editorKind =
-    composeMode === "new" &&
-    requestedKind &&
-    availableKinds.includes(requestedKind)
-      ? requestedKind
-      : category;
-  const initialAreas = areasFor(editorKind);
+  const editorLabel = {
+    general: "announcement",
+    exam: "exam notice",
+    policy: "policy",
+    subject: "subject update",
+    forms: "form",
+    timetable: "class card",
+  }[category];
+  const initialAreas = writableAreas;
   const editorArea =
     editingPost?.area_id ??
     (initialAreas.some((item) => item.id === requestedArea)
@@ -192,7 +194,7 @@ export function Workspace({
       ? editingPost
       : composeMode === "targeted"
         ? category === "subject" || category === "timetable"
-        : composeMode === "new" && availableKinds.includes(editorKind)),
+        : composeMode === "new" && canWrite),
   );
 
   useEffect(() => {
@@ -201,7 +203,6 @@ export function Workspace({
       return;
     }
     if (!editorAllowed || editorKey === loadedEditor) return;
-    setKind(editorKind);
     setArea(editorArea ?? 0);
     setTitle(editingPost?.title ?? "");
     setBody(editingPost?.body ?? "");
@@ -215,14 +216,7 @@ export function Workspace({
     setDraftError("");
     setMessage("");
     setLoadedEditor(editorKey);
-  }, [
-    editorAllowed,
-    editorArea,
-    editingPost,
-    editorKey,
-    loadedEditor,
-    editorKind,
-  ]);
+  }, [editorAllowed, editorArea, editingPost, editorKey, loadedEditor]);
 
   function beginRevision(post: Detail) {
     updatePortalLocation(
@@ -277,7 +271,7 @@ export function Workspace({
           {(canWrite || open || category === "forms") && (
             <button
               ref={editorToggle}
-              className="button primary"
+              className={open ? "button" : "button primary"}
               disabled={saving}
               onClick={() => {
                 if (open)
@@ -295,12 +289,8 @@ export function Workspace({
                   });
               }}
             >
-              <Plus size={17} />
-              {open
-                ? "Close editor"
-                : category === "forms"
-                  ? "New form"
-                  : "New update"}
+              {open ? <X size={17} /> : <Plus size={17} />}
+              {open ? "Close editor" : `New ${editorLabel}`}
             </button>
           )}
           {showTopicMenu && (
@@ -308,9 +298,9 @@ export function Workspace({
               ref={topicMenu}
               type="button"
               className="button workspace-topic-menu"
-              aria-label="Manage announcement topics"
+              aria-label="Manage categories"
               aria-haspopup="dialog"
-              title="Manage announcement topics"
+              title="Manage categories"
               onClick={() => {
                 setTopicStatus("");
                 setTopicError("");
@@ -339,12 +329,12 @@ export function Workspace({
           <button
             type="button"
             className="icon-button modal-close"
-            aria-label="Close topic manager"
+            aria-label="Close category manager"
             onClick={closeTopicManager}
           >
             <X size={20} aria-hidden="true" />
           </button>
-          <h2 id="workspace-topics-heading">Announcement topics</h2>
+          <h2 id="workspace-topics-heading">Categories</h2>
           <form
             className="editor"
             onSubmit={async (event) => {
@@ -362,7 +352,7 @@ export function Workspace({
                 setAvailableTopics((current) => [...current, topic]);
                 setTopicName("");
                 setTopicStatus(
-                  `${topic.label} is now available in announcements.`,
+                  `${topic.label} is now available for announcements and policies.`,
                 );
                 changed();
               } catch (error) {
@@ -372,10 +362,7 @@ export function Workspace({
               }
             }}
           >
-            <div
-              className="topic-filters"
-              aria-label="Existing announcement topics"
-            >
+            <div className="topic-filters" aria-label="Existing categories">
               {availableTopics.map((topic) => (
                 <span key={topic.id} className="badge">
                   {topic.label}
@@ -383,7 +370,7 @@ export function Workspace({
               ))}
             </div>
             <label className="field">
-              New topic name
+              New category name
               <input
                 data-initial-focus
                 value={topicName}
@@ -406,7 +393,7 @@ export function Workspace({
               className="button primary"
               disabled={addingTopic || !topicName.trim()}
             >
-              Add topic
+              Add category
             </button>
           </form>
         </Dialog>
@@ -437,7 +424,7 @@ export function Workspace({
                   body,
                   summary,
                   kind,
-                  topics: kind === "general" ? topics : [],
+                  topics: supportsContentCategories(kind) ? topics : [],
                   area_id: area,
                   mandatory,
                   mandatory_reason: reason,
@@ -467,7 +454,9 @@ export function Workspace({
             }
           }}
         >
-          <h2>{itemId ? "Create the next version" : "New update"}</h2>
+          <h2>
+            {itemId ? `New ${editorLabel} version` : `New ${editorLabel}`}
+          </h2>
           {itemId && (
             <p className="notice">
               The current published version stays in place until this revision
@@ -475,43 +464,22 @@ export function Workspace({
               previous version; attach new files to this draft when needed.
             </p>
           )}
-          <div className="two-columns">
-            <label className="field">
-              Content type
-              <select
-                disabled={itemId !== null || kind === "timetable"}
-                value={kind}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setKind(next);
-                  setArea(areasFor(next)[0]?.id ?? 0);
-                  if (composeMode === "new")
-                    updatePortalParams({ type: next, area: null }, true);
-                }}
-              >
-                {editorKinds.map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-            </label>
-            <Picker
-              label="Audience & area"
-              nodes={areaOptions(writableAreas)}
-              selected={singleValue(area)}
-              onChange={([id]) => {
-                setArea(Number(id));
-                if (composeMode === "new")
-                  updatePortalParams({ area: id }, true);
-              }}
-              disabled={itemId !== null}
-              placeholder={
-                kind === "timetable" ? "Choose a batch" : "Choose an audience"
-              }
-            />
-          </div>
-          {kind === "general" && !!availableTopics.length && (
+          <Picker
+            label="Audience & area"
+            nodes={areaOptions(writableAreas)}
+            selected={singleValue(area)}
+            onChange={([id]) => {
+              setArea(Number(id));
+              if (composeMode === "new") updatePortalParams({ area: id }, true);
+            }}
+            disabled={itemId !== null}
+            placeholder={
+              kind === "timetable" ? "Choose a batch" : "Choose an audience"
+            }
+          />
+          {supportsContentCategories(kind) && !!availableTopics.length && (
             <fieldset className="announcement-topic-fields">
-              <legend>Announcement topics (optional)</legend>
+              <legend>Categories (optional)</legend>
               {availableTopics.map((topic) => (
                 <label className="choice" key={topic.id}>
                   <input

@@ -76,6 +76,7 @@ import type { WorkspaceStart } from "../lib/academic";
 import {
   portalPaths,
   portalView,
+  supportsContentCategories,
   workspacePath,
   workspaceTypes,
   type View,
@@ -386,7 +387,16 @@ export default function Portal() {
     }
   }
 
-  const activeTopics = (session?.announcement_topics ?? []).filter((topic) =>
+  const usesCategories = supportsContentCategories(view);
+  const publishedCategories = new Set(
+    posts
+      .filter((post) => post.kind === view)
+      .flatMap((post) => post.topics.map((topic) => topic.id)),
+  );
+  const availableTopics = (session?.announcement_topics ?? []).filter((topic) =>
+    publishedCategories.has(topic.id),
+  );
+  const activeTopics = availableTopics.filter((topic) =>
     topicIds.includes(topic.id),
   );
 
@@ -421,8 +431,8 @@ export default function Portal() {
   const filtered = posts.filter(
     (p) =>
       (view === "overview" || view === "inbox" || p.kind === view) &&
-      (!areaId || String(p.area_id) === areaId) &&
-      (view !== "general" ||
+      (view === "policy" || !areaId || String(p.area_id) === areaId) &&
+      (!usesCategories ||
         !activeTopics.length ||
         p.topics.some((topic) =>
           activeTopics.some((active) => active.id === topic.id),
@@ -959,73 +969,84 @@ export default function Portal() {
                       <Search size={18} />
                       <input
                         aria-label="Search updates"
-                        placeholder="Search updates…"
+                        placeholder={
+                          view === "policy"
+                            ? "Search policies…"
+                            : "Search updates…"
+                        }
                         value={query}
                         onChange={(e) => updateListFilter("q", e.target.value)}
                       />
                     </label>
-                    <label className="filter-select">
-                      <SlidersHorizontal size={16} />
-                      <select
-                        aria-label="Filter by audience"
-                        value={areaId}
-                        onChange={(e) =>
-                          updateListFilter("area", e.target.value)
-                        }
-                      >
-                        <option value="">All areas</option>
-                        {session?.areas.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {areaLabel(a)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  {view === "general" &&
-                    !!session?.announcement_topics.length && (
-                      <div
-                        className="topic-filters"
-                        role="group"
-                        aria-label="Announcement topics"
-                      >
-                        <button
-                          type="button"
-                          className="topic-chip"
-                          aria-pressed={!activeTopics.length}
-                          onClick={() => filterTopics([])}
+                    {view !== "policy" && (
+                      <label className="filter-select">
+                        <SlidersHorizontal size={16} />
+                        <select
+                          aria-label="Filter by audience"
+                          value={areaId}
+                          onChange={(e) =>
+                            updateListFilter("area", e.target.value)
+                          }
                         >
-                          All topics
-                        </button>
-                        {session.announcement_topics.map((topic) => {
-                          const selected = activeTopics.some(
-                            (active) => active.id === topic.id,
-                          );
-                          return (
-                            <button
-                              key={topic.id}
-                              type="button"
-                              className="topic-chip"
-                              aria-pressed={selected}
-                              onClick={() =>
-                                filterTopics(
-                                  selected
-                                    ? activeTopics
-                                        .filter((item) => item.id !== topic.id)
-                                        .map((item) => item.id)
-                                    : [
-                                        ...activeTopics.map((item) => item.id),
-                                        topic.id,
-                                      ],
-                                )
-                              }
-                            >
-                              {topic.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                          <option value="">All areas</option>
+                          {session?.areas.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {areaLabel(a)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     )}
+                  </div>
+                  {usesCategories && !!availableTopics.length && (
+                    <div
+                      className="topic-filters"
+                      role="group"
+                      aria-label={
+                        view === "policy"
+                          ? "Policy categories"
+                          : "Announcement categories"
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="topic-chip"
+                        aria-pressed={!activeTopics.length}
+                        onClick={() => filterTopics([])}
+                      >
+                        {view === "policy"
+                          ? "All policies"
+                          : "All announcements"}
+                      </button>
+                      {availableTopics.map((topic) => {
+                        const selected = activeTopics.some(
+                          (active) => active.id === topic.id,
+                        );
+                        return (
+                          <button
+                            key={topic.id}
+                            type="button"
+                            className="topic-chip"
+                            aria-pressed={selected}
+                            onClick={() =>
+                              filterTopics(
+                                selected
+                                  ? activeTopics
+                                      .filter((item) => item.id !== topic.id)
+                                      .map((item) => item.id)
+                                  : [
+                                      ...activeTopics.map((item) => item.id),
+                                      topic.id,
+                                    ],
+                              )
+                            }
+                          >
+                            {topic.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <div className="feed-list">
                     {(view === "inbox"
                       ? inbox.filter(
@@ -1048,9 +1069,11 @@ export default function Portal() {
                         <Search size={28} />
                         <h3>No updates found</h3>
                         <p>
-                          {view === "general"
-                            ? "Try a different search, audience, or topic."
-                            : "Try a different search or audience."}
+                          {view === "policy"
+                            ? "Try a different search or category."
+                            : view === "general"
+                              ? "Try a different search, audience, or category."
+                              : "Try a different search or audience."}
                         </p>
                       </div>
                     )}

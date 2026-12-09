@@ -28,6 +28,10 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- Shared categories. Chromium added a category from Policies, published an announcement and a reviewed policy using it, and verified both public filters at 1280 and 390 px. PostgreSQL covered optional categories, matching either selected category, approval integrity, and retained revision history and recipients. The suite ran 146 tests with two optional scanner tests skipped. TypeScript and the production build passed.
+
+- Workspace editors follow their content tabs. Chromium saved an announcement and a policy in their respective unpublished lists, including opening old editor links that requested a different type. The production build passed.
+
 - URL navigation and drafts. Chromium at 1280 and 390 px verified Back, Forward, and reload across public pages, academic tabs, reports, the publishing editor, and saved drafts. A saved exam draft reopened at its revision. Staff form versions and student form responses reopened from their URLs. The PostgreSQL suite ran 145 tests with two optional scanner cases skipped. TypeScript and the production build passed.
 
 - White page surfaces and borderless post reading verified in Chromium at 1280 and 390 px across the overview, announcements, examinations, policies, and post detail.
