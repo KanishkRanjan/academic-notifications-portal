@@ -76,6 +76,11 @@ class MinorInput(StrictInput):
     groups = serializers.ListField(child=serializers.CharField(max_length=40), max_length=20, default=list)
 
 
+class MinorGroupsInput(StrictInput):
+    minor = serializers.IntegerField(min_value=1)
+    groups = serializers.ListField(child=serializers.CharField(max_length=40), min_length=1, max_length=20)
+
+
 class MinorAssignmentInput(StrictInput):
     students = serializers.ListField(
         child=serializers.IntegerField(min_value=1), min_length=1, max_length=2000
@@ -83,6 +88,7 @@ class MinorAssignmentInput(StrictInput):
     minor = serializers.IntegerField(min_value=1)
     group = serializers.IntegerField(min_value=1, allow_null=True, default=None)
     reason = serializers.CharField(max_length=500)
+    complete_groups = serializers.BooleanField(default=False)
 
 
 def require(actor, capability):
@@ -210,7 +216,9 @@ def group_catalogue(data, period, study_year):
     return groups
 
 
-def resolve_candidate(values, student, cohort, data, at, groups):
+def resolve_candidate(values, student, cohort, data, at, groups, backdated):
+    if backdated and student and student.membership_set.filter(cancelled_at=None).exists():
+        raise ValidationError("Use an earlier date only for students without an existing batch placement.")
     old = roster.current_membership(student, at) if student else None
     if student and student.admission_cohort_id != (cohort.pk if cohort else None):
         raise ValidationError("The selected admission year differs from this student's record.")
@@ -332,8 +340,12 @@ def build(actor, data, state, seed):
     at = datetime.fromisoformat(data["at"])
     period = AcademicPeriod.objects.get(pk=data["period"])
     study_year = StudyYear.objects.get(number=data["year"])
-    academic.validate_membership_date(Batch(period=period), at)
     cohort = cohort_for(data)
+    zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
+    start_date = at.astimezone(zone).date()
+    if start_date > period.ends:
+        raise ValidationError("Batch membership must begin by the end of the selected academic period.")
+    backdated = start_date < max(period.starts, timezone.localdate(timezone=zone))
     groups = group_catalogue(data, period, study_year)
     if any(
         batch["id"] is None or any(lab["id"] is None for lab in batch["labs"]) for batch in groups.values()
@@ -372,7 +384,7 @@ def build(actor, data, state, seed):
             if not account_domains.allowed_email(email, "student", state):
                 raise ValidationError("Use an approved student email domain.")
             student = row_student(email, registration)
-            rows.append(resolve_candidate(item, student, cohort, data, at, groups))
+            rows.append(resolve_candidate(item, student, cohort, data, at, groups, backdated))
         except ValidationError as error:
             errors.append({"line": entry.get("line"), "message": " ".join(error.messages)})
     if not errors:
@@ -394,8 +406,6 @@ def preview(actor, data):
     if bool(data.get("cohort")) == bool(data.get("admission_year")):
         raise ValidationError("Select an existing admission year or enter one new year.")
     at = instant(data.get("starts"))
-    if at < timezone.now() - timedelta(minutes=5):
-        raise ValidationError("Choose today or a future date for batch membership to begin.")
     inputs = {key: value for key, value in data.items() if key not in {"starts", "file", "file_type"}}
     inputs["rows"] = rows_from_input(data)
     if len(inputs["rows"]) + len(inputs["students"]) > 2000:
@@ -443,7 +453,7 @@ def confirm(actor, operation_id, reason):
         return {"count": len(result["rows"]), "confirmed": True}
     at = datetime.fromisoformat(data["at"])
     now = timezone.now()
-    if operation.created < now - timedelta(minutes=30) or at < now - timedelta(minutes=5):
+    if operation.created < now - timedelta(minutes=30):
         raise ValidationError("This preview expired. Preview the group setup again.")
     if build(actor, data, state, operation.id.hex) != result:
         raise ValidationError("The roster or group setup changed. Preview the plan again.")
@@ -535,6 +545,8 @@ def directory(actor):
                 "year": year,
                 "batch": placement.batch.name if placement else None,
                 "lab": placement.lab_group.name if placement and placement.lab_group_id else None,
+                "minor_id": minor.minor_id if minor else None,
+                "minor_group_id": minor.group_id if minor else None,
                 "minor": minor.minor.name if minor else None,
                 "minor_group": minor.group.name if minor and minor.group_id else None,
                 "minor_group_pending": bool(minor and not minor.group_id and minor.minor_id in split_minors),
@@ -573,11 +585,29 @@ def create_minor(actor, data):
     access.lock_portal()
     if Minor.objects.filter(name__iexact=data["name"]).exists():
         raise ValidationError("A minor with that name already exists.")
-    if len({name.casefold() for name in data["groups"]}) != len(data["groups"]):
-        raise ValidationError("Use different names for the minor groups.")
     minor = Minor.objects.create(name=data["name"])
-    MinorGroup.objects.bulk_create([MinorGroup(minor=minor, name=name) for name in data["groups"]])
+    add_group_names(minor, data["groups"])
     access.audit(actor, "onboarding.minor.create", minor.pk)
+    return minor
+
+
+def add_group_names(minor, names):
+    existing = {name.casefold() for name in minor.groups.values_list("name", flat=True)}
+    submitted = {name.casefold() for name in names}
+    if len(submitted) != len(names) or submitted & existing:
+        raise ValidationError("Use different names for the minor groups.")
+    MinorGroup.objects.bulk_create([MinorGroup(minor=minor, name=name) for name in names])
+
+
+@transaction.atomic
+def add_minor_groups(actor, data):
+    require(actor, "academic.manage")
+    access.lock_portal()
+    minor = Minor.objects.filter(pk=data["minor"]).first()
+    if minor is None:
+        raise ValidationError("Choose an existing minor.")
+    add_group_names(minor, data["groups"])
+    access.audit(actor, "onboarding.minor.groups.add", minor.pk)
     return minor
 
 
@@ -585,14 +615,24 @@ def create_minor(actor, data):
 def assign_minors(actor, data):
     require(actor, "accounts.provision")
     access.lock_portal()
-    minor = Minor.objects.get(pk=data["minor"])
-    group = MinorGroup.objects.get(pk=data["group"], minor=minor) if data["group"] else None
+    minor = Minor.objects.filter(pk=data["minor"]).first()
+    if minor is None:
+        raise ValidationError("Choose an existing minor.")
+    group = minor.groups.filter(pk=data["group"]).first() if data["group"] else None
+    if data["group"] and group is None:
+        raise ValidationError("Choose a group belonging to the selected minor.")
+    if data.get("complete_groups") and group is None:
+        raise ValidationError("Choose a group for the pending allocations.")
     at = timezone.now()
     students = Student.objects.filter(pk__in=data["students"], user__is_active=True)
     eligible = active_memberships(at).filter(student__in=students, batch__year__number__gte=2)
     if eligible.count() != len(set(data["students"])):
         raise ValidationError("All selected students need an active Year 2 or later placement.")
     for student in students:
+        if data.get("complete_groups"):
+            current = minor_at(student, at)
+            if current is None or current.minor_id != minor.pk or current.group_id:
+                raise ValidationError("Selected students must be awaiting a group in this minor.")
         save_minor(student, minor, group, at)
     access.audit(actor, "onboarding.minor.assign", minor.pk, data["reason"])
     return students.count()

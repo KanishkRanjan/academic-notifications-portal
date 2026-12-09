@@ -83,6 +83,62 @@ class PortalTests(TestCase):
         self.assertEqual(c.get("/api/roster").status_code, 403)
         self.assertEqual(c.get("/api/forms").status_code, 403)
 
+    def test_announcement_topics_filter_only_the_current_published_revision(self):
+        first = self.create_revision(title="Club internship workshop", topics=["clubs", "internships"])
+        publishing.transition(self.publisher, first, "publish")
+        draft = publishing.write_revision(
+            self.publisher,
+            {
+                "area": self.area,
+                "kind": "general",
+                "title": "Club internship workshop",
+                "body": "Updated workshop details.",
+                "summary": "Update topic",
+                "topics": ["activities"],
+            },
+            first.item,
+        )
+        guest = Client()
+        current = guest.get("/api/public/posts?topic=clubs&topic=activities&q=workshop").json()
+        self.assertEqual([entry["revision_id"] for entry in current], [first.pk])
+        self.assertEqual({topic["id"] for topic in current[0]["topics"]}, {"clubs", "internships"})
+        self.assertEqual(guest.get("/api/public/posts?topic=activities").json(), [])
+        publishing.transition(self.publisher, draft, "publish")
+        self.assertEqual(guest.get("/api/public/posts?topic=clubs").json(), [])
+        current = guest.get("/api/public/posts?topic=activities").json()
+        self.assertEqual([entry["revision_id"] for entry in current], [draft.pk])
+        previous = guest.get(f"/api/public/posts/{first.item_id}?revision={first.pk}").json()
+        self.assertEqual({topic["id"] for topic in previous["topics"]}, {"clubs", "internships"})
+        self.assertTrue(Recipient.objects.filter(revision=first, user=self.student).exists())
+        self.assertTrue(Recipient.objects.filter(revision=draft, user=self.student).exists())
+
+    def test_topic_selection_rejects_unknown_topics_and_non_announcement_posts(self):
+        staff = self.client_for(self.owner)
+        payload = {
+            "area_id": self.area.pk,
+            "kind": "general",
+            "title": "Invalid topics",
+            "body": "Body",
+            "summary": "Test",
+        }
+        for topics in (["unknown"], "clubs", [{"id": "clubs"}]):
+            with self.subTest(topics=topics):
+                self.assertEqual(
+                    staff.post(
+                        "/api/posts", {**payload, "topics": topics}, content_type="application/json"
+                    ).status_code,
+                    400,
+                )
+        self.assertEqual(
+            staff.post(
+                "/api/posts",
+                {**payload, "kind": "exam", "topics": ["clubs"]},
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        self.assertFalse(ContentItem.objects.filter(title="Invalid topics").exists())
+
     def test_historical_warning_and_ack_denial(self):
         old = self.policy.revisions.get(number=1)
         result = Client().get(f"/api/public/posts/{self.policy.pk}?revision={old.pk}").json()

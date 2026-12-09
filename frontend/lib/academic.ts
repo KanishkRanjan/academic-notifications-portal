@@ -75,6 +75,7 @@ export const academicSchema = z.object({
 export type AcademicData = z.infer<typeof academicSchema>;
 export type WorkspaceStart =
   | { type: "new" }
+  | { type: "forms" }
   | { type: "targeted"; kind: "subject" | "timetable"; areaId: number }
   | { type: "revision"; post: Detail };
 export function collegeDate(date: Date, timeZone: string) {

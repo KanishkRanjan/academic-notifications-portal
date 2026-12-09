@@ -305,6 +305,13 @@ class RosterCorrection(models.Model):
     created = models.DateTimeField(default=timezone.now)
 
 
+ANNOUNCEMENT_TOPICS = {
+    "internships": "Internships",
+    "activities": "Activities",
+    "clubs": "Clubs",
+}
+
+
 class ContentItem(models.Model):
     title = models.CharField(max_length=200)
     kind = models.CharField(
@@ -319,6 +326,7 @@ class Revision(models.Model):
     number = models.PositiveIntegerField()
     title = models.CharField(max_length=200)
     body = models.TextField()
+    topics = models.JSONField(default=list, blank=True)
     links = models.JSONField(default=list, blank=True)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
     summary = models.CharField(max_length=500)

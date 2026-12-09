@@ -2366,3 +2366,70 @@ pre {
   gap: 0.75rem;
   overflow-wrap: anywhere;
 }
+
+.minor-group-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 10px 0 0;
+  border: 0;
+}
+
+.minor-group-fields legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.minor-group-fields > button {
+  justify-self: start;
+}
+
+.minor-group-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.minor-group-row .field {
+  margin: 0;
+}
+
+.topic-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+
+.topic-chip {
+  min-height: 36px;
+  padding: 6px 12px;
+  color: inherit;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.topic-chip[aria-pressed="true"] {
+  background: var(--neutral-100, #eef3f8);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.announcement-topic-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.announcement-topic-fields legend {
+  padding-inline: 4px;
+}

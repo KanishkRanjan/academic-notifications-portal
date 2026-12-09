@@ -518,7 +518,7 @@ export function FormBuilder({
                 },
               );
               setMessage(
-                `Draft version saved. Open Workspace to publish version ${result.version_id}.`,
+                `Draft version saved. Return to Forms workspace to publish version ${result.version_id}.`,
               );
               saved();
             } catch (e) {

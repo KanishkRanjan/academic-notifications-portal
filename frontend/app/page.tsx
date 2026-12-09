@@ -66,6 +66,7 @@ import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
 import { PasswordDialog } from "../components/password";
 import type { WorkspaceStart } from "../lib/academic";
+import { publicSection, publicSections } from "../lib/content-navigation";
 
 type View =
   | "overview"
@@ -126,6 +127,7 @@ export default function Portal() {
   const [view, setView] = useState<View>("overview");
   const [query, setQuery] = useState("");
   const [areaId, setAreaId] = useState("");
+  const [topicIds, setTopicIds] = useState<string[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [activeForm, setActiveForm] = useState<PortalForm | null>(null);
   const [editForm, setEditForm] = useState<PortalForm | undefined>();
@@ -219,51 +221,93 @@ export default function Portal() {
     };
   }, [view, session?.user, classCardRetry]);
   const guestViewsRecorded = useRef(new Set<number>());
-  const openPost = useCallback(async (id: number, revision?: number) => {
-    try {
-      const post = await api(
-        `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
-        detailSchema,
-      );
-      setDetail(post);
-      if (
-        post.kind === "policy" &&
-        !revision &&
-        !post.historical &&
-        supportsOfflinePolicies()
-      ) {
-        void offlinePolicies({ type: "save-policy", id }).catch(() => {});
+  const postRequest = useRef(0);
+  const openPost = useCallback(
+    async (id: number, revision?: number, updateLocation = true) => {
+      const requestId = ++postRequest.current;
+      try {
+        const post = await api(
+          `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
+          detailSchema,
+        );
+        if (requestId !== postRequest.current) return;
+        setDetail(post);
+        if (
+          post.kind === "policy" &&
+          !revision &&
+          !post.historical &&
+          supportsOfflinePolicies()
+        ) {
+          void offlinePolicies({ type: "save-policy", id }).catch(() => {});
+        }
+        if (updateLocation) {
+          const current = new URL(window.location.href);
+          const url = new URL(
+            publicSection(current.pathname) ? current.href : "/",
+            current,
+          );
+          url.searchParams.set("post", String(id));
+          if (revision) url.searchParams.set("revision", String(revision));
+          else url.searchParams.delete("revision");
+          if (url.href !== current.href)
+            window.history.pushState(window.history.state, "", url);
+        }
+        const s = await loadSession();
+        if (s.user && !s.user.must_change_password)
+          await api(`revisions/${post.revision_id}/open`, okSchema, {});
+        if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
+          guestViewsRecorded.current.add(post.revision_id);
+          void api(
+            `public/revisions/${post.revision_id}/view`,
+            okSchema,
+            {},
+          ).catch(() => {
+            guestViewsRecorded.current.delete(post.revision_id);
+          });
+        }
+      } catch (e) {
+        if (requestId !== postRequest.current) return;
+        setError(
+          e instanceof Error ? e.message : "Could not open announcement.",
+        );
       }
-      window.history.pushState(
-        {},
-        "",
-        `/?post=${id}${revision ? `&revision=${revision}` : ""}`,
-      );
-      const s = await loadSession();
-      if (s.user && !s.user.must_change_password)
-        await api(`revisions/${post.revision_id}/open`, okSchema, {});
-      if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
-        guestViewsRecorded.current.add(post.revision_id);
-        void api(
-          `public/revisions/${post.revision_id}/view`,
-          okSchema,
-          {},
-        ).catch(() => {
-          guestViewsRecorded.current.delete(post.revision_id);
-        });
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not open announcement.");
-    }
-  }, []);
+    },
+    [],
+  );
   useEffect(() => {
+    function readLocation() {
+      const path = window.location.pathname;
+      const params = new URLSearchParams(window.location.search);
+      const next =
+        publicSection(path) ??
+        (path.startsWith("/workspace")
+          ? "workspace"
+          : params.has("meet")
+            ? "meetings"
+            : (window.history.state?.portalView ?? "overview"));
+      postRequest.current++;
+      setView(next);
+      setTopicIds(params.getAll("topic"));
+      setQuery(publicSection(path) ? (params.get("q") ?? "") : "");
+      setAreaId(publicSection(path) ? (params.get("area") ?? "") : "");
+      setDetail(null);
+      setActiveForm(null);
+      if (params.get("post")) {
+        void openPost(
+          Number(params.get("post")),
+          params.has("revision") ? Number(params.get("revision")) : undefined,
+          false,
+        );
+      }
+    }
+    window.addEventListener("popstate", readLocation);
     void (async () => {
       try {
         const recoveryMode = takeRecoveryLink();
         await refresh();
         if (recoveryMode) setRecovery(recoveryMode);
         const p = new URLSearchParams(window.location.search);
-        if (p.has("meet")) setView("meetings");
+
         if (p.get("google-signin") === "failed")
           setError(
             "Could not sign in. Use your registered college Google account or contact management.",
@@ -281,17 +325,14 @@ export default function Portal() {
           );
           window.location.assign(result.url);
         }
-        if (p.get("post"))
-          await openPost(
-            Number(p.get("post")),
-            p.get("revision") ? Number(p.get("revision")) : undefined,
-          );
+        readLocation();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Unable to connect.");
       } finally {
         setLoading(false);
       }
     })();
+    return () => window.removeEventListener("popstate", readLocation);
   }, [refresh, openPost]);
   const currentPolicyId =
     detail?.kind === "policy" && !detail.historical ? detail.id : null;
@@ -302,14 +343,49 @@ export default function Portal() {
     return () => window.removeEventListener("online", reconnect);
   }, [currentPolicyId]);
   function navigate(next: View) {
+    postRequest.current++;
     setView(next);
     setError("");
     setDetail(null);
     setActiveForm(null);
     setMobile(false);
-    window.history.pushState({}, "", "/");
+    setQuery("");
+    setAreaId("");
+    setTopicIds([]);
+    const section =
+      next in publicSections
+        ? publicSections[next as keyof typeof publicSections]
+        : null;
+    window.history.pushState(
+      { portalView: next },
+      "",
+      section ?? (next === "workspace" ? "/workspace" : "/"),
+    );
     main.current?.focus();
   }
+
+  const activeTopics = (session?.announcement_topics ?? []).filter((topic) =>
+    topicIds.includes(topic.id),
+  );
+
+  function filterTopics(topics: string[]) {
+    setTopicIds(topics);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("topic");
+    for (const topic of topics) url.searchParams.append("topic", topic);
+    if (url.href !== window.location.href)
+      window.history.pushState(window.history.state, "", url);
+  }
+  function updateListFilter(key: "q" | "area", value: string) {
+    if (key === "q") setQuery(value);
+    else setAreaId(value);
+    const url = new URL(window.location.href);
+    if (!publicSection(url.pathname)) return;
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", url);
+  }
+
   const latest = posts.find((p) => p.kind !== "timetable");
   const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
   const can = (permission: string) =>
@@ -329,6 +405,11 @@ export default function Portal() {
     (p) =>
       (view === "overview" || view === "inbox" || p.kind === view) &&
       (!areaId || String(p.area_id) === areaId) &&
+      (view !== "general" ||
+        !activeTopics.length ||
+        p.topics.some((topic) =>
+          activeTopics.some((active) => active.id === topic.id),
+        )) &&
       (!query ||
         (p.title + " " + p.body).toLowerCase().includes(query.toLowerCase())),
   );
@@ -665,8 +746,12 @@ export default function Portal() {
               }
               login={() => setLoginOpen(true)}
               back={() => {
+                postRequest.current++;
                 setDetail(null);
-                window.history.pushState({}, "", "/");
+                const url = new URL(window.location.href);
+                url.searchParams.delete("post");
+                url.searchParams.delete("revision");
+                window.history.pushState(window.history.state, "", url);
               }}
               history={(revision) => void openPost(detail.id, revision)}
               changed={async () => {
@@ -825,7 +910,11 @@ export default function Portal() {
                           ? "Latest updates"
                           : view === "inbox"
                             ? "Your notifications"
-                            : "Browse updates"}
+                            : view === "policy"
+                              ? "Policy library"
+                              : view === "exam"
+                                ? "Exam notices"
+                                : "Browse updates"}
                       </h2>
                       {view === "policy" && (
                         <p className="muted small">Current versions</p>
@@ -845,7 +934,7 @@ export default function Portal() {
                         aria-label="Search updates"
                         placeholder="Search updates…"
                         value={query}
-                        onChange={(e) => setQuery(e.target.value)}
+                        onChange={(e) => updateListFilter("q", e.target.value)}
                       />
                     </label>
                     <label className="filter-select">
@@ -853,7 +942,9 @@ export default function Portal() {
                       <select
                         aria-label="Filter by audience"
                         value={areaId}
-                        onChange={(e) => setAreaId(e.target.value)}
+                        onChange={(e) =>
+                          updateListFilter("area", e.target.value)
+                        }
                       >
                         <option value="">All areas</option>
                         {session?.areas.map((a) => (
@@ -864,6 +955,50 @@ export default function Portal() {
                       </select>
                     </label>
                   </div>
+                  {view === "general" &&
+                    !!session?.announcement_topics.length && (
+                      <div
+                        className="topic-filters"
+                        role="group"
+                        aria-label="Announcement topics"
+                      >
+                        <button
+                          type="button"
+                          className="topic-chip"
+                          aria-pressed={!activeTopics.length}
+                          onClick={() => filterTopics([])}
+                        >
+                          All topics
+                        </button>
+                        {session.announcement_topics.map((topic) => {
+                          const selected = activeTopics.some(
+                            (active) => active.id === topic.id,
+                          );
+                          return (
+                            <button
+                              key={topic.id}
+                              type="button"
+                              className="topic-chip"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                filterTopics(
+                                  selected
+                                    ? activeTopics
+                                        .filter((item) => item.id !== topic.id)
+                                        .map((item) => item.id)
+                                    : [
+                                        ...activeTopics.map((item) => item.id),
+                                        topic.id,
+                                      ],
+                                )
+                              }
+                            >
+                              {topic.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   <div className="feed-list">
                     {(view === "inbox"
                       ? inbox.filter(
@@ -885,7 +1020,11 @@ export default function Portal() {
                       <div className="panel empty">
                         <Search size={28} />
                         <h3>No updates found</h3>
-                        <p>Try a different search or audience.</p>
+                        <p>
+                          {view === "general"
+                            ? "Try a different search, audience, or topic."
+                            : "Try a different search or audience."}
+                        </p>
                       </div>
                     )}
                     {view === "inbox" && !inbox.length && (
@@ -1032,12 +1171,23 @@ export default function Portal() {
                 />
               )}
               {view === "builder" && session && (
-                <FormBuilder
-                  key={editForm?.version_id ?? "new"}
-                  initial={editForm}
-                  session={session}
-                  saved={() => void refresh()}
-                />
+                <>
+                  <button
+                    className="button"
+                    onClick={() => {
+                      setWorkspaceStart({ type: "forms" });
+                      navigate("workspace");
+                    }}
+                  >
+                    Back to Forms workspace
+                  </button>
+                  <FormBuilder
+                    key={editForm?.version_id ?? "new"}
+                    initial={editForm}
+                    session={session}
+                    saved={() => void refresh()}
+                  />
+                </>
               )}
               {view === "access" && session && <AccessManager />}
               {view === "roster" && session && (
@@ -1160,6 +1310,11 @@ function PostCard({ post, open }: { post: Post; open: () => void }) {
       <div className="post-content">
         <div className="post-meta">
           <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
+          {post.topics.map((topic) => (
+            <span className="badge" key={topic.id}>
+              {topic.label}
+            </span>
+          ))}
           {post.mandatory && (
             <span className="mandatory-label">Required notification</span>
           )}
@@ -1263,6 +1418,11 @@ function PostDetail({
       <article className="panel detail-panel">
         <div className="post-meta">
           <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
+          {post.topics.map((topic) => (
+            <span className="badge" key={topic.id}>
+              {topic.label}
+            </span>
+          ))}
           <span>Version {post.number}</span>
           {post.mandatory && (
             <span className="mandatory-label">Required notification</span>

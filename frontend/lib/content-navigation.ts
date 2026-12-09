@@ -1,0 +1,45 @@
+export const publicSections = {
+  general: "/announcements",
+  exam: "/examinations",
+  policy: "/policies",
+} as const;
+
+export function publicSection(path: string) {
+  return (Object.keys(publicSections) as (keyof typeof publicSections)[]).find(
+    (key) => publicSections[key] === path,
+  );
+}
+
+export const workspaceTypes = [
+  { id: "general", label: "Announcements", slug: "announcements" },
+  { id: "exam", label: "Examinations", slug: "examinations" },
+  { id: "policy", label: "Policies", slug: "policies" },
+  { id: "subject", label: "Subjects", slug: "subjects" },
+  { id: "forms", label: "Forms", slug: "forms" },
+  { id: "timetable", label: "Timetables", slug: "timetables" },
+] as const;
+
+export type WorkspaceType = (typeof workspaceTypes)[number]["id"];
+export type PublicationStatus = "drafts" | "published";
+
+export function workspaceLocation(path: string) {
+  const [, root, slug, status] = path.split("/");
+  if (root !== "workspace") return null;
+  const category = workspaceTypes.find((item) => item.slug === slug);
+  if (!category || (status !== "unpublished" && status !== "published")) {
+    return null;
+  }
+  return {
+    category: category.id,
+    publication:
+      status === "published" ? ("published" as const) : ("drafts" as const),
+  };
+}
+
+export function workspacePath(
+  category: WorkspaceType,
+  publication: PublicationStatus,
+) {
+  const slug = workspaceTypes.find((item) => item.id === category)?.slug;
+  return `/workspace/${slug}/${publication === "drafts" ? "unpublished" : "published"}`;
+}

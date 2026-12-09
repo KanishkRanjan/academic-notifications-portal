@@ -27,12 +27,28 @@ import {
 } from "../lib/api";
 
 import { areaOptions, groupedOptions, Picker, singleValue } from "./picker";
-import { LoadError } from "./interaction";
+import { LoadError, SectionTabs } from "./interaction";
 import { UploadStatus } from "./uploads";
 import type { WorkspaceStart } from "../lib/academic";
+import {
+  workspaceLocation,
+  workspacePath,
+  workspaceTypes,
+  type PublicationStatus,
+  type WorkspaceType,
+} from "../lib/content-navigation";
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : "The request failed.";
 }
+const publicationTabs = [
+  { id: "drafts", label: "Unpublished" },
+  { id: "published", label: "Published" },
+] as const;
+
+function workspaceType(kind: string): WorkspaceType {
+  return workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
+}
+
 export function Workspace({
   session,
   changed,
@@ -44,7 +60,7 @@ export function Workspace({
   changed: () => void;
   build: (form?: PortalForm) => void;
 }) {
-  const kinds = ["general", "subject", "exam", "policy", "timetable"];
+  const kinds = ["general", "subject", "exam", "policy"];
   const areasFor = (kind: string) =>
     session.areas.filter(
       (area) =>
@@ -58,7 +74,9 @@ export function Workspace({
     published: [],
     forms: [],
   });
-  const [open, setOpen] = useState(initial.type !== "new");
+  const [open, setOpen] = useState(
+    initial.type === "targeted" || initial.type === "revision",
+  );
   const [title, setTitle] = useState(
     initial.type === "revision" ? initial.post.title : "",
   );
@@ -82,6 +100,60 @@ export function Workspace({
           ? 0
           : (areasFor(kind)[0]?.id ?? 0),
   );
+  const [category, setCategory] = useState<WorkspaceType>(
+    initial.type === "forms" ? "forms" : workspaceType(kind),
+  );
+  const [publication, setPublication] = useState<PublicationStatus>("drafts");
+  const revisions = workspace.drafts.filter((post) => post.kind === category);
+  const published = workspace.published.filter(
+    (post) => post.kind === category,
+  );
+  const forms = workspace.forms.filter(
+    (form) => form.published === (publication === "published"),
+  );
+  const editorKinds = kind === "timetable" ? ["timetable"] : availableKinds;
+  const [topics, setTopics] = useState<string[]>(
+    initial.type === "revision"
+      ? initial.post.topics.map((topic) => topic.id)
+      : [],
+  );
+  const initialCategory = useRef(category);
+
+  useEffect(() => {
+    function readWorkspaceLocation() {
+      const selection = workspaceLocation(window.location.pathname);
+      if (selection) {
+        setCategory(selection.category);
+        setPublication(selection.publication);
+      }
+    }
+    if (window.location.pathname === "/workspace") {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        workspacePath(initialCategory.current, "drafts"),
+      );
+    }
+    readWorkspaceLocation();
+    function onPopState() {
+      if (!workspaceLocation(window.location.pathname)) return;
+      readWorkspaceLocation();
+      setOpen(false);
+    }
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  function showWorkspace(
+    nextCategory: WorkspaceType,
+    nextPublication: PublicationStatus,
+  ) {
+    setCategory(nextCategory);
+    setPublication(nextPublication);
+    const path = workspacePath(nextCategory, nextPublication);
+    if (window.location.pathname !== path)
+      window.history.pushState(window.history.state, "", path);
+  }
   const [mandatory, setMandatory] = useState(
     initial.type === "revision" && initial.post.mandatory,
   );
@@ -109,9 +181,11 @@ export function Workspace({
     session.areas.some(
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
     );
-  const canWrite = availableKinds.length > 0;
+  const canWrite = availableKinds.includes(category);
   const writableAreas = areasFor(kind);
   function beginRevision(post: Detail) {
+    showWorkspace(workspaceType(post.kind), publication);
+    setTopics(post.topics.map((topic) => topic.id));
     setItemId(post.id);
     setTitle(post.title);
     setBody(post.body);
@@ -129,6 +203,9 @@ export function Workspace({
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   function newUpdate() {
+    setKind(category);
+    setTopics([]);
+    setArea(areasFor(category)[0]?.id ?? 0);
     setItemId(null);
     setTitle("");
     setBody("");
@@ -175,15 +252,23 @@ export function Workspace({
             Draft, review, and publish updates for the right audience.
           </p>
         </div>
-        {canWrite && (
+        {(canWrite || open || category === "forms") && (
           <button
             ref={editorToggle}
             className="button primary"
             disabled={saving}
-            onClick={() => (open ? setOpen(false) : newUpdate())}
+            onClick={() => {
+              if (open) setOpen(false);
+              else if (category === "forms") build();
+              else newUpdate();
+            }}
           >
             <Plus size={17} />
-            {open ? "Close editor" : "New update"}
+            {open
+              ? "Close editor"
+              : category === "forms"
+                ? "New form"
+                : "New update"}
           </button>
         )}
       </div>
@@ -216,6 +301,7 @@ export function Workspace({
                   body,
                   summary,
                   kind,
+                  topics: kind === "general" ? topics : [],
                   area_id: area,
                   mandatory,
                   mandatory_reason: reason,
@@ -227,7 +313,12 @@ export function Workspace({
                   ...(itemId ? { item_id: itemId } : {}),
                 },
               );
-              setMessage(`Draft revision ${result.revision_id} saved.`);
+              showWorkspace(workspaceType(kind), "drafts");
+              setMessage(
+                kind === "policy"
+                  ? "Policy draft saved. Use Attach file on the draft to add documents."
+                  : `Draft revision ${result.revision_id} saved.`,
+              );
               setOpen(false);
               void reload();
               requestAnimationFrame(() => editorToggle.current?.focus());
@@ -250,7 +341,7 @@ export function Workspace({
             <label className="field">
               Content type
               <select
-                disabled={itemId !== null}
+                disabled={itemId !== null || kind === "timetable"}
                 value={kind}
                 onChange={(e) => {
                   const next = e.target.value;
@@ -260,7 +351,7 @@ export function Workspace({
                   );
                 }}
               >
-                {availableKinds.map((v) => (
+                {editorKinds.map((v) => (
                   <option key={v}>{v}</option>
                 ))}
               </select>
@@ -276,6 +367,28 @@ export function Workspace({
               }
             />
           </div>
+          {kind === "general" && !!session.announcement_topics.length && (
+            <fieldset className="announcement-topic-fields">
+              <legend>Announcement topics (optional)</legend>
+              {session.announcement_topics.map((topic) => (
+                <label className="choice" key={topic.id}>
+                  <input
+                    type="checkbox"
+                    checked={topics.includes(topic.id)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setTopics((selected) =>
+                        checked
+                          ? [...selected, topic.id]
+                          : selected.filter((id) => id !== topic.id),
+                      );
+                    }}
+                  />
+                  {topic.label}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <label className="field">
             Title
             <input
@@ -362,194 +475,236 @@ export function Workspace({
           </button>
         </form>
       )}
-      <h2 className="section-title">Published updates</h2>
-      <div className="stack">
-        {workspace.published.map((post) => (
-          <article className="panel draft-row" key={post.id}>
-            <div>
-              <span className="badge green">
-                Current · Version {post.number}
-              </span>
-              <h3>{post.title}</h3>
-              <p className="muted small">
-                {post.kind} · {post.audience}
-              </p>
-            </div>
-            <div className="draft-actions">
-              <a className="button" href={`/?post=${post.id}`}>
-                Read current version
-              </a>
-              {areasFor(post.kind).some((area) => area.id === post.area_id) && (
-                <button
-                  className="button"
-                  aria-label={`Create new version of ${post.title}`}
-                  onClick={() => beginRevision(post)}
-                >
-                  Create new version
-                </button>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
-      <h2 className="section-title">Unpublished revisions</h2>
-      <div className="stack">
-        {workspace.drafts.map((r) => (
-          <div className="panel draft-row" key={r.revision_id}>
-            <div>
-              <span className="badge purple">{r.state}</span>
-              <h3>{r.title}</h3>
-              <p className="muted small">
-                Post {r.id} · Version {r.number} · {r.audience} · {r.author}
-              </p>
-            </div>
-            <details className="revision-preview">
-              <summary>Read this revision</summary>
-              <p className="muted small">Change summary: {r.summary}</p>
-              <div className="draft-body">{r.body}</div>
-              {r.links.map((link) => (
-                <a
-                  className="attachment"
-                  href={link}
-                  target="_blank"
-                  rel="noreferrer"
-                  key={link}
-                >
-                  {link}
-                </a>
-              ))}
-              {r.attachments.map((file) => (
-                <UploadStatus
-                  key={file.id}
-                  id={file.id}
-                  removable={r.state === "draft" && allowed(r, "write")}
-                  changed={refresh}
-                />
-              ))}
-            </details>
-            <div className="draft-actions">
-              {r.state === "draft" &&
-                r.kind === "policy" &&
-                allowed(r, "review") && (
-                  <button
-                    className="button"
-                    onClick={() => void transition(r.revision_id, "review")}
-                  >
-                    Send for review
-                  </button>
-                )}
-              {r.state === "review" &&
-                allowed(r, "approve") &&
-                r.author_id !== session.user?.id && (
-                  <button
-                    className="button"
-                    onClick={() => void transition(r.revision_id, "approve")}
-                  >
-                    Approve exact revision
-                  </button>
-                )}
-              {(r.state === "approved" || r.kind !== "policy") &&
-                allowed(r, "publish") && (
-                  <button
-                    className="button primary"
-                    onClick={() => void transition(r.revision_id, "publish")}
-                  >
-                    <Send size={16} />
-                    Publish
-                  </button>
-                )}
-              {r.state === "draft" && allowed(r, "write") && (
-                <label className="button file-button">
-                  Attach file
-                  <input
-                    type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (f)
-                        try {
-                          const result = await upload(
-                            `revisions/${r.revision_id}/upload`,
-                            f,
-                          );
-                          setMessage(
-                            `Attachment stored: ${result.scan}. Use Refresh scan status after the scanner worker runs.`,
-                          );
-                          await refresh();
-                        } catch (e) {
-                          setMessage(errorText(e));
-                        }
-                    }}
-                  />
-                </label>
-              )}
-            </div>
-          </div>
-        ))}
-        {!workspace.drafts.length && (
-          <div className="panel empty">
-            <Check />
-            <h3>No drafts waiting</h3>
-            <p>Create an update when you have something to share.</p>
-          </div>
-        )}
-      </div>
-      <div className="section-heading section-spaced">
-        <div>
-          <h2>Form versions</h2>
-          <p className="muted small">
-            Save drafts in the form studio, then publish them here.
+      <SectionTabs
+        label="Workspace categories"
+        items={[...workspaceTypes]}
+        selected={category}
+        onSelect={(next) => {
+          showWorkspace(next, publication);
+          setOpen(false);
+          setMessage("");
+        }}
+      >
+        {category === "timetable" && (
+          <p className="muted">
+            To start a class card, choose a batch in Academic administration.
           </p>
-        </div>
-        <button className="button" onClick={() => build()}>
-          <Plus size={16} />
-          New form
-        </button>
-      </div>
-      <div className="stack">
-        {workspace.forms.map((f) => (
-          <div className="panel draft-row" key={f.version_id}>
-            <div>
-              <span className="badge purple">
-                {f.published ? "Published" : "Draft"}
-              </span>
-              <h3>{f.title}</h3>
-              <p className="muted small">
-                Version {f.number} · {f.audience} · Closes{" "}
-                {dateLabel(f.deadline)}
-              </p>
-            </div>
-            <div className="draft-actions">
-              <button className="button" onClick={() => build(f)}>
-                Create next version
-              </button>
-              {!f.published && (
-                <button
-                  className="button primary"
-                  onClick={async () => {
-                    try {
-                      await api(`forms/${f.version_id}/publish`, okSchema, {});
-                      await refresh();
-                      changed();
-                      setMessage("Form published.");
-                    } catch (e) {
-                      setMessage(errorText(e));
-                    }
-                  }}
-                >
-                  Publish
-                </button>
+        )}
+        <SectionTabs
+          label="Publication status"
+          items={[...publicationTabs]}
+          selected={publication}
+          onSelect={(next) => showWorkspace(category, next)}
+        >
+          {category !== "forms" && publication === "published" && (
+            <div className="stack">
+              {!published.length && (
+                <p className="empty">Nothing published in this category yet.</p>
               )}
-              {f.published && (
-                <a className="button" href={`/api/export/form/${f.version_id}`}>
-                  <Download size={16} />
-                  Responses
-                </a>
+              {published.map((post) => (
+                <article className="panel draft-row" key={post.id}>
+                  <div>
+                    <span className="badge green">
+                      Current · Version {post.number}
+                    </span>
+                    <h3>{post.title}</h3>
+                    <p className="muted small">
+                      {[
+                        post.audience,
+                        ...post.topics.map((topic) => topic.label),
+                      ].join(" · ")}
+                    </p>
+                  </div>
+                  <div className="draft-actions">
+                    <a className="button" href={`/?post=${post.id}`}>
+                      Read current version
+                    </a>
+                    {areasFor(post.kind).some(
+                      (area) => area.id === post.area_id,
+                    ) && (
+                      <button
+                        className="button"
+                        aria-label={`Create new version of ${post.title}`}
+                        onClick={() => beginRevision(post)}
+                      >
+                        Create new version
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          {category !== "forms" && publication === "drafts" && (
+            <div className="stack">
+              {revisions.map((r) => (
+                <div className="panel draft-row" key={r.revision_id}>
+                  <div>
+                    <span className="badge purple">{r.state}</span>
+                    <h3>{r.title}</h3>
+                    <p className="muted small">
+                      Post {r.id} · Version {r.number} · {r.audience} ·{" "}
+                      {r.author}
+                    </p>
+                  </div>
+                  <details className="revision-preview">
+                    <summary>Read this revision</summary>
+                    <p className="muted small">Change summary: {r.summary}</p>
+                    <div className="draft-body">{r.body}</div>
+                    {r.links.map((link) => (
+                      <a
+                        className="attachment"
+                        href={link}
+                        target="_blank"
+                        rel="noreferrer"
+                        key={link}
+                      >
+                        {link}
+                      </a>
+                    ))}
+                    {r.attachments.map((file) => (
+                      <UploadStatus
+                        key={file.id}
+                        id={file.id}
+                        removable={r.state === "draft" && allowed(r, "write")}
+                        changed={refresh}
+                      />
+                    ))}
+                  </details>
+                  <div className="draft-actions">
+                    {r.state === "draft" &&
+                      r.kind === "policy" &&
+                      allowed(r, "review") && (
+                        <button
+                          className="button"
+                          onClick={() =>
+                            void transition(r.revision_id, "review")
+                          }
+                        >
+                          Send for review
+                        </button>
+                      )}
+                    {r.state === "review" &&
+                      allowed(r, "approve") &&
+                      r.author_id !== session.user?.id && (
+                        <button
+                          className="button"
+                          onClick={() =>
+                            void transition(r.revision_id, "approve")
+                          }
+                        >
+                          Approve exact revision
+                        </button>
+                      )}
+                    {(r.state === "approved" || r.kind !== "policy") &&
+                      allowed(r, "publish") && (
+                        <button
+                          className="button primary"
+                          onClick={() =>
+                            void transition(r.revision_id, "publish")
+                          }
+                        >
+                          <Send size={16} />
+                          Publish
+                        </button>
+                      )}
+                    {r.state === "draft" && allowed(r, "write") && (
+                      <label className="button file-button">
+                        Attach file
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (f)
+                              try {
+                                const result = await upload(
+                                  `revisions/${r.revision_id}/upload`,
+                                  f,
+                                );
+                                setMessage(
+                                  `Attachment stored: ${result.scan}. Use Refresh scan status after the scanner worker runs.`,
+                                );
+                                await refresh();
+                              } catch (e) {
+                                setMessage(errorText(e));
+                              }
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {!revisions.length && (
+                <div className="panel empty">
+                  <Check />
+                  <h3>No drafts waiting</h3>
+                </div>
               )}
             </div>
-          </div>
-        ))}
-      </div>
+          )}
+          {category === "forms" && (
+            <div className="stack">
+              {!forms.length && (
+                <p className="empty">
+                  No {publication === "published" ? "published" : "unpublished"}{" "}
+                  forms yet.
+                </p>
+              )}
+              {forms.map((f) => (
+                <div className="panel draft-row" key={f.version_id}>
+                  <div>
+                    <span className="badge purple">
+                      {f.published ? "Published" : "Draft"}
+                    </span>
+                    <h3>{f.title}</h3>
+                    <p className="muted small">
+                      Version {f.number} · {f.audience} · Closes{" "}
+                      {dateLabel(f.deadline)}
+                    </p>
+                  </div>
+                  <div className="draft-actions">
+                    <button className="button" onClick={() => build(f)}>
+                      Create next version
+                    </button>
+                    {!f.published && (
+                      <button
+                        className="button primary"
+                        onClick={async () => {
+                          try {
+                            await api(
+                              `forms/${f.version_id}/publish`,
+                              okSchema,
+                              {},
+                            );
+                            await refresh();
+                            changed();
+                            setMessage("Form published.");
+                          } catch (e) {
+                            setMessage(errorText(e));
+                          }
+                        }}
+                      >
+                        Publish
+                      </button>
+                    )}
+                    {f.published && (
+                      <a
+                        className="button"
+                        href={`/api/export/form/${f.version_id}`}
+                      >
+                        <Download size={16} />
+                        Responses
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionTabs>
+      </SectionTabs>
     </section>
   );
 }

@@ -6,7 +6,17 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from .access import audit, lock_portal, require, require_content
-from .models import Approval, ContentItem, Enrolment, Membership, Outbox, Preference, Recipient, Revision
+from .models import (
+    ANNOUNCEMENT_TOPICS,
+    Approval,
+    ContentItem,
+    Enrolment,
+    Membership,
+    Outbox,
+    Preference,
+    Recipient,
+    Revision,
+)
 
 
 def audience(scope, at=None):
@@ -56,6 +66,8 @@ def fingerprint(revision):
             "mandatory_reason",
         ]
     }
+    if revision.topics:
+        value["topics"] = revision.topics
     value["links"] = revision.links
     value["area"] = revision.item.area_id
     value["files"] = sorted(revision.attachments.values_list("digest", flat=True))
@@ -93,6 +105,14 @@ def write_revision(actor, data, item=None):
     area = item.area if item else data["area"]
     kind = item.kind if item else data["kind"]
     require_content(actor, "write", area, kind)
+    topics = data.get("topics", [])
+    if not isinstance(topics, list) or any(
+        not isinstance(topic, str) or topic not in ANNOUNCEMENT_TOPICS for topic in topics
+    ):
+        raise ValidationError("Choose topics from the announcement topic list.")
+    if topics and kind != "general":
+        raise ValidationError("Topics are available for general announcements.")
+    topics = [topic for topic in ANNOUNCEMENT_TOPICS if topic in topics]
     if kind == "timetable" and not area.scope.batch_id:
         raise ValidationError("Choose a batch audience for this class card.")
     if item:
@@ -123,6 +143,7 @@ def write_revision(actor, data, item=None):
             if k in data
         },
         links=data.get("links", []),
+        topics=topics,
     )
     revision.full_clean(exclude=["fingerprint", "resolved_rule"])
     revision.save()

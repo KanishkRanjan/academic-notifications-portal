@@ -34,6 +34,7 @@ from . import (
     account_domains,
 )
 from .models import (
+    ANNOUNCEMENT_TOPICS,
     GoogleIdentity,
     Organizer,
     Conference,
@@ -118,6 +119,7 @@ def revision_data(revision, request, detail=False):
         "revision_id": revision.pk,
         "number": revision.number,
         "kind": item.kind,
+        "topics": [{"id": topic, "label": ANNOUNCEMENT_TOPICS[topic]} for topic in revision.topics],
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
@@ -260,6 +262,9 @@ def handle(request, route):
                 if user.is_authenticated
                 else None,
                 "google_signin": student_signin.configured(),
+                "announcement_topics": [
+                    {"id": topic, "label": label} for topic, label in ANNOUNCEMENT_TOPICS.items()
+                ],
                 "areas": [
                     {
                         "id": a.pk,
@@ -372,12 +377,14 @@ def handle(request, route):
         query = request.query_params.get("q", "").lower()
         kind = request.query_params.get("kind", "")
         area = request.query_params.get("area", "")
+        topics = set(request.query_params.getlist("topic"))
         for item in current_items().exclude(kind="timetable"):
             rev = publishing.operative(item)
             if (
                 rev
                 and (not kind or item.kind == kind)
                 and (not area or str(item.area_id) == area)
+                and (not topics or not topics.isdisjoint(rev.topics))
                 and (not query or query in (rev.title + " " + rev.body).lower())
             ):
                 results.append(revision_data(rev, request))
@@ -465,6 +472,7 @@ def handle(request, route):
         handlers = {
             "preview": (student_groups.PreviewInput, student_groups.preview),
             "create-minor": (student_groups.MinorInput, student_groups.create_minor),
+            "add-minor-groups": (student_groups.MinorGroupsInput, student_groups.add_minor_groups),
             "assign-minor": (student_groups.MinorAssignmentInput, student_groups.assign_minors),
         }
         action = route.split("/")[-1]
@@ -478,7 +486,7 @@ def handle(request, route):
             parsed = schema(data=data)
             parsed.is_valid(raise_exception=True)
             result = handler(request.user, parsed.validated_data)
-            if action == "create-minor":
+            if action in {"create-minor", "add-minor-groups"}:
                 return Response({"id": result.pk})
             return Response({"count": result} if action == "assign-minor" else result)
     if route == "onboarding" and method == "GET":

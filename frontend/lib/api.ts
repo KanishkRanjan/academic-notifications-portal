@@ -8,9 +8,11 @@ export const areaSchema = z.object({
   category_id: z.number(),
   permissions: z.array(z.string()),
 });
+const announcementTopicSchema = z.object({ id: z.string(), label: z.string() });
 export const sessionSchema = z.object({
   csrf: z.string(),
   google_signin: z.boolean(),
+  announcement_topics: z.array(announcementTopicSchema),
   user: z
     .object({
       id: z.number(),
@@ -37,6 +39,7 @@ export const postSchema = z.object({
   revision_id: z.number(),
   number: z.number(),
   kind: z.string(),
+  topics: z.array(announcementTopicSchema),
   title: z.string(),
   body: z.string(),
   summary: z.string(),

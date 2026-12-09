@@ -36,7 +36,10 @@ self.addEventListener("fetch", (event) => {
         return (await shell.match(url.pathname)) ?? fetch(request);
       })(),
     );
-  } else if (url.pathname === "/" && request.mode === "navigate") {
+  } else if (
+    (url.pathname === "/" || url.pathname === "/policies") &&
+    request.mode === "navigate"
+  ) {
     event.respondWith(
       (async () => {
         try {

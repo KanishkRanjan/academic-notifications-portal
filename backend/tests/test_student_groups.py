@@ -1,7 +1,7 @@
 import base64
 import io
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -153,6 +153,99 @@ class StudentGroupTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertFalse(LabGroup.objects.filter(name="Hopper One").exists())
+
+    def test_add_groups_to_existing_minor_and_complete_pending_allocation(self):
+        minor = Minor.objects.create(name="Entrepreneurship")
+        other = Minor.objects.create(name="Number Theory")
+        wrong_group = MinorGroup.objects.create(minor=other, name="Group A")
+        request = {"students": [self.student.pk], "minor": minor.pk, "reason": "Confirmed"}
+        self.assertEqual(self.post("student-groups/assign-minor", request).status_code, 200)
+
+        def student_entry():
+            return next(
+                row
+                for row in self.owner.get("/api/student-groups").json()["students"]
+                if row["id"] == self.student.pk
+            )
+
+        self.assertFalse(student_entry()["minor_group_pending"])
+        self.assertEqual(
+            self.post(
+                "student-groups/add-minor-groups",
+                {
+                    "minor": minor.pk,
+                    "groups": ["Group A", "Group B"],
+                },
+            ).status_code,
+            200,
+        )
+        self.assertTrue(student_entry()["minor_group_pending"])
+        duplicate = self.post(
+            "student-groups/add-minor-groups",
+            {
+                "minor": minor.pk,
+                "groups": ["Group C", "group a"],
+            },
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(minor.groups.count(), 2)
+        pending = {**request, "complete_groups": True}
+        self.assertEqual(
+            self.post(
+                "student-groups/assign-minor",
+                {
+                    **pending,
+                    "group": wrong_group.pk,
+                },
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.post(
+                "student-groups/assign-minor",
+                {
+                    **pending,
+                    "minor": other.pk,
+                    "group": wrong_group.pk,
+                },
+            ).status_code,
+            400,
+        )
+        group = minor.groups.get(name="Group A")
+        self.assertEqual(
+            self.post(
+                "student-groups/assign-minor",
+                {
+                    **pending,
+                    "group": group.pk,
+                },
+            ).status_code,
+            200,
+        )
+        self.assertEqual(student_entry()["minor_group_id"], group.pk)
+        self.assertFalse(student_entry()["minor_group_pending"])
+
+    def test_backdated_import_creates_initial_membership_without_rewriting_existing_history(self):
+        earlier = (self.period.starts - timedelta(days=30)).isoformat()
+        draft = self.post(
+            "student-groups/preview",
+            self.group(
+                starts=earlier, file="Name,Email,Roll No.\nNew Student,backdated@example.invalid,BACK-001\n"
+            ),
+        ).json()
+        self.assertEqual(draft["errors"], [])
+        confirmed = self.post(
+            "student-groups/confirm", {"operation_id": draft["id"], "reason": "Initial roster"}
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.json())
+        membership = Membership.objects.get(student__registration="BACK-001")
+        self.assertEqual(membership.starts, datetime.fromisoformat(draft["at"]))
+        self.assertTrue(draft["at"].startswith(earlier))
+        existing = self.post(
+            "student-groups/preview", self.group(starts=earlier, students=[self.student.pk])
+        ).json()
+        self.assertIsNone(existing["id"])
+        self.assertIn("existing batch placement", str(existing["errors"]))
 
     def test_rollover_uses_common_date_or_selected_later_date(self):
         batch = current_membership(self.student, timezone.now()).batch

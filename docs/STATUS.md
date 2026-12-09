@@ -28,6 +28,14 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- Announcement topics and dedicated pages. Chromium verified the public Announcements, Examinations, and Policies URLs, combined topic and search filters after refresh, return from an announcement with browser Back, and direct links to staff publication views at 1280 and 390 px. A revised topic list stayed on the draft while the published announcement kept its original topics. Migration `0019_announcement_revision_topics` was applied locally.
+
+- Publishing workspace categories. Chromium at 1280 and 390 px verified separate content tabs, publication status filtering, return from Form studio, and the dedicated timetable path. A browser-created exam draft appeared under Exams → Unpublished. The PostgreSQL suite ran 142 tests with two optional scanner tests skipped, and TypeScript and the production build passed.
+
+- Backdated batch membership. Chromium previewed a first batch assignment dated before the current academic period and confirmed a synthetic Year 3 roster import. PostgreSQL stored the chosen date at midnight in the college timezone. Group onboarding protects earlier and later placements for students who already have batch history.
+
+- Minor allocations, 9 December 2026. Chromium created a minor without groups, assigned a Year 2 student, added two groups to the existing minor, and completed the pending allocation on a phone-sized viewport. PostgreSQL recorded the selected group. No schema migration was required.
+
 - Study-year override spacing verified in Chromium at 1280 and 390 px, including opening and closing the study-year selector.
 
 
