@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Saved policies · Campus</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/offline-policies.css" />
+    <script defer src="/offline-policies.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="/offline-policies.html">Campus</a>
+      <a id="portal-link" href="/">Open portal</a>
+    </header>
+    <main>
+      <p id="connection" class="status" role="status">
+        Checking saved policies…
+      </p>
+      <nav aria-label="Saved policies">
+        <a id="library-link" href="/offline-policies.html" hidden
+          >All saved policies</a
+        >
+      </nav>
+      <h1>Saved policies</h1>
+      <div id="content"></div>
+      <noscript
+        >Enable JavaScript to read policies saved on this device.</noscript
+      >
+    </main>
+  </body>
+</html>

@@ -1,0 +1,28 @@
+/* Selected Grauity 3.5.9 tokens. Copyright (c) 2025 Newton School.
+   MIT license in docs/licenses/grauity-MIT.txt. */
+:root {
+  --brand-0: #e5f1ff;
+  --brand-100: #c2ddff;
+  --brand-200: #94c4ff;
+  --brand-500: #0673f9;
+  --brand-600: #005ed1;
+  --brand-700: #004599;
+  --corner-radius-12px: 12px;
+  --corner-radius-4px: 4px;
+  --corner-radius-8px: 8px;
+  --error-0: #ffe5e7;
+  --error-700: #7e1219;
+  --neutral-0: #ffffff;
+  --neutral-100: #f6f7f9;
+  --neutral-200: #edeff3;
+  --neutral-300: #e1e5ea;
+  --neutral-700: #5b6271;
+  --neutral-900: #16191d;
+  --success-0: #d9fced;
+  --success-100: #acf7d3;
+  --success-700: #005c3d;
+  --warning-0: #fff1e5;
+  --warning-100: #ffd2ba;
+  --warning-500: #de5a02;
+  --warning-700: #802d00;
+}

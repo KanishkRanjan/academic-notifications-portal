@@ -24,6 +24,7 @@ class StudyYear(models.Model):
 
 
 class Batch(models.Model):
+    capacity = models.PositiveIntegerField(null=True, blank=True)
     name = models.CharField(max_length=40)
     year = models.ForeignKey(StudyYear, on_delete=models.PROTECT)
     period = models.ForeignKey(AcademicPeriod, on_delete=models.PROTECT)
@@ -35,7 +36,28 @@ class Batch(models.Model):
         return f"{self.period} · {self.year} · {self.name}"
 
 
+class LabGroup(models.Model):
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="lab_groups")
+    name = models.CharField(max_length=40)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["batch", "name"], name="unique_batch_lab")]
+
+
+class Minor(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+
+
+class MinorGroup(models.Model):
+    minor = models.ForeignKey(Minor, on_delete=models.PROTECT, related_name="groups")
+    name = models.CharField(max_length=40)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["minor", "name"], name="unique_minor_group")]
+
+
 class AdmissionCohort(models.Model):
+    admission_year = models.PositiveSmallIntegerField(unique=True)
     name = models.CharField(max_length=40, unique=True)
 
 
@@ -57,6 +79,7 @@ class AccountSecurity(models.Model):
 
 
 class Membership(models.Model):
+    lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.PROTECT)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     roster_operation = models.ForeignKey("RosterOperation", null=True, blank=True, on_delete=models.PROTECT)
     student = models.ForeignKey(Student, on_delete=models.PROTECT)
@@ -78,10 +101,59 @@ class Membership(models.Model):
         ]
 
 
+class MinorPlacement(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.PROTECT)
+    minor = models.ForeignKey(Minor, on_delete=models.PROTECT)
+    group = models.ForeignKey(MinorGroup, null=True, blank=True, on_delete=models.PROTECT)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(ends__isnull=True) | Q(ends__gt=models.F("starts")),
+                name="minor_placement_positive_interval",
+            ),
+            models.UniqueConstraint(fields=["student", "starts"], name="unique_minor_placement_start"),
+        ]
+
+
+class GroupSetupPreview(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    inputs = models.JSONField()
+    result = models.JSONField()
+    confirmed = models.BooleanField(default=False)
+
+
 class Offering(models.Model):
     subject = models.ForeignKey(Subject, on_delete=models.PROTECT)
     period = models.ForeignKey(AcademicPeriod, on_delete=models.PROTECT)
-    batches = models.ManyToManyField(Batch)
+    batches = models.ManyToManyField(Batch, blank=True)
+    years = models.ManyToManyField(StudyYear, blank=True)
+    labs = models.ManyToManyField(LabGroup, blank=True)
+
+    def membership_filter(self):
+        return Q(batch__period_id=self.period_id) & (
+            Q(batch__year__in=self.years.all())
+            | Q(batch__in=self.batches.all())
+            | Q(lab_group__in=self.labs.all())
+        )
+
+    @classmethod
+    def for_membership(cls, membership):
+        target = Q(years=membership.batch.year_id) | Q(batches=membership.batch_id)
+        if membership.lab_group_id:
+            target |= Q(labs=membership.lab_group_id)
+        return cls.objects.filter(target, period_id=membership.batch.period_id).distinct()
+
+    def audience_labels(self):
+        return [
+            *(f"Year {year.number} · All batches" for year in self.years.all()),
+            *(f"Year {batch.year.number} · {batch.name}" for batch in self.batches.all()),
+            *(f"Year {lab.batch.year.number} · {lab.batch.name} · {lab.name}" for lab in self.labs.all()),
+        ]
 
 
 class Enrolment(models.Model):
@@ -98,6 +170,17 @@ class Scope(models.Model):
     year = models.ForeignKey(StudyYear, null=True, blank=True, on_delete=models.PROTECT)
     batch = models.ForeignKey(Batch, null=True, blank=True, on_delete=models.PROTECT)
     offering = models.ForeignKey(Offering, null=True, blank=True, on_delete=models.PROTECT)
+
+    def picker_path(self):
+        if self.batch_id:
+            return [f"Year {self.batch.year.number}", f"{self.batch.name} · {self.batch.period.name}"]
+        if self.year_id:
+            return [f"Year {self.year.number}"]
+        if self.offering_id:
+            return ["Subject offerings"]
+        if self.period_id:
+            return ["Academic periods", self.period.name]
+        return ["College-wide"]
 
     def __str__(self):
         return self.name
@@ -128,7 +211,7 @@ class Role(models.Model):
     name = models.CharField(max_length=80, unique=True)
     rank = models.PositiveIntegerField(default=1)
     capabilities = models.JSONField(default=list, blank=True)
-    baseline = models.BooleanField(default=False)
+    google_required = models.BooleanField(default=False)
 
 
 class Assignment(models.Model):
@@ -167,8 +250,34 @@ class Overwrite(models.Model):
         ]
 
 
+def default_student_domains():
+    return ["adypu.edu.in"]
+
+
+def default_management_domains():
+    return ["newtonschool.co"]
+
+
 class PortalState(models.Model):
     owner = models.OneToOneField(USER, on_delete=models.PROTECT)
+    student_domains = models.JSONField(default=default_student_domains)
+    management_domains = models.JSONField(default=default_management_domains)
+
+
+class StudentRecovery(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    issued_by = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="issued_student_recoveries")
+    email = models.EmailField()
+    expires = models.DateTimeField()
+    redeemed_at = models.DateTimeField(null=True)
+    closed_at = models.DateTimeField(null=True)
+
+
+class GoogleSignInAttempt(models.Model):
+    state_hash = models.CharField(max_length=64, primary_key=True)
+    session_hash = models.CharField(max_length=64)
+    expires = models.DateTimeField()
 
 
 class Audit(models.Model):
@@ -417,25 +526,17 @@ class AttendanceSession(models.Model):
     ends = models.DateTimeField()
 
 
-class StudentImport(models.Model):
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
-    batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
-    cohort = models.ForeignKey(AdmissionCohort, on_delete=models.PROTECT)
-    starts = models.DateTimeField()
-    rows = models.JSONField()
-    created = models.DateTimeField(default=timezone.now)
-    confirmed = models.BooleanField(default=False)
-    users = models.ManyToManyField(USER, related_name="student_imports", blank=True)
-
-
 class AccountMail(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(USER, on_delete=models.PROTECT)
     requested_by = models.ForeignKey(
         USER, null=True, related_name="requested_account_mail", on_delete=models.PROTECT
     )
-    purpose = models.CharField(max_length=10, choices=[("invite", "invite"), ("reset", "reset")])
+    purpose = models.CharField(
+        max_length=10,
+        choices=[("invite", "invite"), ("reset", "reset"), ("recovery", "recovery"), ("welcome", "welcome")],
+    )
+    recovery = models.OneToOneField(StudentRecovery, null=True, on_delete=models.PROTECT)
     credential_stamp = models.CharField(max_length=64)
     status = models.CharField(max_length=10, default="queued")
     attempts = models.PositiveIntegerField(default=0)

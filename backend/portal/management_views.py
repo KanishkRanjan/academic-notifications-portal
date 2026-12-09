@@ -10,7 +10,11 @@ from .models import Area, Category, Role, Scope, Overwrite, Recipient, Outbox, P
 
 def overview(actor):
     global_permissions = access.resolve(actor, scope=Scope.objects.get(pk=1))["permissions"]
-    all_areas = list(Area.objects.select_related("scope", "category"))
+    all_areas = list(
+        Area.objects.select_related(
+            "scope__batch__year", "scope__batch__period", "scope__year", "scope__period", "category"
+        )
+    )
     area_permissions = {a.pk: set(access.resolve(actor, a)["permissions"]) for a in all_areas}
     areas = [a for a in all_areas if "overwrites.manage" in area_permissions[a.pk]]
     deliveries = []
@@ -73,7 +77,10 @@ def overview(actor):
         ]
         if rules
         else [],
-        "areas": [{"id": a.pk, "name": str(a), "scope": str(a.scope)} for a in areas],
+        "areas": [
+            {"id": a.pk, "name": str(a), "scope": str(a.scope), "scope_path": a.scope.picker_path()}
+            for a in areas
+        ],
         "deliveries": deliveries,
         "polls": poll_rows,
     }

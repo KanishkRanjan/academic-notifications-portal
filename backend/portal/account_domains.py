@@ -1,0 +1,53 @@
+"""Allowed email domains for the two account categories."""
+
+import re
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from rest_framework import serializers
+
+from . import access
+from .academic_api import StrictInput
+from .models import PortalState, default_management_domains, default_student_domains
+
+
+class DomainSettingsInput(StrictInput):
+    student_domains = serializers.ListField(
+        child=serializers.CharField(max_length=253), min_length=1, max_length=20
+    )
+    management_domains = serializers.ListField(
+        child=serializers.CharField(max_length=253), min_length=1, max_length=20
+    )
+    reason = serializers.CharField(max_length=500)
+
+
+def allowed_email(email, category, state=None):
+    state = state or PortalState.objects.filter(pk=1).first()
+    lists = {
+        "student": state.student_domains if state else default_student_domains(),
+        "management": state.management_domains if state else default_management_domains(),
+    }
+    _, separator, domain = email.strip().casefold().rpartition("@")
+    return bool(separator and domain in lists[category])
+
+
+@transaction.atomic
+def save(actor, data):
+    if not access.is_owner(actor):
+        raise PermissionDenied("Only the Super Admin can change allowed email domains.")
+    state = access.lock_portal()
+    for key in ("student_domains", "management_domains"):
+        domains = sorted({item.casefold().strip() for item in data[key]})
+        if any(
+            not re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", domain
+            )
+            for domain in domains
+        ):
+            raise ValidationError("Enter exact email domains, such as adypu.edu.in.")
+        setattr(state, key, domains)
+    if not allowed_email(actor.email, "management", state):
+        raise ValidationError("Keep the Super Admin's email domain enabled.")
+    state.save(update_fields=["student_domains", "management_domains"])
+    access.audit(actor, "accounts.domains", "portal", data["reason"])
+    return state

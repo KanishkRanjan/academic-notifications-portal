@@ -27,7 +27,7 @@ Run migrations against a new database, then initialize it without demo accounts 
 ./scripts/manage bootstrap_college --owner-username college.owner --owner-email owner@example.edu
 ```
 
-The command writes a random initial password to `.runtime/owner-credentials.txt` with owner-only permissions. It refuses to overwrite that file or initialize an existing college. Keep credentials in private storage. The owner must change the initial password through the portal before using private APIs or the data inspector. Public reading remains available. Student accounts created through Academic administration have the same first-sign-in requirement.
+The command writes a random initial password to `.runtime/owner-credentials.txt` with owner-only permissions. It refuses to overwrite that file or initialize an existing college. Keep credentials in private storage. The owner must change the initial password through the portal before using private APIs or the data inspector. Public reading remains available. Student accounts created through Academic administration use Google sign-in.
 
 After signing in, create the academic year, batches, intake cohort and subject offerings, then add students. `academic.manage`, `accounts.provision` and `roster.manage` are separate college-wide permissions that can be assigned through custom bundles. A publishing permission alone does not grant account administration.
 
@@ -75,7 +75,11 @@ Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under s
 
 ## Account invitations and recovery
 
-`accounts.provision` controls import previews, confirmations, staff creation, staff status and invitation management. Accounts created by bulk import and the staff form have unusable initial passwords and no delegated responsibilities. Assign permission bundles separately. Existing manual student creation and owner bootstrap retain their forced initial-password change flow.
+`accounts.provision` controls student roster import and Management invitations and status. Students have unusable passwords and no Management role assignments. The owner bootstraps Management roles and may delegate role management within the assigned hierarchy and scope. Only the Super Admin edits the separate Student and Management email-domain lists. They default to `adypu.edu.in` and `newtonschool.co`.
+
+Set `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET` and `GOOGLE_SIGNIN_REDIRECT_URI` to enable Google login. Register the exact portal callback `https://your-college-origin/api/student-google/callback` in the Google OAuth web client. This login flow uses OpenID and email claims. Google Meet uses its own configuration. Register real test users and verify the Workspace consent configuration before the pilot.
+
+Students are found by verified college email on first sign-in, then bound to Google's stable account ID. For a lost Google account, grant selected Management users `accounts.recover`. They can issue or cancel a one-use link from **Academic administration → Account access**. Enter the approved replacement Workspace email and an audit reason. Completing the 30-minute flow updates the Google binding and ends older student sessions. Confirm SMTP connectivity and delivery to a test inbox before giving access to students.
 
 Use a trusted configured origin for recovery links. `ACCOUNT_PUBLIC_ORIGIN` must contain only an origin, without credentials, path, query or fragment. HTTPS is required when `DEBUG=0`; production mail is rejected if the origin is unsafe. The incoming Host header is never used to build the link.
 
@@ -101,7 +105,7 @@ This worker is separate from announcement delivery. It generates Django reset to
 
 The local file-mail directory is restricted to the process owner. It contains credential-bearing links: never publish it, attach it to issues or expose it through the web server. The UI shows delivery status without links, and does not expose public recovery requests in the staff invitation list. Treat mail archives and database backups as private. SMTP acceptance does not prove inbox arrival.
 
-CSV previews store identity data, never passwords. Each preview is tied to its author, batch and cohort, expires for confirmation after 30 minutes, and creates every account in one transaction. Duplicate or malformed input blocks confirmation; a new conflict at confirmation rolls back the entire import. Completed imports remain idempotent on retry. Account deactivation retains memberships, submissions, permissions and audit history. Owner and self-deactivation are protected.
+Roster previews store identity data and the proposed group assignments. Each preview is tied to its author, placement selections and cohort, expires for confirmation after 30 minutes, and creates every account in one transaction. Duplicate or malformed input blocks confirmation; a new conflict at confirmation rolls back the entire import. Completed imports remain idempotent on retry. Account deactivation retains memberships, submissions, permissions and audit history. Owner and self-deactivation are protected.
 
 ## Production containers
 

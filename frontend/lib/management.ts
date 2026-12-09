@@ -10,7 +10,12 @@ export const managementSchema = z.object({
     }),
   ),
   areas: z.array(
-    z.object({ id: z.number(), name: z.string(), scope: z.string() }),
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      scope: z.string(),
+      scope_path: z.array(z.string()),
+    }),
   ),
   deliveries: z.array(
     z.object({

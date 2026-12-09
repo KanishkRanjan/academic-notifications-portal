@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState, useRef } from "react";
+import Image from "next/image";
 import { z } from "zod";
 import {
   Bell,
@@ -26,9 +27,16 @@ import {
   BarChart3,
   History,
   Inbox,
-  Sparkles,
 } from "lucide-react";
-import { Dialog } from "../components/interaction";
+import { Dialog, LoadError } from "../components/interaction";
+import {
+  SavePolicyLibrary,
+  useOfflinePolicies,
+} from "../components/offline-policies";
+import {
+  offlinePolicies,
+  supportsOfflinePolicies,
+} from "../lib/offline-policies";
 import {
   api,
   areaLabel,
@@ -109,6 +117,7 @@ function takeRecoveryLink(): RecoveryMode | null {
 }
 
 export default function Portal() {
+  const offline = useOfflinePolicies();
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
@@ -129,6 +138,12 @@ export default function Portal() {
   const mustChangePassword = session?.user?.must_change_password ?? false;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [classCards, setClassCards] = useState<
+    | { kind: "loading" }
+    | { kind: "ready"; posts: Post[] }
+    | { kind: "error"; message: string }
+  >({ kind: "loading" });
+  const [classCardRetry, setClassCardRetry] = useState(0);
   const [mobile, setMobile] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -175,6 +190,34 @@ export default function Portal() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+  useEffect(() => {
+    if (
+      view !== "timetable" ||
+      !session?.user ||
+      session.user.must_change_password
+    )
+      return;
+    let active = true;
+    setClassCards({ kind: "loading" });
+    void api("class-cards", z.array(postSchema)).then(
+      (posts) => {
+        if (active) setClassCards({ kind: "ready", posts });
+      },
+      (err: unknown) => {
+        if (active)
+          setClassCards({
+            kind: "error",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Could not load your class card.",
+          });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [view, session?.user, classCardRetry]);
   const guestViewsRecorded = useRef(new Set<number>());
   const openPost = useCallback(async (id: number, revision?: number) => {
     try {
@@ -183,6 +226,14 @@ export default function Portal() {
         detailSchema,
       );
       setDetail(post);
+      if (
+        post.kind === "policy" &&
+        !revision &&
+        !post.historical &&
+        supportsOfflinePolicies()
+      ) {
+        void offlinePolicies({ type: "save-policy", id }).catch(() => {});
+      }
       window.history.pushState(
         {},
         "",
@@ -213,6 +264,23 @@ export default function Portal() {
         if (recoveryMode) setRecovery(recoveryMode);
         const p = new URLSearchParams(window.location.search);
         if (p.has("meet")) setView("meetings");
+        if (p.get("google-signin") === "failed")
+          setError(
+            "Could not sign in. Use your registered college Google account or contact management.",
+          );
+        if (p.has("google-signin")) window.history.replaceState({}, "", "/");
+        const recoveryToken = new URLSearchParams(
+          window.location.hash.slice(1),
+        ).get("student_recovery");
+        if (recoveryToken) {
+          window.history.replaceState({}, "", "/");
+          const result = await api(
+            "student-google/redeem",
+            z.object({ url: z.url() }),
+            { token: recoveryToken },
+          );
+          window.location.assign(result.url);
+        }
         if (p.get("post"))
           await openPost(
             Number(p.get("post")),
@@ -225,8 +293,17 @@ export default function Portal() {
       }
     })();
   }, [refresh, openPost]);
+  const currentPolicyId =
+    detail?.kind === "policy" && !detail.historical ? detail.id : null;
+  useEffect(() => {
+    if (currentPolicyId === null) return;
+    const reconnect = () => window.location.reload();
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [currentPolicyId]);
   function navigate(next: View) {
     setView(next);
+    setError("");
     setDetail(null);
     setActiveForm(null);
     setMobile(false);
@@ -279,11 +356,14 @@ export default function Portal() {
       ),
     ) ?? false;
   const pageTitle = detail
-    ? "Announcement"
+    ? detail.kind === "timetable"
+      ? "Class card"
+      : "Announcement"
     : (navigation.find((n) => n.id === view)?.label ??
       extraTitles[view] ??
       "Campus");
   const privateView = [
+    "timetable",
     "forms",
     "polls",
     "inbox",
@@ -318,23 +398,24 @@ export default function Portal() {
         }}
         className={`sidebar ${mobile ? "mobile-open" : ""}`}
       >
-        <a className="brand" href="/" aria-label="Campus home">
-          <span className="brand-mark">
-            <GraduationCap size={24} />
-          </span>
+        <a
+          className="brand"
+          href="/"
+          aria-label="Newton School of Technology home"
+        >
+          <Image
+            className="brand-mark"
+            src="/newton-school-mark.svg"
+            width={32}
+            height={42}
+            alt=""
+          />
           <span>
-            campus<span className="brand-period">.</span>
-            <small>ACADEMIC NOTIFICATIONS</small>
+            Newton School
+            <br />
+            of Technology
           </span>
         </a>
-        <div className="college-switch">
-          <span className="college-avatar">CS</span>
-          <div>
-            <strong>B.Tech CSIM</strong>
-            <small>Academic community</small>
-          </div>
-          <SlidersHorizontal size={15} />
-        </div>
         <div className="nav-label">YOUR CAMPUS</div>
         <nav>
           {navigation.map((n) => (
@@ -383,6 +464,7 @@ export default function Portal() {
           can("roles.manage") ||
           can("academic.manage") ||
           can("accounts.provision") ||
+          can("accounts.recover") ||
           can("roster.manage")) && (
           <>
             <div className="nav-label">MANAGE</div>
@@ -427,7 +509,8 @@ export default function Portal() {
             )}
             {(can("roster.manage") ||
               can("academic.manage") ||
-              can("accounts.provision")) && (
+              can("accounts.provision") ||
+              can("accounts.recover")) && (
               <button
                 className="nav-item"
                 aria-current={view === "roster" && !detail ? "page" : undefined}
@@ -440,14 +523,6 @@ export default function Portal() {
           </>
         )}
         <div className="sidebar-bottom">
-          <div className="public-note">
-            <BookOpen size={18} />
-            <p>
-              Open to read.
-              <br />
-              <strong>Yours to stay informed.</strong>
-            </p>
-          </div>
           {session?.user ? (
             <div className="account">
               <span className="avatar">{session.user.name.charAt(0)}</span>
@@ -500,7 +575,9 @@ export default function Portal() {
           </div>
           <div className="topbar-actions">
             <span className="public-badge">
-              {detail || !privateView ? "Public reading" : "Private workspace"}
+              {(detail ? detail.kind === "timetable" : privateView)
+                ? "Private workspace"
+                : "Public reading"}
             </span>
             <button
               className="icon-button"
@@ -527,9 +604,36 @@ export default function Portal() {
           </div>
         </header>
         <main id="main" ref={main} tabIndex={-1}>
+          {offline && (
+            <div role="status" className="notice policy-offline-status">
+              <span>
+                You’re offline. Open a saved copy to check when it was last
+                verified.
+              </span>
+              <a
+                href={
+                  detail?.kind === "policy"
+                    ? `/offline-policies.html?post=${detail.id}`
+                    : "/offline-policies.html"
+                }
+              >
+                {detail?.kind === "policy"
+                  ? "Open saved copy"
+                  : "Saved policies"}
+              </a>
+            </div>
+          )}
           {error && (
             <div role="alert" className="error alert">
-              {error}
+              <span>
+                {error}
+                {!offline && error.startsWith("Could not reach the portal") && (
+                  <>
+                    {" "}
+                    <a href="/offline-policies.html">Saved policies</a>
+                  </>
+                )}
+              </span>
               <button aria-label="Dismiss error" onClick={() => setError("")}>
                 <X size={16} />
               </button>
@@ -544,11 +648,13 @@ export default function Portal() {
             <PostDetail
               post={detail}
               session={session}
+              offline={offline}
               edit={
                 !detail.historical &&
                 session?.areas.some(
                   (a) =>
                     a.id === detail.area_id &&
+                    (detail.kind !== "timetable" || a.batch_id !== null) &&
                     contentAllowed(a, "write", detail.kind),
                 )
                   ? () => {
@@ -573,10 +679,15 @@ export default function Portal() {
               <span className="large-icon">
                 <LogIn />
               </span>
-              <h1>Make it your campus.</h1>
+              <h1>
+                {view === "timetable"
+                  ? "Your class card"
+                  : "Make it your campus."}
+              </h1>
               <p>
-                Sign in to respond to forms, vote in polls, and keep track of
-                your notifications.
+                {view === "timetable"
+                  ? "Sign in to see the timetable for your batch."
+                  : "Sign in to respond to forms, vote in polls, and keep track of your notifications."}
               </p>
               <button
                 className="button primary"
@@ -591,15 +702,11 @@ export default function Portal() {
                 <>
                   <div className="page-heading">
                     <div>
-                      <div className="eyebrow">YOUR ACADEMIC COMPANION</div>
                       <h1>
                         {session?.user
                           ? `Welcome back, ${session.user.name.split(" ")[0]}.`
-                          : "Stay in the know."}
+                          : "Campus overview"}
                       </h1>
-                      <p>
-                        Important updates. Clear next steps. All in one place.
-                      </p>
                     </div>
                     <span className="date-chip">
                       <CalendarDays size={16} />
@@ -612,18 +719,15 @@ export default function Portal() {
                   </div>
                   <section className="hero">
                     <div className="hero-copy">
-                      <div className="hero-label">
-                        <Sparkles size={15} />
-                        LATEST FROM YOUR CAMPUS
-                      </div>
-                      <h2>{latest?.title ?? "Your campus, in focus."}</h2>
+                      <p className="hero-label">Latest update</p>
+                      <h2>{latest?.title ?? "No published updates yet"}</h2>
                       <p>
                         {latest?.body.slice(0, 160) ??
                           "Published academic updates will appear here."}
                       </p>
                       {latest && (
                         <button
-                          className="button hero-button"
+                          className="button primary hero-button"
                           onClick={() => void openPost(latest.id)}
                         >
                           <FileText size={17} />
@@ -631,39 +735,13 @@ export default function Portal() {
                         </button>
                       )}
                     </div>
-                    <div className="hero-art" aria-hidden="true">
-                      <div className="orbit orbit-one" />
-                      <div className="orbit orbit-two" />
-                      <div className="art-card art-main">
-                        <span className="art-icon">
-                          <Check />
-                        </span>
-                        <span className="art-line wide" />
-                        <span className="art-line" />
-                        <span className="art-line short" />
-                        <div className="art-tags">
-                          <i />
-                          <i />
-                        </div>
-                      </div>
-                      <div className="art-bubble bubble-book">
-                        <BookOpen size={25} />
-                      </div>
-                      <div className="art-bubble bubble-bell">
-                        <Bell size={23} />
-                      </div>
-                      <div className="art-caption">
-                        <span />
-                        Everything, in its place.
-                      </div>
-                    </div>
                   </section>
                   <div className="quick-grid">
                     <button
                       className="quick-card"
                       onClick={() => navigate("timetable")}
                     >
-                      <span className="quick-icon lavender">
+                      <span className="quick-icon schedule">
                         <CalendarDays />
                       </span>
                       <div>
@@ -675,10 +753,10 @@ export default function Portal() {
                     <button
                       className="quick-card"
                       onClick={() =>
-                        navigate(session?.user ? "inbox" : "policy")
+                        navigate(pending.length ? "inbox" : "policy")
                       }
                     >
-                      <span className="quick-icon amber">
+                      <span className="quick-icon policies">
                         <ShieldCheck />
                       </span>
                       <div>
@@ -689,8 +767,8 @@ export default function Portal() {
                         </strong>
                         <small>
                           {pending.length
-                            ? "Take a moment to review"
-                            : "The current rules, clearly explained"}
+                            ? "Open your inbox"
+                            : "Browse current policies"}
                         </small>
                       </div>
                       <ChevronRight size={18} />
@@ -699,44 +777,36 @@ export default function Portal() {
                       className="quick-card"
                       onClick={() => navigate("forms")}
                     >
-                      <span className="quick-icon mint">
+                      <span className="quick-icon forms">
                         <FileText />
                       </span>
                       <div>
                         <strong>Forms & responses</strong>
                         <small>
-                          {forms.filter((f) => !f.submitted).length || "View"}{" "}
-                          open requests
+                          {session?.user
+                            ? `${forms.filter((f) => !f.submitted).length} open requests`
+                            : "Sign in to view requests"}
                         </small>
                       </div>
                       <ChevronRight size={18} />
                     </button>
                   </div>
                 </>
-              ) : [
-                  "general",
-                  "subject",
-                  "exam",
-                  "policy",
-                  "timetable",
-                  "inbox",
-                ].includes(view) ? (
+              ) : ["general", "subject", "exam", "policy", "inbox"].includes(
+                  view,
+                ) ? (
                 <div className="page-heading">
                   <div>
-                    <div className="eyebrow">
-                      {view === "policy"
-                        ? "THE SOURCE OF TRUTH"
-                        : "YOUR CAMPUS, ORGANIZED"}
-                    </div>
                     <h1>{pageTitle}</h1>
                     <p>
                       {view === "policy"
-                        ? "Current policies, clear guidance, and a history you can trust."
+                        ? "Browse college policies and their publication history."
                         : view === "inbox"
                           ? "Notifications addressed to you, with your acknowledgements."
-                          : "Find the latest information and keep your next steps clear."}
+                          : "Search published updates or filter by audience."}
                     </p>
                   </div>
+                  {view === "policy" && <SavePolicyLibrary offline={offline} />}
                 </div>
               ) : null}
               {[
@@ -745,120 +815,119 @@ export default function Portal() {
                 "subject",
                 "exam",
                 "policy",
-                "timetable",
                 "inbox",
               ].includes(view) && (
-                <section className="feed-layout">
-                  <div className="feed-column">
-                    <div className="section-heading">
-                      <div>
-                        <h2>
-                          {view === "overview"
-                            ? "Latest updates"
-                            : view === "inbox"
-                              ? "Your notifications"
-                              : "Browse updates"}
-                        </h2>
-                        <p className="muted small">
-                          {view === "overview"
-                            ? "A clear view of what’s happening."
-                            : "Only current, published versions appear here."}
-                        </p>
+                <section aria-labelledby="updates-heading">
+                  <div className="section-heading">
+                    <div>
+                      <h2 id="updates-heading">
+                        {view === "overview"
+                          ? "Latest updates"
+                          : view === "inbox"
+                            ? "Your notifications"
+                            : "Browse updates"}
+                      </h2>
+                      {view === "policy" && (
+                        <p className="muted small">Current versions</p>
+                      )}
+                    </div>
+                    <span className="count-label">
+                      {view === "inbox" ? inbox.length : filtered.length}{" "}
+                      {(view === "inbox" ? inbox.length : filtered.length) === 1
+                        ? "update"
+                        : "updates"}
+                    </span>
+                  </div>
+                  <div className="filter-bar">
+                    <label className="search-box">
+                      <Search size={18} />
+                      <input
+                        aria-label="Search updates"
+                        placeholder="Search updates…"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                      />
+                    </label>
+                    <label className="filter-select">
+                      <SlidersHorizontal size={16} />
+                      <select
+                        aria-label="Filter by audience"
+                        value={areaId}
+                        onChange={(e) => setAreaId(e.target.value)}
+                      >
+                        <option value="">All areas</option>
+                        {session?.areas.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {areaLabel(a)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="feed-list">
+                    {(view === "inbox"
+                      ? inbox.filter(
+                          (p) =>
+                            !query ||
+                            (p.title + " " + p.body)
+                              .toLowerCase()
+                              .includes(query.toLowerCase()),
+                        )
+                      : filtered
+                    ).map((p) => (
+                      <PostCard
+                        key={p.revision_id}
+                        post={p}
+                        open={() => void openPost(p.id)}
+                      />
+                    ))}
+                    {filtered.length === 0 && view !== "inbox" && (
+                      <div className="panel empty">
+                        <Search size={28} />
+                        <h3>No updates found</h3>
+                        <p>Try a different search or audience.</p>
                       </div>
-                      <span className="count-label">
-                        {view === "inbox" ? inbox.length : filtered.length}{" "}
-                        updates
-                      </span>
-                    </div>
-                    <div className="filter-bar">
-                      <label className="search-box">
-                        <Search size={18} />
-                        <input
-                          aria-label="Search updates"
-                          placeholder="Search updates…"
-                          value={query}
-                          onChange={(e) => setQuery(e.target.value)}
-                        />
-                      </label>
-                      <label className="filter-select">
-                        <SlidersHorizontal size={16} />
-                        <select
-                          aria-label="Filter by audience"
-                          value={areaId}
-                          onChange={(e) => setAreaId(e.target.value)}
-                        >
-                          <option value="">All areas</option>
-                          {session?.areas.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {areaLabel(a)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                    <div className="feed-list">
-                      {(view === "inbox"
-                        ? inbox.filter(
-                            (p) =>
-                              !query ||
-                              (p.title + " " + p.body)
-                                .toLowerCase()
-                                .includes(query.toLowerCase()),
-                          )
-                        : filtered
-                      ).map((p) => (
-                        <PostCard
-                          key={p.revision_id}
-                          post={p}
-                          open={() => void openPost(p.id)}
-                        />
-                      ))}
-                      {filtered.length === 0 && view !== "inbox" && (
-                        <div className="panel empty">
-                          <Search size={28} />
-                          <h3>No updates found</h3>
-                          <p>Try a different search or audience.</p>
-                        </div>
-                      )}
-                      {view === "inbox" && !inbox.length && (
-                        <div className="panel empty">
-                          <Inbox />
-                          <h3>You’re all caught up</h3>
-                          <p>Your next notifications will appear here.</p>
-                        </div>
-                      )}
+                    )}
+                    {view === "inbox" && !inbox.length && (
+                      <div className="panel empty">
+                        <Inbox />
+                        <h3>You’re all caught up</h3>
+                        <p>Your next notifications will appear here.</p>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+              {view === "timetable" && (
+                <section aria-labelledby="class-card-heading">
+                  <div className="page-heading">
+                    <div>
+                      <h1 id="class-card-heading">Your class card</h1>
+                      <p>Published timetables for your current batch.</p>
                     </div>
                   </div>
-                  <aside className="right-column">
-                    <div className="panel campus-guide">
-                      <div className="guide-icon">
-                        <BookOpen size={24} />
-                      </div>
-                      <h3>Know where to look.</h3>
-                      <p>
-                        Policies have a permanent home. Announcements keep you
-                        up to date. Your inbox tracks what needs your attention.
-                      </p>
-                      <button
-                        className="text-button"
-                        onClick={() => navigate("policy")}
-                      >
-                        Browse the policy library <ChevronRight size={15} />
-                      </button>
+                  {classCards.kind === "loading" ? (
+                    <p role="status">Loading your class card…</p>
+                  ) : classCards.kind === "error" ? (
+                    <LoadError
+                      message={classCards.message}
+                      retry={() => setClassCardRetry((count) => count + 1)}
+                    />
+                  ) : classCards.posts.length ? (
+                    <div className="feed-list">
+                      {classCards.posts.map((post) => (
+                        <PostCard
+                          key={post.id}
+                          post={post}
+                          open={() => void openPost(post.id)}
+                        />
+                      ))}
                     </div>
-                    <div className="panel clarity-card">
-                      <ShieldCheck size={22} />
-                      <h3>Always the current version.</h3>
-                      <p>
-                        Published changes stay in the history. The main policy
-                        link always opens the version in effect.
-                      </p>
-                    </div>
-                    <div className="campus-footnote">
-                      B.Tech CSIM
-                      <br />A shared place for academic clarity.
-                    </div>
-                  </aside>
+                  ) : (
+                    <p className="panel empty">
+                      No class card has been published for your current batch.
+                    </p>
+                  )}
                 </section>
               )}
               {view === "forms" &&
@@ -902,7 +971,7 @@ export default function Portal() {
                           key={f.version_id}
                           onClick={() => setActiveForm(f)}
                         >
-                          <span className="quick-icon lavender">
+                          <span className="quick-icon schedule">
                             <FileText />
                           </span>
                           <span
@@ -996,11 +1065,11 @@ export default function Portal() {
         </main>
         <footer className="main-footer">
           <span>Campus · Academic notifications</span>
-          <span>One community. A clearer picture.</span>
         </footer>
       </div>
       {loginOpen && (
         <LoginDialog
+          googleEnabled={session?.google_signin ?? false}
           forgot={() => {
             setLoginOpen(false);
             setRecovery({ kind: "request" });
@@ -1098,9 +1167,23 @@ function PostCard({ post, open }: { post: Post; open: () => void }) {
             {dateLabel(post.effective_at)}
           </time>
         </div>
-        <button className="post-title" onClick={open}>
+        <a
+          className="post-title"
+          href={`/?post=${post.id}`}
+          onClick={(event) => {
+            if (
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            open();
+          }}
+        >
           {post.title}
-        </button>
+        </a>
         <p>
           {post.body.slice(0, 150)}
           {post.body.length > 150 ? "…" : ""}
@@ -1122,19 +1205,14 @@ function PostCard({ post, open }: { post: Post; open: () => void }) {
           )}
         </div>
       </div>
-      <button
-        className="post-open"
-        aria-label={`Read ${post.title}`}
-        onClick={open}
-      >
-        <ChevronRight size={20} />
-      </button>
+      <ChevronRight className="post-open" size={20} aria-hidden="true" />
     </article>
   );
 }
 function PostDetail({
   post,
   session,
+  offline,
   login,
   back,
   history,
@@ -1144,6 +1222,7 @@ function PostDetail({
   edit?: () => void;
   post: Detail;
   session: Session | null;
+  offline: boolean;
   login: () => void;
   back: () => void;
   history: (id: number) => void;
@@ -1169,10 +1248,15 @@ function PostDetail({
           <div>
             <strong>You’re reading a previous version.</strong>
             <p>
-              This policy has been superseded. Check the current version before
-              acting.
+              {post.kind === "timetable"
+                ? "This class card has been superseded. Check the current timetable."
+                : "This policy has been superseded. Check the current version before acting."}
             </p>
-            <a href={`/?post=${post.id}`}>Open the current policy</a>
+            <a href={`/?post=${post.id}`}>
+              {post.kind === "timetable"
+                ? "Open the current class card"
+                : "Open the current policy"}
+            </a>
           </div>
         </div>
       )}
@@ -1252,7 +1336,9 @@ function PostDetail({
               </p>
               {!post.acknowledged && (
                 <button
-                  disabled={busy || (!!session?.user && !post.eligible)}
+                  disabled={
+                    busy || offline || (!!session?.user && !post.eligible)
+                  }
                   className="button primary"
                   onClick={async () => {
                     if (!session?.user) {
@@ -1280,11 +1366,13 @@ function PostDetail({
                 >
                   {busy
                     ? "Recording…"
-                    : !session?.user
-                      ? "Sign in to acknowledge"
-                      : post.eligible
-                        ? "Acknowledge version " + post.number
-                        : "Outside this publication’s audience"}
+                    : offline
+                      ? "Reconnect to acknowledge"
+                      : !session?.user
+                        ? "Sign in to acknowledge"
+                        : post.eligible
+                          ? "Acknowledge version " + post.number
+                          : "Outside this publication’s audience"}
                 </button>
               )}
             </div>
@@ -1330,10 +1418,12 @@ function PostDetail({
   );
 }
 function LoginDialog({
+  googleEnabled,
   forgot,
   close,
   loggedIn,
 }: {
+  googleEnabled: boolean;
   forgot: () => void;
   close: () => void;
   loggedIn: () => Promise<void>;
@@ -1356,14 +1446,51 @@ function LoginDialog({
       >
         <X size={20} />
       </button>
-      <span className="brand-mark">
-        <GraduationCap />
-      </span>
+      <Image
+        className="brand-mark"
+        src="/newton-school-mark.svg"
+        width={32}
+        height={42}
+        alt="Newton School of Technology"
+      />
       <h2 id="login-heading">Welcome to your campus.</h2>
       <p className="muted">
-        Sign in to respond, acknowledge, and stay on top of your updates.
+        Students use their college Google account. Management users can use
+        Google or their permitted management credentials.
       </p>
+      <button
+        className="button primary full-width"
+        disabled={busy || !googleEnabled}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            await loadSession();
+            const result = await api(
+              "student-google/start",
+              z.object({ url: z.url() }),
+              {},
+            );
+            window.location.assign(result.url);
+          } catch (err) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Google sign-in is unavailable.",
+            );
+            setBusy(false);
+          }
+        }}
+      >
+        Sign in with Google
+      </button>
+      {!googleEnabled && (
+        <p className="fine-print">
+          Student Google sign-in is unavailable on this installation.
+        </p>
+      )}
       <form
+        aria-label="Management sign-in"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
@@ -1379,7 +1506,7 @@ function LoginDialog({
         }}
       >
         <label className="field">
-          Username
+          Management username
           <input
             data-initial-focus=""
             autoComplete="username"
@@ -1404,7 +1531,7 @@ function LoginDialog({
           </p>
         )}
         <button disabled={busy} className="button primary full-width">
-          {busy ? "Signing in…" : "Sign in"}
+          {busy ? "Signing in…" : "Sign in as management"}
         </button>
       </form>
       <button className="text-button" onClick={forgot}>

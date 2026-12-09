@@ -8,7 +8,7 @@ from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
-from portal import polls, publishing, roster, onboarding, account_recovery
+from portal import polls, publishing, roster, student_groups, account_recovery
 from portal.models import Membership, Batch, RosterCorrection, AccountMail, AuthRateLimit
 
 
@@ -104,33 +104,36 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         owner = User.objects.get(username="owner")
         student = User.objects.get(username="student").student
         batch = Membership.objects.get(student=student).batch
-        preview = onboarding.preview_import(
-            owner,
-            {
-                "csv": "username,email,first_name,last_name,registration\nimport.concurrent,concurrent@example.invalid,Aya,Sen,CONCURRENT-1\n",
-                "batch": batch,
-                "cohort": student.admission_cohort,
-                "starts": timezone.now(),
-            },
+        inputs = student_groups.PreviewInput(
+            data={
+                "file": "Name,Email,Roll No.\nAya Sen,concurrent@example.invalid,CONCURRENT-1\n",
+                "period": batch.period_id,
+                "year": batch.year.number,
+                "cohort": student.admission_cohort_id,
+                "batches": [{"name": batch.name, "labs": ["One", "Two"]}],
+                "strategy": "balanced",
+            }
         )
+        inputs.is_valid(raise_exception=True)
+        preview = student_groups.preview(owner, inputs.validated_data)
 
         def confirm():
-            return onboarding.confirm_import(
+            return student_groups.confirm(
                 User.objects.get(username="owner"), preview["id"], "Concurrent confirmation"
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(self.worker, [confirm, confirm]))
         self.assertTrue(all(result["count"] == 1 for result in results))
-        self.assertEqual(User.objects.filter(username="import.concurrent").count(), 1)
-        self.assertEqual(AccountMail.objects.count(), 1)
+        self.assertEqual(User.objects.filter(email="concurrent@example.invalid").count(), 1)
+        self.assertEqual(AccountMail.objects.count(), 0)
 
     def test_reset_token_can_be_consumed_once_under_concurrency(self):
         from django.contrib.auth.tokens import default_token_generator
         from django.utils.encoding import force_bytes
         from django.utils.http import urlsafe_base64_encode
 
-        user = User.objects.get(username="student")
+        user = User.objects.get(username="publisher")
         data = {
             "uid": urlsafe_base64_encode(force_bytes(user.pk)),
             "token": default_token_generator.make_token(user),

@@ -24,10 +24,10 @@ import {
   type PortalForm,
   type Session,
   api,
-  areaLabel,
   dateLabel,
 } from "../lib/api";
 
+import { areaOptions, Picker, singleValue } from "./picker";
 import { ResponseUpload } from "./uploads";
 
 const fieldLabels: Record<Field["type"], string> = {
@@ -349,19 +349,12 @@ export function FormBuilder({
           Form title
           <input value={title} onChange={(e) => setTitle(e.target.value)} />
         </label>
-        <label className="field">
-          Audience
-          <select
-            value={areaId}
-            onChange={(e) => setAreaId(Number(e.target.value))}
-          >
-            {areas.map((a) => (
-              <option key={a.id} value={a.id}>
-                {areaLabel(a)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Picker
+          label="Audience"
+          nodes={areaOptions(areas)}
+          selected={singleValue(areaId)}
+          onChange={([id]) => setAreaId(Number(id))}
+        />
         <label className="field">
           Deadline
           <input

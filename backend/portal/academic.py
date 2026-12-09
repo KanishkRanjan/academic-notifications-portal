@@ -13,7 +13,6 @@ from .models import (
     AcademicPeriod,
     StudyYear,
     Batch,
-    AdmissionCohort,
     Subject,
     Offering,
     Student,
@@ -67,6 +66,8 @@ def create_period(actor, data):
     access.lock_portal()
     if data["ends"] <= data["starts"]:
         raise ValidationError("The academic period must end after it starts.")
+    if AcademicPeriod.objects.filter(starts__lte=data["ends"], ends__gte=data["starts"]).exists():
+        raise ValidationError("The dates overlap an existing academic period.")
     period = save_record(AcademicPeriod(**data))
     scope = Scope.objects.create(name=period.name, period=period)
     publishing_areas(scope)
@@ -107,15 +108,6 @@ def enable_batch_areas(actor, data):
 
 
 @transaction.atomic
-def create_cohort(actor, data):
-    require(actor, "accounts.provision")
-    access.lock_portal()
-    cohort = save_record(AdmissionCohort(**data))
-    access.audit(actor, "academic.cohort.create", cohort.pk)
-    return cohort
-
-
-@transaction.atomic
 def create_subject(actor, data):
     require(actor)
     access.lock_portal()
@@ -133,11 +125,13 @@ def validate_membership_date(batch, at):
         raise ValidationError("The membership date must fall within the target batch’s academic period.")
 
 
-def sync_enrolments(student, batch, at, status="active"):
-    """Retain old intervals; open the offerings attached to the new active batch."""
+def sync_enrolments(membership):
+    """Retain old intervals and open offerings for the new placement."""
+    student = membership.student
+    at = membership.starts
     eligible = (
-        set(Offering.objects.filter(period=batch.period, batches=batch).values_list("pk", flat=True))
-        if status in {"active", "repeat"}
+        set(Offering.for_membership(membership).values_list("pk", flat=True))
+        if membership.status in {"active", "repeat"}
         else set()
     )
     changed_after_preview = (
@@ -168,23 +162,45 @@ def sync_enrolments(student, batch, at, status="active"):
 def create_offering(actor, data):
     require(actor)
     access.lock_portal()
-    batches = data["batches"]
-    if len({b.pk for b in batches}) != len(batches) or any(b.period_id != data["period"].pk for b in batches):
-        raise ValidationError("Choose distinct batches from the offering’s academic period.")
-    for existing in Offering.objects.filter(subject=data["subject"], period=data["period"]):
-        if set(existing.batches.values_list("pk", flat=True)) == {b.pk for b in batches}:
-            raise ValidationError("That subject offering already exists for these batches.")
-    offering = Offering.objects.create(subject=data["subject"], period=data["period"])
+    period = data["period"]
+    batches, years, labs = (data.get(key, []) for key in ("batches", "years", "labs"))
+    if not (batches or years or labs):
+        raise ValidationError("Select at least one study year, batch, or lab.")
+    for groups in (batches, years, labs):
+        if len(set(groups)) != len(groups):
+            raise ValidationError("Choose distinct batches, years, or labs.")
+    if any(batch.period_id != period.pk for batch in batches) or any(
+        lab.batch.period_id != period.pk for lab in labs
+    ):
+        raise ValidationError("Choose distinct batches and labs from the offering’s academic period.")
+
+    # A whole year or batch already includes its descendants.
+    batches = {batch for batch in batches if batch.year not in years}
+    labs = {lab for lab in labs if lab.batch not in batches and lab.batch.year not in years}
+    years = set(years)
+    for existing in Offering.objects.filter(subject=data["subject"], period=period).prefetch_related(
+        "batches", "years", "labs"
+    ):
+        if (set(existing.batches.all()), set(existing.years.all()), set(existing.labs.all())) == (
+            batches,
+            years,
+            labs,
+        ):
+            raise ValidationError("That subject offering already exists for this audience.")
+    offering = Offering.objects.create(subject=data["subject"], period=period)
     offering.batches.set(batches)
-    label = f"{offering.subject.code} · {offering.period.name} · " + ", ".join(
-        f"Y{b.year.number} {b.name}" for b in batches
-    )
+    offering.years.set(years)
+    offering.labs.set(labs)
+    label = f"{offering.subject.code} · {period.name} · " + ", ".join(offering.audience_labels())
     scope = Scope.objects.create(name=label[:120], offering=offering)
     category = Category.objects.get(name="Academics")
     Area.objects.create(name=label[:100], category=category, scope=scope)
     at = timezone.now()
     memberships = Membership.objects.filter(
-        batch__in=batches, status__in=["active", "repeat"], student__user__is_active=True, cancelled_at=None
+        offering.membership_filter(),
+        status__in=["active", "repeat"],
+        student__user__is_active=True,
+        cancelled_at=None,
     ).filter(Q(ends=None) | Q(ends__gt=at))
     for membership in memberships:
         starts = max(at, membership.starts)
@@ -196,33 +212,37 @@ def create_offering(actor, data):
     return offering
 
 
+def study_year_for_admission(period_start, admission_year):
+    number = period_start.year - admission_year + 1
+    return number if 1 <= number <= 4 else None
+
+
 @transaction.atomic
 def create_student(actor, data):
+    from . import onboarding
+
     require(actor, "accounts.provision")
-    access.lock_portal()
-    if User.objects.filter(username__iexact=data["username"]).exists():
-        raise ValidationError("That username is already in use.")
-    if User.objects.filter(email__iexact=data["email"]).exists():
-        raise ValidationError("That email address is already in use.")
-    if Student.objects.filter(registration__iexact=data["registration"]).exists():
-        raise ValidationError("That registration number is already in use.")
-    validate_membership_date(data["batch"], data["starts"])
-    user = User(
-        username=data["username"],
-        email=data["email"],
-        first_name=data["first_name"],
-        last_name=data["last_name"],
+    state = access.lock_portal()
+    batch = data["batch"]
+    cohort = data["admission_cohort"]
+    today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    if not batch.period.starts <= today <= batch.period.ends:
+        raise ValidationError("Choose a batch from the current academic period.")
+    validate_membership_date(batch, data["starts"])
+    expected_year = study_year_for_admission(batch.period.starts, cohort.admission_year)
+    exception = batch.year.number != expected_year
+    if exception and not data.get("placement_exception"):
+        raise ValidationError(
+            "Choose a batch in the study year for this admission year, or confirm a different placement."
+        )
+    user = onboarding.make_user(
+        {**data, "username": onboarding.student_username(data["registration"])}, "student", state
     )
-    validate_password(data["initial_password"], user)
-    user.set_password(data["initial_password"])
-    save_record(user)
-    student = save_record(
-        Student(user=user, registration=data["registration"], admission_cohort=data["admission_cohort"])
-    )
-    AccountSecurity.objects.create(user=user, must_change_password=True)
-    Membership.objects.create(student=student, batch=data["batch"], starts=data["starts"])
-    sync_enrolments(student, data["batch"], data["starts"])
-    access.audit(actor, "student.create", student.pk, "Initial password change required")
+    student = save_record(Student(user=user, registration=data["registration"], admission_cohort=cohort))
+    membership = Membership.objects.create(student=student, batch=batch, starts=data["starts"])
+    sync_enrolments(membership)
+    detail = f"Placement exception: Year {batch.year.number}" if exception else "Google-only student account"
+    access.audit(actor, "student.create", student.pk, detail)
     return student
 
 
@@ -250,6 +270,10 @@ def set_student_active(actor, data):
 
 @transaction.atomic
 def change_password(user, old_password, new_password):
+    from .access import is_student
+
+    if is_student(user):
+        raise PermissionDenied("Students sign in with Google.")
     # The account lock also serializes duplicate first-login password changes.
     user = User.objects.select_for_update().get(pk=user.pk)
     if not user.check_password(old_password):

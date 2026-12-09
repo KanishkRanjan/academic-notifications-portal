@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { ExternalLink, CalendarDays, RefreshCw } from "lucide-react";
-import { api, areaLabel, okSchema, type Session } from "../lib/api";
+import { api, okSchema, type Session } from "../lib/api";
+import { areaOptions, Picker, singleValue } from "./picker";
 import {
   googleStatusSchema,
   meetingsSchema,
@@ -497,23 +498,16 @@ export function Meetings({ session }: { session: Session }) {
               }}
             />
           </label>
-          <label className="field">
-            Audience
-            <select
-              value={area}
-              onChange={(e) => {
-                setArea(Number(e.target.value));
-                setMode("link");
-                setOperation("");
-              }}
-            >
-              {areas.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {areaLabel(a)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Picker
+            label="Audience"
+            nodes={areaOptions(areas)}
+            selected={singleValue(area)}
+            onChange={([id]) => {
+              setArea(Number(id));
+              setMode("link");
+              setOperation("");
+            }}
+          />
           <p className="fine-print">
             Current students in this audience are captured when you save. Later
             batch changes do not rewrite the meeting audience. Join links remain

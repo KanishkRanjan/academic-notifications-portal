@@ -13,7 +13,7 @@ from django.utils.crypto import salted_hmac
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import serializers
-from . import access, onboarding
+from . import access, account_domains, onboarding
 from .academic_api import StrictInput
 from .models import AccountMail, AccountSecurity, AuthRateLimit
 
@@ -40,7 +40,11 @@ def valid_link(data):
         user = User.objects.get(pk=int(user_id), is_active=True)
     except (ValueError, TypeError, UnicodeDecodeError, OverflowError, User.DoesNotExist):
         return False
-    return default_token_generator.check_token(user, data["token"])
+    return (
+        not access.is_student(user)
+        and account_domains.allowed_email(user.email, "management")
+        and default_token_generator.check_token(user, data["token"])
+    )
 
 
 class ResetConfirmInput(StrictInput):
@@ -81,7 +85,9 @@ def request_reset(request, email):
         "reset-email", email.casefold(), settings.ACCOUNT_RESET_EMAIL_LIMIT, 3600
     ):
         return
-    users = User.objects.filter(email__iexact=email, is_active=True)
+    if not account_domains.allowed_email(email, "management"):
+        return
+    users = User.objects.filter(email__iexact=email, is_active=True, student__isnull=True)
     for user in users:
         # Invitation-only users may establish their first password through this flow.
         if (
@@ -119,7 +125,11 @@ def confirm(data):
         user = User.objects.select_for_update().get(pk=int(user_id), is_active=True)
     except (ValueError, TypeError, UnicodeDecodeError, OverflowError, User.DoesNotExist) as exc:
         raise ValidationError("This link is invalid or expired. Request a new one.") from exc
-    if not default_token_generator.check_token(user, data["token"]):
+    if (
+        access.is_student(user)
+        or not account_domains.allowed_email(user.email, "management")
+        or not default_token_generator.check_token(user, data["token"])
+    ):
         raise ValidationError("This link is invalid or expired. Request a new one.")
     form = SetPasswordForm(user, {"new_password1": data["password"], "new_password2": data["confirmation"]})
     if not form.is_valid():

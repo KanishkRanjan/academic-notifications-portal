@@ -56,6 +56,39 @@ class UploadScanningTests(TestCase):
             self.assertTrue(upload_scanning.process_one())
         upload.refresh_from_db()
 
+    def test_class_card_attachment_requires_batch_access(self):
+        previous = Revision.objects.get(item__kind="timetable", state="published")
+        revision = publishing.write_revision(
+            self.publisher,
+            {
+                "area": previous.item.area,
+                "kind": "timetable",
+                "title": "Class card with a file",
+                "body": "Schedule details",
+                "summary": "Updated timetable",
+                "effective_at": timezone.now(),
+            },
+            previous.item,
+        )
+        upload = files.store(
+            self.publisher,
+            SimpleUploadedFile("schedule.pdf", b"%PDF-1.4\nSynthetic schedule"),
+            revision=revision,
+        )
+        self.scan(upload)
+        publishing.transition(self.publisher, revision, "publish")
+        upload.refresh_from_db()
+        self.assertFalse(upload.public)
+        url = f"/api/files/{upload.pk}"
+        other = Client()
+        other.force_login(self.other)
+        self.assertEqual(Client().get(url).status_code, 403)
+        self.assertEqual(other.get(url).status_code, 403)
+        own = self.client.get(url)
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(own["Cache-Control"], "private, no-store")
+        self.assertIn(b"Synthetic schedule", b"".join(own.streaming_content))
+
     def test_upload_is_queued_and_disabled_scanner_does_not_release(self):
         with patch("portal.upload_scanning.subprocess.Popen") as run:
             upload = self.pdf()

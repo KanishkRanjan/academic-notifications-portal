@@ -10,10 +10,21 @@ import {
   errorMessage,
 } from "../lib/academic";
 import { LoadError, SectionTabs } from "./interaction";
-import { AccountOnboarding } from "./onboarding";
-import { RosterManager, BatchSelect } from "./roster";
+import { AccountOnboarding, AccountAccess } from "./onboarding";
+import { RosterManager } from "./roster";
+import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
-const tabSchema = z.enum(["students", "structure", "transfers", "onboarding"]);
+import { MinorAllocations } from "./student-groups";
+
+const tabSchema = z.enum([
+  "students",
+  "structure",
+  "calendar",
+  "transfers",
+  "onboarding",
+  "minors",
+  "accounts",
+]);
 export function AcademicAdmin({
   session,
   changed,
@@ -33,6 +44,16 @@ export function AcademicAdmin({
         allowed: can("accounts.provision"),
       },
       {
+        id: "minors",
+        label: "Minor allocations",
+        allowed: can("accounts.provision"),
+      },
+      {
+        id: "accounts",
+        label: "Account access",
+        allowed: can("accounts.recover") || !!session.user?.super_admin,
+      },
+      {
         id: "students",
         label: "Students & accounts",
         allowed: can("accounts.provision"),
@@ -40,6 +61,11 @@ export function AcademicAdmin({
       {
         id: "structure",
         label: "Years, batches & subjects",
+        allowed: can("academic.manage"),
+      },
+      {
+        id: "calendar",
+        label: "College calendar",
         allowed: can("academic.manage"),
       },
       {
@@ -77,17 +103,13 @@ export function AcademicAdmin({
   useEffect(() => {
     void load();
   }, []);
+  const periodKey = data?.current_period_id ?? "no-current-period";
   const current = tabs.find((item) => item.id === tab)?.id ?? tabs[0]?.id;
   return (
     <section>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">ACADEMIC ADMINISTRATION</div>
-          <h1>A clear structure for every student.</h1>
-          <p>
-            One degree. Separate cohorts, study years, batches and teaching
-            periods.
-          </p>
+          <h1>Academic administration</h1>
         </div>
       </div>
       {current && (
@@ -104,16 +126,27 @@ export function AcademicAdmin({
               Loading academic records…
             </div>
           ) : current === "onboarding" ? (
-            <AccountOnboarding data={data} changed={refresh} />
+            <AccountOnboarding key={periodKey} data={data} changed={refresh} />
+          ) : current === "minors" ? (
+            <MinorAllocations />
+          ) : current === "accounts" ? (
+            <AccountAccess
+              data={data}
+              canConfigure={!!session.user?.super_admin}
+              canRecover={can("accounts.recover")}
+            />
           ) : current === "students" ? (
-            <StudentAccounts data={data} changed={refresh} />
+            <StudentAccounts key={periodKey} data={data} changed={refresh} />
           ) : current === "structure" ? (
             <AcademicStructure
+              key={periodKey}
               data={data}
               session={session}
               changed={refresh}
               compose={compose}
             />
+          ) : current === "calendar" ? (
+            <CollegeCalendar data={data} changed={refresh} />
           ) : (
             <RosterManager data={data} changed={refresh} />
           )}
@@ -123,13 +156,7 @@ export function AcademicAdmin({
   );
 }
 
-const setupSchema = z.enum([
-  "periods",
-  "years",
-  "batches",
-  "subjects",
-  "offerings",
-]);
+const setupSchema = z.enum(["years", "batches", "subjects", "offerings"]);
 function AcademicStructure({
   data,
   session,
@@ -144,16 +171,26 @@ function AcademicStructure({
   const [kind, setKind] = useState<z.infer<typeof setupSchema>>("batches");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
-  const [starts, setStarts] = useState("");
-  const [ends, setEnds] = useState("");
   const [year, setYear] = useState(0);
-  const [period, setPeriod] = useState(0);
+  const period = data.current_period_id;
+  const [historyPeriod, setHistoryPeriod] = useState<number | null>(null);
+  const currentPeriod = data.periods.find((item) => item.id === period);
+  const pastPeriods = data.periods.filter(
+    (item) => item.ends < data.calendar_date,
+  );
+  const listingPeriod = historyPeriod ?? period;
+  const batches = data.batches.filter(
+    (batch) => batch.period === listingPeriod,
+  );
+  const offerings = data.offerings.filter(
+    (offering) => offering.period === listingPeriod,
+  );
+  const needsPeriod = kind === "batches" || kind === "offerings";
   const [subject, setSubject] = useState(0);
-  const [selected, setSelected] = useState<number[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const labels = {
-    periods: "Academic period",
     years: "Study year",
     batches: "Batch",
     subjects: "Subject",
@@ -161,14 +198,12 @@ function AcademicStructure({
   };
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    if (needsPeriod && !period) return;
     setBusy(true);
     setMessage("");
     try {
       let payload;
       switch (kind) {
-        case "periods":
-          payload = { name, starts, ends };
-          break;
         case "years":
           payload = { number: year };
           break;
@@ -179,7 +214,19 @@ function AcademicStructure({
           payload = { name, code };
           break;
         case "offerings":
-          payload = { subject, period, batches: selected };
+          payload = {
+            subject,
+            period,
+            years: selected
+              .filter((value) => value.startsWith("years:"))
+              .map((value) => Number(value.split(":")[1])),
+            batches: selected
+              .filter((value) => value.startsWith("batches:"))
+              .map((value) => Number(value.split(":")[1])),
+            labs: selected
+              .filter((value) => value.startsWith("labs:"))
+              .map((value) => Number(value.split(":")[1])),
+          };
           break;
         default: {
           const exhaustive: never = kind;
@@ -217,17 +264,24 @@ function AcademicStructure({
       <div className="academic-summary">
         <div className="panel">
           <CalendarDays />
-          <strong>{data.periods.length}</strong>
-          <span>Academic periods</span>
+          <strong>{currentPeriod?.name ?? "None"}</strong>
+          <span>Current academic period</span>
         </div>
         <div className="panel">
           <Users />
-          <strong>{data.batches.length}</strong>
+          <strong>
+            {data.batches.filter((batch) => batch.period === period).length}
+          </strong>
           <span>Year-specific batches</span>
         </div>
         <div className="panel">
           <BookOpen />
-          <strong>{data.offerings.length}</strong>
+          <strong>
+            {
+              data.offerings.filter((offering) => offering.period === period)
+                .length
+            }
+          </strong>
           <span>Subject offerings</span>
         </div>
       </div>
@@ -236,7 +290,8 @@ function AcademicStructure({
           <div>
             <h2>Set up your academic structure</h2>
             <p className="muted small">
-              New records preserve previous periods and student history.
+              Batches and subject offerings are added to the current academic
+              period.
             </p>
           </div>
         </div>
@@ -259,15 +314,13 @@ function AcademicStructure({
           </select>
         </label>
         <form onSubmit={save}>
-          {["periods", "batches", "subjects"].includes(kind) && (
+          {["batches", "subjects"].includes(kind) && (
             <label className="field">
               {labels[kind]} name
               <input
                 required
                 value={name}
-                maxLength={
-                  kind === "batches" ? 40 : kind === "periods" ? 80 : 100
-                }
+                maxLength={kind === "batches" ? 40 : 100}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
@@ -283,30 +336,6 @@ function AcademicStructure({
                 placeholder="e.g. CS201"
               />
             </label>
-          )}
-          {kind === "periods" && (
-            <div className="two-columns">
-              <label className="field">
-                Starts on
-                <input
-                  type="date"
-                  required
-                  value={starts}
-                  onChange={(e) => setStarts(e.target.value)}
-                  onInput={(e) => setStarts(e.currentTarget.value)}
-                />
-              </label>
-              <label className="field">
-                Ends on
-                <input
-                  type="date"
-                  required
-                  value={ends}
-                  onChange={(e) => setEnds(e.target.value)}
-                  onInput={(e) => setEnds(e.currentTarget.value)}
-                />
-              </label>
-            </div>
           )}
           {["years", "batches"].includes(kind) && (
             <label className="field">
@@ -331,25 +360,6 @@ function AcademicStructure({
               </select>
             </label>
           )}
-          {["batches", "offerings"].includes(kind) && (
-            <label className="field">
-              Academic period
-              <select
-                value={period}
-                onChange={(e) => {
-                  setPeriod(Number(e.target.value));
-                  setSelected([]);
-                }}
-              >
-                <option value={0}>Choose a period</option>
-                {data.periods.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {kind === "offerings" && (
             <>
               <label className="field">
@@ -366,35 +376,40 @@ function AcademicStructure({
                   ))}
                 </select>
               </label>
-              <fieldset className="batch-picker">
-                <legend>Offer to these batches</legend>
-                {data.batches
-                  .filter((b) => b.period === period)
-                  .map((b) => (
-                    <label className="choice" key={b.id}>
-                      <input
-                        type="checkbox"
-                        checked={selected.includes(b.id)}
-                        onChange={(e) =>
-                          setSelected((v) =>
-                            e.target.checked
-                              ? [...v, b.id]
-                              : v.filter((id) => id !== b.id),
-                          )
-                        }
-                      />
-                      {b.label}
-                    </label>
-                  ))}
-                {!period && (
-                  <p className="muted small">
-                    Choose a period to see its batches.
-                  </p>
-                )}
-              </fieldset>
+              <Picker
+                label="Offering audience"
+                nodes={academicOptions(data, period, { audience: true })}
+                selected={selected}
+                onChange={setSelected}
+                disabled={!period}
+                multiple
+              />
+              {!!period && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() =>
+                    setSelected(data.years.map((year) => `years:${year.id}`))
+                  }
+                >
+                  Select all study years
+                </button>
+              )}
             </>
           )}
-          <button className="button primary" disabled={busy}>
+          {needsPeriod && !period && (
+            <p className="notice">
+              Set up the current academic period in College calendar.
+            </p>
+          )}
+          <button
+            className="button primary"
+            disabled={
+              busy ||
+              (needsPeriod && !period) ||
+              (kind === "offerings" && (!selected.length || !subject))
+            }
+          >
             <Plus size={16} />
             {busy ? "Creating…" : `Create ${labels[kind].toLowerCase()}`}
           </button>
@@ -405,6 +420,29 @@ function AcademicStructure({
           {message}
         </p>
       )}
+      <div className="section-heading section-spaced">
+        <h2>Batch and subject records</h2>
+        {!!pastPeriods.length && (
+          <label className="field">
+            View records for
+            <select
+              value={historyPeriod ?? ""}
+              onChange={(event) =>
+                setHistoryPeriod(Number(event.target.value) || null)
+              }
+            >
+              <option value="">
+                Current period{currentPeriod ? ` · ${currentPeriod.name}` : ""}
+              </option>
+              {pastPeriods.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       <div
         className="panel table-wrap section-spaced"
         role="region"
@@ -424,7 +462,7 @@ function AcademicStructure({
             </tr>
           </thead>
           <tbody>
-            {data.batches.map((b) => (
+            {batches.map((b) => (
               <tr key={b.id}>
                 <td>
                   <strong>{b.label}</strong>
@@ -435,6 +473,8 @@ function AcademicStructure({
                       <Check size={13} />
                       Ready
                     </span>
+                  ) : historyPeriod ? (
+                    "Unavailable"
                   ) : (
                     <button
                       className="button compact"
@@ -461,22 +501,24 @@ function AcademicStructure({
                   )}
                 </td>
                 <td>
-                  <button
-                    className="text-button"
-                    disabled={!b.area_count}
-                    onClick={() => classCard(b)}
-                  >
-                    Create class card
-                  </button>
+                  {historyPeriod ? (
+                    "—"
+                  ) : (
+                    <button
+                      className="text-button"
+                      disabled={!b.area_count}
+                      onClick={() => classCard(b)}
+                    >
+                      Create class card
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!data.batches.length && (
-          <div className="empty">
-            Create an academic period, then add its batches.
-          </div>
+        {!batches.length && (
+          <div className="empty">No batches in this period.</div>
         )}
       </div>
       <div
@@ -491,12 +533,12 @@ function AcademicStructure({
             <tr>
               <th>Subject</th>
               <th>Period</th>
-              <th>Batches</th>
-              <th>Enrolled</th>
+              <th>Audience</th>
+              {!historyPeriod && <th>Enrolled</th>}
             </tr>
           </thead>
           <tbody>
-            {data.offerings.map((o) => (
+            {offerings.map((o) => (
               <tr key={o.id}>
                 <td>
                   <strong>
@@ -505,20 +547,185 @@ function AcademicStructure({
                   {data.subjects.find((s) => s.id === o.subject)?.name}
                 </td>
                 <td>{data.periods.find((p) => p.id === o.period)?.name}</td>
-                <td>
-                  {o.batches
-                    .map((id) => data.batches.find((b) => b.id === id)?.label)
-                    .join(", ")}
-                </td>
-                <td>{o.enrolled}</td>
+                <td>{o.audience.join(", ")}</td>
+                {!historyPeriod && <td>{o.enrolled}</td>}
               </tr>
             ))}
           </tbody>
         </table>
-        {!data.offerings.length && (
-          <div className="empty">
-            Add a subject, then offer it to one or more batches.
+        {!offerings.length && (
+          <div className="empty">No subject offerings in this period.</div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function CollegeCalendar({
+  data,
+  changed,
+}: {
+  data: AcademicData;
+  changed: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const upcoming = data.periods.filter(
+    (period) => period.starts > data.calendar_date,
+  );
+
+  async function save(
+    event: React.FormEvent<HTMLFormElement>,
+    action: "periods" | "batches",
+  ) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const name = String(values.get("name"));
+    const body =
+      action === "periods"
+        ? { name, starts: values.get("starts"), ends: values.get("ends") }
+        : {
+            name,
+            year: Number(values.get("year")),
+            period: Number(values.get("period")),
+          };
+    setBusy(true);
+    setMessage("");
+    try {
+      await api(`academic/${action}`, z.object({ id: z.number() }), body);
+      form.reset();
+      await changed();
+      setMessage(
+        action === "periods"
+          ? "Academic period added."
+          : "Batch added for the upcoming period.",
+      );
+    } catch (error) {
+      setMessage(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div
+        className="panel table-wrap"
+        role="region"
+        aria-label="College calendar"
+        tabIndex={0}
+      >
+        <h2>College calendar</h2>
+        <p className="muted small">
+          These dates determine which period the portal uses for student setup,
+          batches, and subject offerings.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Academic period</th>
+              <th>Starts</th>
+              <th>Ends</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.periods.map((period) => (
+              <tr key={period.id}>
+                <td>
+                  <strong>{period.name}</strong>
+                </td>
+                <td>{period.starts}</td>
+                <td>{period.ends}</td>
+                <td>
+                  {period.id === data.current_period_id
+                    ? "Current"
+                    : period.starts > data.calendar_date
+                      ? "Upcoming"
+                      : "Past"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!data.current_period_id && (
+          <p className="notice">No academic period covers today.</p>
+        )}
+      </div>
+      {message && (
+        <p role="status" className="notice">
+          {message}
+        </p>
+      )}
+      <div className="two-columns section-spaced">
+        <form
+          className="panel editor"
+          onSubmit={(event) => void save(event, "periods")}
+        >
+          <h3>Add an academic period</h3>
+          <label className="field">
+            Period name
+            <input
+              name="name"
+              required
+              maxLength={80}
+              placeholder="e.g. 2027–28"
+            />
+          </label>
+          <div className="two-columns">
+            <label className="field">
+              Starts on
+              <input type="date" name="starts" required />
+            </label>
+            <label className="field">
+              Ends on
+              <input type="date" name="ends" required />
+            </label>
           </div>
+          <button className="button primary" disabled={busy}>
+            Add academic period
+          </button>
+        </form>
+        {!!upcoming.length && (
+          <form
+            className="panel editor"
+            onSubmit={(event) => void save(event, "batches")}
+          >
+            <h3>Prepare an upcoming batch</h3>
+            <p className="muted small">
+              Add destination batches before planning promotions.
+            </p>
+            <label className="field">
+              Upcoming academic period
+              <select name="period" defaultValue="" required>
+                <option value="">Choose an upcoming period</option>
+                {upcoming.map((period) => (
+                  <option key={period.id} value={period.id}>
+                    {period.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Study year
+              <select name="year" defaultValue="" required>
+                <option value="">Choose a year</option>
+                {data.years.map((year) => (
+                  <option key={year.id} value={year.id}>
+                    Year {year.number}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Batch name
+              <input name="name" required maxLength={40} />
+            </label>
+            <button className="button primary" disabled={busy}>
+              Add upcoming batch
+            </button>
+          </form>
         )}
       </div>
     </>
@@ -533,19 +740,20 @@ function StudentAccounts({
   changed: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [cohortName, setCohortName] = useState("");
   const [cohort, setCohort] = useState(0);
   const [batch, setBatch] = useState(0);
   const [first, setFirst] = useState("");
   const [last, setLast] = useState("");
-  const [username, setUsername] = useState("");
+  const [placementException, setPlacementException] = useState(false);
   const [email, setEmail] = useState("");
   const [registration, setRegistration] = useState("");
-  const [password, setPassword] = useState("");
   const [starts, setStarts] = useState("");
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const admission = data.cohorts.find((item) => item.id === cohort);
+  const standardYear = admission?.study_year;
+  const placementYear = placementException ? undefined : standardYear;
   const students = data.students.filter((s) =>
     (s.name + " " + s.registration + " " + s.username + " " + s.batch)
       .toLowerCase()
@@ -556,18 +764,24 @@ function StudentAccounts({
       <div className="section-heading">
         <div>
           <h2>Student accounts</h2>
-          <p className="muted small">
-            The admission cohort stays with the student when their year or batch
-            changes.
-          </p>
         </div>
-        <button className="button primary" onClick={() => setOpen((v) => !v)}>
+        <button
+          className="button primary"
+          disabled={!data.current_period_id}
+          onClick={() => setOpen((v) => !v)}
+        >
           <Plus size={16} />
           Add student
         </button>
       </div>
-      {open && (
-        <div className="two-columns">
+      {!data.current_period_id && (
+        <p className="notice">
+          Set up the current academic period in College calendar before adding
+          students.
+        </p>
+      )}
+      {open && data.current_period_id && (
+        <div>
           <form
             className="panel editor"
             onSubmit={async (e) => {
@@ -575,14 +789,13 @@ function StudentAccounts({
               setBusy(true);
               try {
                 const payload = {
-                  username,
                   email,
                   first_name: first,
                   last_name: last,
                   registration,
                   admission_cohort: cohort,
                   batch,
-                  initial_password: password,
+                  placement_exception: placementException,
                   ...(starts ? { starts: new Date(starts).toISOString() } : {}),
                 };
                 await api(
@@ -590,8 +803,10 @@ function StudentAccounts({
                   z.object({ id: z.number() }),
                   payload,
                 );
-                setPassword("");
-                setUsername("");
+                setPlacementException(false);
+                setCohort(0);
+                setBatch(0);
+                setStarts("");
                 setEmail("");
                 setFirst("");
                 setLast("");
@@ -599,7 +814,7 @@ function StudentAccounts({
                 setOpen(false);
                 await changed();
                 setMessage(
-                  "Student account created. A new password is required at first sign-in. Provide the initial credentials through your college’s secure process.",
+                  "Student account created. They can sign in with their registered Google account.",
                 );
               } catch (e) {
                 setMessage(errorMessage(e));
@@ -608,7 +823,7 @@ function StudentAccounts({
               }
             }}
           >
-            <h3>Create an account</h3>
+            <h3>Add a student</h3>
             <div className="two-columns">
               <label className="field">
                 First name
@@ -629,22 +844,12 @@ function StudentAccounts({
               </label>
             </div>
             <label className="field">
-              Registration number
+              Roll number
               <input
                 value={registration}
                 onChange={(e) => setRegistration(e.target.value)}
                 required
                 maxLength={40}
-              />
-            </label>
-            <label className="field">
-              Username
-              <input
-                autoComplete="off"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-                maxLength={150}
               />
             </label>
             <label className="field">
@@ -656,24 +861,61 @@ function StudentAccounts({
                 onChange={(e) => setEmail(e.target.value)}
                 required
               />
+              <span className="muted small">
+                The student uses this address to sign in with Google.
+              </span>
             </label>
+            <Picker
+              label="Admission year"
+              placeholder="Choose when the student joined"
+              nodes={groupedOptions(
+                data.cohorts.map((item) => ({ id: item.id, label: item.name })),
+              )}
+              selected={singleValue(cohort)}
+              onChange={([id]) => {
+                setCohort(Number(id));
+                setBatch(0);
+                setPlacementException(false);
+              }}
+            />
+            {admission && (
+              <>
+                <p className="muted small">
+                  {standardYear
+                    ? `Expected placement: Year ${standardYear}`
+                    : "This admission year has no standard placement in the current academic period."}
+                </p>
+                <label className="choice">
+                  <input
+                    type="checkbox"
+                    checked={placementException}
+                    onChange={(event) => {
+                      setPlacementException(event.target.checked);
+                      setBatch(0);
+                    }}
+                  />
+                  Place in a different study year
+                </label>
+                {(placementYear || placementException) && (
+                  <Picker
+                    label="Batch"
+                    placeholder={
+                      placementYear
+                        ? `Choose a Year ${placementYear} batch`
+                        : "Choose a year and batch"
+                    }
+                    nodes={academicOptions(data, data.current_period_id, {
+                      yearNumber: placementYear ?? undefined,
+                      showYear: !placementYear,
+                    })}
+                    selected={singleValue(batch)}
+                    onChange={([id]) => setBatch(Number(id))}
+                  />
+                )}
+              </>
+            )}
             <label className="field">
-              Admission cohort
-              <select
-                value={cohort}
-                onChange={(e) => setCohort(Number(e.target.value))}
-              >
-                <option value={0}>Choose a cohort</option>
-                {data.cohorts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <BatchSelect data={data} value={batch} onChange={setBatch} />
-            <label className="field">
-              Membership starts, leave blank for now
+              Batch membership begins (optional)
               <input
                 type="datetime-local"
                 value={starts}
@@ -685,61 +927,11 @@ function StudentAccounts({
               Times use your device timezone. Academic dates are checked in{" "}
               {data.time_zone}.
             </p>
-            <label className="field">
-              Initial password
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={128}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </label>
-            <p className="fine-print">
-              At least 12 characters. The student must replace it at first
-              sign-in. No email is sent by this action.
-            </p>
-            <button className="button primary" disabled={busy}>
+            <button
+              className="button primary"
+              disabled={busy || !cohort || !batch}
+            >
               {busy ? "Creating…" : "Create student account"}
-            </button>
-          </form>
-          <form
-            className="panel editor fit-content"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              try {
-                await api("academic/cohorts", z.object({ id: z.number() }), {
-                  name: cohortName,
-                });
-                setCohortName("");
-                await changed();
-                setMessage("Admission cohort created.");
-              } catch (e) {
-                setMessage(errorMessage(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <h3>Add an admission cohort</h3>
-            <p className="muted small">
-              For example, the 2026 intake. This is separate from the student’s
-              current study year.
-            </p>
-            <label className="field">
-              Cohort name
-              <input
-                required
-                value={cohortName}
-                onChange={(e) => setCohortName(e.target.value)}
-                maxLength={40}
-              />
-            </label>
-            <button className="button" disabled={busy}>
-              Create cohort
             </button>
           </form>
         </div>
@@ -768,7 +960,7 @@ function StudentAccounts({
           <thead>
             <tr>
               <th>Student</th>
-              <th>Cohort</th>
+              <th>Admission year</th>
               <th>Current batch</th>
               <th>Account</th>
             </tr>
@@ -778,9 +970,7 @@ function StudentAccounts({
               <tr key={s.id}>
                 <td>
                   <strong>{s.name}</strong>
-                  <small>
-                    {s.registration} · {s.username}
-                  </small>
+                  <small>{s.registration}</small>
                   <small>{s.email}</small>
                 </td>
                 <td>{s.cohort}</td>

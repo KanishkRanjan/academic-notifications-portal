@@ -1,4 +1,5 @@
 "use client";
+import { groupedOptions, Picker, singleValue } from "./picker";
 import { useEffect, useState, useRef } from "react";
 import { z } from "zod";
 import { api, okSchema, type Session } from "../lib/api";
@@ -124,7 +125,7 @@ export function Reports({
 }
 function ContentReports() {
   const selectedRequest = useRef(0);
-  const versionSelect = useRef<HTMLSelectElement>(null);
+  const versionSelect = useRef<HTMLButtonElement>(null);
   const [reports, setReports] = useState<z.infer<typeof reportsSchema>>([]);
   const [listStatus, setListStatus] = useState<
     { kind: "loading" | "ready" } | { kind: "error"; message: string }
@@ -199,31 +200,28 @@ function ContentReports() {
         />
       )}
       {listStatus.kind === "ready" && (
-        <label className="field">
-          Published version
-          <select
-            ref={versionSelect}
-            disabled={busy}
-            value={selected?.revision_id ?? 0}
-            onChange={(event) => {
-              const id = Number(event.target.value);
-              setPerson(null);
-              setAction(null);
-              setMessage("");
-              setSelected(
-                reports.find((report) => report.revision_id === id) ?? null,
-              );
-              void loadVersion(id);
-            }}
-          >
-            <option value={0}>Choose a published version</option>
-            {reports.map((r) => (
-              <option key={r.revision_id} value={r.revision_id}>
-                {r.title} · Version {r.number}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Picker
+          label="Published version"
+          nodes={groupedOptions(
+            reports.map((report) => ({
+              id: report.revision_id,
+              label: `${report.title} · Version ${report.number}`,
+            })),
+          )}
+          triggerRef={versionSelect}
+          selected={singleValue(selected?.revision_id ?? 0)}
+          disabled={busy}
+          onChange={([value]) => {
+            const id = Number(value);
+            setPerson(null);
+            setAction(null);
+            setMessage("");
+            setSelected(
+              reports.find((report) => report.revision_id === id) ?? null,
+            );
+            void loadVersion(id);
+          }}
+        />
       )}
       {listStatus.kind === "ready" && !reports.length && (
         <p className="empty">
@@ -651,39 +649,34 @@ function PollReports({ data }: { data: Management }) {
         expose a person's answer. Small-group aggregates remain suppressed.
       </p>
       {message && <p role="alert">{message}</p>}
-      <label className="field">
-        Poll report
-        <select
-          aria-label="Poll report"
-          value={poll?.id ?? 0}
-          onChange={async (e) => {
-            const p = data.polls.find((p) => p.id === Number(e.target.value));
-            setPoll(p ?? null);
-            selectedRequest.current = p?.id ?? 0;
-            setReport(null);
-            if (p)
-              try {
-                const loaded = await api(
-                  `reports/poll/${p.id}`,
-                  pollReportSchema,
-                );
-                if (selectedRequest.current === p.id) setReport(loaded);
-              } catch (err) {
-                setMessage(errorMessage(err));
-              }
-          }}
-        >
-          <option value={0}>Choose a poll</option>
-          {data.polls.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.title} ·{" "}
-              {p.mode === "anonymous"
-                ? "Anonymous answers"
-                : "Identified answers"}
-            </option>
-          ))}
-        </select>
-      </label>
+      <Picker
+        label="Poll report"
+        nodes={groupedOptions(
+          data.polls.map((poll) => ({
+            id: poll.id,
+            label: `${poll.title} · ${poll.mode === "anonymous" ? "Anonymous answers" : "Identified answers"}`,
+          })),
+        )}
+        selected={singleValue(poll?.id ?? 0)}
+        onChange={async ([value]) => {
+          const selected = data.polls.find((item) => item.id === Number(value));
+          if (!selected) return;
+          setPoll(selected);
+          selectedRequest.current = selected.id;
+          setReport(null);
+          setMessage("");
+          try {
+            const loaded = await api(
+              `reports/poll/${selected.id}`,
+              pollReportSchema,
+            );
+            if (selectedRequest.current === selected.id) setReport(loaded);
+          } catch (err) {
+            if (selectedRequest.current === selected.id)
+              setMessage(errorMessage(err));
+          }
+        }}
+      />
       {!data.polls.length && (
         <p className="empty">
           No polls within your participation-reporting permissions.

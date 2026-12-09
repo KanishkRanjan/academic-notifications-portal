@@ -1,10 +1,10 @@
 # Campus · Academic Notifications Portal
 
-A Django and Next.js application for B.Tech CSIM announcements, policies, student acknowledgements, forms and polls. Published information is public. Responding and viewing personal information require a college account.
+A Django and Next.js application for B.Tech CSIM announcements, policies, student acknowledgements, forms and polls. Published announcements and policies are public. A college account is required for class cards, responses and personal information.
 
 This repository is developed directly. The software factory has been disabled for this project and its hooks have been removed. No factory service, subscription or orchestration UI is needed to run it.
 
-**Current state:** a working local demonstration with persistent PostgreSQL data. See [feature status and verification](docs/STATUS.md) for the exact implemented scope and remaining work. This is not yet a production release of the entire specification.
+**Current state:** a working local demonstration with persistent PostgreSQL data. The portal runs locally in development mode. See [feature status and verification](docs/STATUS.md) for the exact implemented scope and remaining work. This is not yet a production release of the entire specification.
 
 ## Run locally
 
@@ -24,7 +24,7 @@ The bootstrap creates `.env` with a random local secret if needed, installs depe
 
 Open **[http://127.0.0.1:3100](http://127.0.0.1:3100)**. Use the same hostname throughout; do not alternate between `localhost` and `127.0.0.1` during sign-in.
 
-The demo command creates synthetic accounts named `owner`, `publisher`, `student` and `student2`. It writes randomly generated passwords to `.runtime/demo-credentials.txt`, readable only by the local owner. It preserves existing data on repeat runs. Never use demo accounts or `DEBUG=1` in production.
+The demo command creates synthetic accounts named `owner`, `publisher`, `student` and `student2`. It writes randomly generated Management passwords to `.runtime/demo-credentials.txt`, readable only by the local owner. It preserves existing data on repeat runs. Never use demo accounts or `DEBUG=1` in production.
 
 - `student`: acknowledge policies, respond to forms, vote and set notification preferences.
 - `publisher`: write announcements, manage forms and polls, and review authorized reports.
@@ -47,7 +47,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 ## What works
 
-- Public, searchable general, subject and exam announcements, policies and a native class card.
+- Public, searchable general, subject and exam announcements and policies. The Class card page shows published timetables for the signed-in student’s current batch.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
 - Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
@@ -70,28 +70,40 @@ This runs Ruff, formatting checks, Django checks, migration drift checks, the Po
 
 Browser validation is separate from these checks. [The demo walkthrough](docs/DEMO.md) describes the real interactions to exercise. [STATUS.md](docs/STATUS.md) records what was actually run. GitHub Actions is configured; local results must not be represented as a passing hosted CI run.
 
+## Install Campus and save policies
+
+On a supported browser, use its install or **Add to Home Screen** action. The app opens normally online. Under **Policies**, open a policy to save its text on that device. Choose **Save policy library** to save every current public policy. The **Saved policies** link opens the offline reader.
+
+Each copy shows the version and when Campus last checked it. After seven days, Campus prompts readers to reconnect before relying on the policy. Reconnecting verifies saved copies, replaces changed policies, and removes withdrawn policies. Policy history, attachments, acknowledgements and personal pages require a connection. The offline reader uses browser storage, which the browser or device user can clear.
+
+Use HTTPS for phone and production testing. Loopback addresses such as `127.0.0.1` support local service-worker development.
+
 ## Academic administration
 
-Open **Academic administration** as the owner or an authorized user. Create academic years, their batches, admission cohorts, subjects and offerings. Creating an offering enrols its matching current and scheduled students. Add student accounts with an initial password that must be replaced at first sign-in.
+Open **Academic administration** as the owner or an authorized user. Create academic periods, their batches, admission cohorts, subjects and offerings. Creating an offering enrols its matching current and scheduled students. Add Student accounts with a college email. Students use Google to sign in.
 
-Individual changes follow **student → academic year → study year → batch**. Batch choices are filtered by the selected year. Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch automatically at midnight on the new year's first day in `ACADEMIC_TIME_ZONE`. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
+Individual changes follow **student → academic period → study year → batch**. Batch choices are filtered by the selected academic period and study year. Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the common start date. Staff can filter by admission year or current batch and schedule a later date when needed. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
 
 Use **Scheduled changes** to replace or cancel a pending roster placement. Record a reason and review the correction. Replacements retain the effective time; changing the date uses cancellation followed by a new individual change. Cancelled schedules remain visible in membership history. Changes that have taken effect cannot be edited, and later dependent schedules must be corrected first.
 
-For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV import, staff-account onboarding and recovery are available under Onboarding. College SSO remains follow-up work.
+For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV import, staff-account onboarding and recovery are available under Onboarding. Configure Google sign-in and account mail before a student pilot.
 
 ## Account onboarding and recovery
 
-Use **Academic administration → Onboarding** to import students, create staff accounts and inspect invitation delivery. Import one batch at a time: select academic year, study year, batch and intake cohort, then upload or paste a UTF-8 CSV with exactly these headers:
+Open **Academic administration → Onboarding → Groups & roster**. Choose an admission year, academic period, and study year. Add the classroom batches and two named lab groups per batch, then select existing students or upload an Excel workbook or CSV. Set a later placement date when classes start after admissions.
 
 ```csv
-username,email,first_name,last_name,registration
-aya.sen,aya@example.edu,Aya,Sen,CSIM-2027-001
+Name,Email,Roll No.,Batch,Lab group,Minor,Minor group
+Example Student,student@example.invalid,000247,Hopper,Lambda,Entrepreneurship,E2
 ```
 
-Files support up to 500 students and 250 KB. The preview creates no accounts. Fix every reported error, then confirm with a reason within 30 minutes. Confirmation is atomic and retry-safe; it rechecks duplicates. Imported and staff accounts start with no usable password and receive an invitation to establish one. Staff creation grants no responsibilities or Django administrator access.
+The first three columns are required. Enter roll numbers as text in Excel to preserve leading zeros. Staff can use the file’s batch and lab assignments or ask the portal to balance them. Existing students keep their placements unless staff explicitly select them for a change. The preview shows before and after assignments, group counts, and row errors. Confirmation applies the reviewed plan in a transaction and records the reason.
 
-**Forgot password?** on sign-in, or `/#recover`, requests a new link. Responses do not disclose whether an active account exists. Django checks password strength, expiry and one-time use, and resetting invalidates old sessions. Recovery secrets use a URL fragment, cleared on opening; they are not sent in a normal page request. Passwords and reset links are never shown in the staff screens.
+Use **Minor allocations** to set up minors and optional groups or assign them to existing students in Year 2 or later. Students become eligible when their new Year 2 placement takes effect. During setup, staff can optionally queue Google sign-in instructions for new students.
+
+Student accounts belong to the Student category and get academic access from enrolment. Management accounts get capabilities through assignable roles. The Super Admin controls Management role delegation and the two email-domain lists under **Account access**.
+
+A Student signs in with an active, pre-provisioned Google Workspace email. An authorized Management user can issue or cancel a 30-minute, one-use link to verify a replacement Google account. **Forgot password?** applies to Management accounts using passwords.
 
 Run the separate account-mail worker to process invitations and recovery requests:
 
@@ -126,7 +138,8 @@ backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
 backend/portal/roster.py      Annual rollover planning and scheduled membership changes
 backend/portal/academic.py    Academic setup, student provisioning and enrolments
-backend/portal/onboarding.py  CSV previews, account creation and invitations
+backend/portal/student_groups.py  Roster previews, group setup and minor allocation
+backend/portal/onboarding.py      Management accounts and invitations
 backend/portal/account_recovery.py  Django reset tokens and request limits
 backend/portal/forms.py       Schema and response validation
 backend/portal/polls.py       Participation, answers and aggregate protection
@@ -149,7 +162,7 @@ Agents should start with [AGENTS.md](AGENTS.md). More focused instructions live 
 
 The application source is publicly available in this repository. No open-source license has been selected for the original application code; third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
 
-Published text and post attachments are public even when labeled for a batch. Personal inboxes, responses, poll participation, reports and response uploads require authorization. Audience targeting is not private access control for public content.
+Published announcements and policy attachments are public even when labeled for a batch. Timetables and their attachments require current batch membership or staff publishing access for that area. Personal inboxes, responses, poll participation, reports and response uploads require authorization.
 
 ## Signed-out view analytics
 

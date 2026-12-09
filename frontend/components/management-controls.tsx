@@ -4,6 +4,7 @@ import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage } from "../lib/academic";
 import { controlsSchema, ruleSchema, type Management } from "../lib/management";
+import { groupedOptions, Picker, singleValue } from "./picker";
 const ruleLabels = {
   inherit: "Inherit from parent",
   forced: "Always mandatory",
@@ -39,21 +40,20 @@ export function ManagementControls({
       {data.areas.length > 0 && (
         <section className="section-spaced">
           <h2>Area permission overrides</h2>
-          <label className="field">
-            Permission area
-            <select
-              aria-label="Permission area"
-              value={area}
-              onChange={(e) => setArea(Number(e.target.value))}
-            >
-              <option value={0}>Choose an area</option>
-              {data.areas.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name.includes(a.scope) ? a.name : `${a.name} · ${a.scope}`}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Picker
+            label="Permission area"
+            nodes={groupedOptions(
+              data.areas.map((area) => ({
+                id: area.id,
+                path: area.scope_path,
+                label: area.name.includes(area.scope)
+                  ? area.name
+                  : `${area.name} · ${area.scope}`,
+              })),
+            )}
+            selected={singleValue(area)}
+            onChange={([id]) => setArea(Number(id))}
+          />
           {area > 0 && (
             <AreaControls key={area} area={area} changed={changed} />
           )}
@@ -382,21 +382,15 @@ function AreaControls({
         )}
         {sync === null && (
           <>
-            <label className="field">
-              Override target
-              <select
-                aria-label="Override target"
-                value={targetKey}
-                onChange={(e) => choose(e.target.value)}
-              >
-                <option value="">Choose a person or role</option>
-                {targets.map((t) => (
-                  <option key={t.key} value={t.key}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Picker
+              label="Override target"
+              nodes={targets.map((target) => ({
+                label: target.name,
+                value: target.key,
+              }))}
+              selected={targetKey ? [targetKey] : []}
+              onChange={([key]) => choose(key)}
+            />
             {target && (
               <>
                 <label className="field">

@@ -30,7 +30,7 @@ def audience(scope, at=None):
             .filter(Q(ends__isnull=True) | Q(ends__gt=at))
             .values_list("student_id", flat=True)
         )
-        memberships = memberships.filter(student_id__in=ids, batch__in=scope.offering.batches.all())
+        memberships = memberships.filter(scope.offering.membership_filter(), student_id__in=ids)
     return {m.student.user_id: m.batch_id for m in memberships}
 
 
@@ -91,7 +91,10 @@ def validate_links(links):
 def write_revision(actor, data, item=None):
     lock_portal()
     area = item.area if item else data["area"]
-    require_content(actor, "write", area, item.kind if item else data["kind"])
+    kind = item.kind if item else data["kind"]
+    require_content(actor, "write", area, kind)
+    if kind == "timetable" and not area.scope.batch_id:
+        raise ValidationError("Choose a batch audience for this class card.")
     if item:
         item = ContentItem.objects.select_for_update().get(pk=item.pk)
         if data.get("kind", item.kind) != item.kind or (data.get("area") and data["area"].pk != item.area_id):
@@ -149,6 +152,8 @@ def transition(actor, revision, action):
         Approval.objects.create(revision=revision, approver=actor, fingerprint=revision.fingerprint)
         revision.state = "approved"
     else:
+        if revision.item.kind == "timetable" and not revision.item.area.scope.batch_id:
+            raise ValidationError("Create a class card for a batch before publishing.")
         if revision.item.kind == "policy" and (
             revision.state != "approved"
             or not revision.approval_set.filter(fingerprint=fingerprint(revision)).exists()

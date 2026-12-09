@@ -18,19 +18,12 @@
     "name": "@emnapi/runtime",
     "version": "1.11.3",
     "license": "MIT",
-    "installed": false
-  },
-  {
-    "ecosystem": "npm",
-    "name": "@fontsource-variable/dm-sans",
-    "version": "5.3.0",
-    "license": "OFL-1.1",
     "installed": true
   },
   {
     "ecosystem": "npm",
-    "name": "@fontsource-variable/manrope",
-    "version": "5.3.0",
+    "name": "@fontsource-variable/mona-sans",
+    "version": "5.3.1",
     "license": "OFL-1.1",
     "installed": true
   },
@@ -193,7 +186,7 @@
     "name": "@img/sharp-wasm32",
     "version": "0.35.6",
     "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
-    "installed": false
+    "installed": true
   },
   {
     "ecosystem": "npm",
@@ -634,7 +627,7 @@
     "name": "tslib",
     "version": "2.9.1",
     "license": "0BSD",
-    "installed": false
+    "installed": true
   },
   {
     "ecosystem": "npm",
@@ -708,6 +701,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "defusedxml",
+    "version": "0.7.1",
+    "license": "PSFL",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "Django",
     "version": "5.2.20",
     "license": "BSD-3-Clause",
@@ -718,6 +718,20 @@
     "name": "djangorestframework",
     "version": "3.16.1",
     "license": "BSD",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "et_xmlfile",
+    "version": "2.0.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "google-auth",
+    "version": "2.63.3",
+    "license": "Apache 2.0",
     "installed": true
   },
   {
@@ -764,6 +778,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "openpyxl",
+    "version": "3.1.5",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "packaging",
     "version": "26.4",
     "license": "Apache-2.0 OR BSD-2-Clause",
@@ -795,6 +816,20 @@
     "name": "psycopg-binary",
     "version": "3.3.9",
     "license": "LGPL-3.0-only",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pyasn1",
+    "version": "0.6.5",
+    "license": "BSD-2-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pyasn1_modules",
+    "version": "0.4.2",
+    "license": "BSD",
     "installed": true
   },
   {

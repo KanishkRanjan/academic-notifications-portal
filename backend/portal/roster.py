@@ -10,6 +10,7 @@ from .access import audit, lock_portal, require
 from .models import (
     AcademicPeriod,
     Batch,
+    LabGroup,
     Membership,
     RosterOperation,
     Scope,
@@ -39,9 +40,24 @@ def prepare(actor, operation_id, moves, at):
         student = Student.objects.get(pk=move["student_id"])
         old = current_membership(student, at)
         batch = Batch.objects.get(pk=move["batch_id"])
+        if (
+            move.get("lab_group_id")
+            and not LabGroup.objects.filter(pk=move["lab_group_id"], batch=batch).exists()
+        ):
+            raise ValidationError("Choose a lab group in the destination batch.")
         from .academic import validate_membership_date
 
         terminal = move["status"] in {"graduate", "withdraw"}
+        if (
+            "lab_group_id" not in move
+            and old
+            and old.lab_group_id
+            and old.batch.name.casefold() == batch.name.casefold()
+            and move["status"] in {"active", "repeat"}
+        ):
+            matching = LabGroup.objects.filter(batch=batch, name__iexact=old.lab_group.name).first()
+            if matching:
+                move = {**move, "lab_group_id": matching.pk}
         if terminal:
             if not old or batch.pk != old.batch_id:
                 raise ValidationError("Graduation or withdrawal must retain the prior batch for history.")
@@ -94,32 +110,47 @@ def confirm(actor, operation):
         membership = Membership.objects.create(
             student=student,
             batch_id=move["batch_id"],
+            lab_group_id=move.get("lab_group_id"),
             starts=at,
             status=move["status"],
             roster_operation=operation,
         )
         from .academic import sync_enrolments
 
-        sync_enrolments(student, membership.batch, at, move["status"])
+        sync_enrolments(membership)
     operation.confirmed = True
     operation.save(update_fields=["confirmed"])
     audit(actor, "roster.confirm", operation.pk)
     return operation
 
 
-def rollover_plan(actor, source_id, target_id):
+def rollover_plan(actor, source_id, target_id, cohort_id=None, starts=None, source_batches=()):
     """Suggest a cohort rollover; unmatched batches require an explicit choice."""
     require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
     source = AcademicPeriod.objects.get(pk=source_id)
     target = AcademicPeriod.objects.get(pk=target_id)
-    at = datetime.combine(target.starts, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    day = starts or target.starts
+    at = datetime.combine(day, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     if target.starts <= source.ends or at <= timezone.now():
-        raise ValidationError("Choose a future academic year starting after the source year ends.")
+        raise ValidationError("Choose a future academic period that starts after the current period ends.")
+    if not target.starts <= day <= target.ends:
+        raise ValidationError("The promotion date must fall within the next academic period.")
+    if source_batches and Batch.objects.filter(period=source, pk__in=source_batches).count() != len(
+        set(source_batches)
+    ):
+        raise ValidationError("Choose batches belonging to the current academic period.")
     rows = []
     skipped = 0
-    for student in Student.objects.select_related("user").filter(user__is_active=True):
+    students = Student.objects.select_related("user").filter(user__is_active=True)
+    if cohort_id is not None:
+        students = students.filter(admission_cohort_id=cohort_id)
+    for student in students:
         old = current_membership(student, at - timezone.timedelta(microseconds=1))
-        if not old or old.batch.period_id != source.pk:
+        if (
+            not old
+            or old.batch.period_id != source.pk
+            or (source_batches and old.batch_id not in source_batches)
+        ):
             continue
         if old.status not in {"active", "repeat"}:
             skipped += 1
@@ -196,7 +227,7 @@ def rebuild_future_enrolments(student, at):
         student=student, cancelled_at=None, status__in=["active", "repeat"]
     ).filter(Q(ends=None) | Q(ends__gt=at))
     for membership in memberships:
-        for offering in Offering.objects.filter(period=membership.batch.period, batches=membership.batch):
+        for offering in Offering.for_membership(membership):
             Enrolment.objects.create(
                 student=student, offering=offering, starts=max(at, membership.starts), ends=membership.ends
             )
@@ -249,12 +280,14 @@ def correct_schedule(actor, correction_id, data):
     rebuild_future_enrolments(membership.student, now)
     replacement = None
     if data["action"] == "replace":
-        replacement = prepare(
-            actor,
-            correction_id,
-            [{"student_id": membership.student_id, "batch_id": data["batch_id"], "status": data["status"]}],
-            membership.starts,
-        )
+        move = {"student_id": membership.student_id, "batch_id": data["batch_id"], "status": data["status"]}
+        if (
+            membership.lab_group_id
+            and membership.batch_id == data["batch_id"]
+            and data["status"] in {"active", "repeat"}
+        ):
+            move["lab_group_id"] = membership.lab_group_id
+        replacement = prepare(actor, correction_id, [move], membership.starts)
         confirm(actor, replacement)
     correction = RosterCorrection.objects.create(
         id=correction_id, actor=actor, membership=membership, request=data, replacement_operation=replacement

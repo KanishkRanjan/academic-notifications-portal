@@ -3,16 +3,21 @@ export const areaSchema = z.object({
   id: z.number(),
   name: z.string(),
   scope: z.string(),
+  scope_path: z.array(z.string()),
+  batch_id: z.number().nullable(),
   category_id: z.number(),
   permissions: z.array(z.string()),
 });
 export const sessionSchema = z.object({
   csrf: z.string(),
+  google_signin: z.boolean(),
   user: z
     .object({
       id: z.number(),
       name: z.string(),
       username: z.string(),
+      category: z.enum(["student", "management"]),
+      super_admin: z.boolean(),
       must_change_password: z.boolean().default(false),
     })
     .nullable(),

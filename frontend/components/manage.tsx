@@ -17,7 +17,6 @@ import {
   okSchema,
   postSchema,
   workspaceSchema,
-  areaLabel,
   type Detail,
   type Post,
   formSchema,
@@ -27,6 +26,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
+import { areaOptions, groupedOptions, Picker, singleValue } from "./picker";
 import { LoadError } from "./interaction";
 import { UploadStatus } from "./uploads";
 import type { WorkspaceStart } from "../lib/academic";
@@ -44,6 +44,14 @@ export function Workspace({
   changed: () => void;
   build: (form?: PortalForm) => void;
 }) {
+  const kinds = ["general", "subject", "exam", "policy", "timetable"];
+  const areasFor = (kind: string) =>
+    session.areas.filter(
+      (area) =>
+        contentAllowed(area, "write", kind) &&
+        (kind !== "timetable" || area.batch_id !== null),
+    );
+  const availableKinds = kinds.filter((kind) => areasFor(kind).length > 0);
   const schema = workspaceSchema;
   const [workspace, setWorkspace] = useState<z.infer<typeof schema>>({
     drafts: [],
@@ -63,16 +71,16 @@ export function Workspace({
       ? initial.post.kind
       : initial.type === "targeted"
         ? initial.kind
-        : (["general", "subject", "exam", "policy", "timetable"].find((kind) =>
-            session.areas.some((a) => contentAllowed(a, "write", kind)),
-          ) ?? "general"),
+        : (availableKinds[0] ?? "general"),
   );
   const [area, setArea] = useState(
     initial.type === "revision"
       ? initial.post.area_id
       : initial.type === "targeted"
         ? initial.areaId
-        : (session.areas.find((a) => contentAllowed(a, "write"))?.id ?? 0),
+        : kind === "timetable"
+          ? 0
+          : (areasFor(kind)[0]?.id ?? 0),
   );
   const [mandatory, setMandatory] = useState(
     initial.type === "revision" && initial.post.mandatory,
@@ -101,7 +109,8 @@ export function Workspace({
     session.areas.some(
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
     );
-  const canWrite = session.areas.some((a) => contentAllowed(a, "write"));
+  const canWrite = availableKinds.length > 0;
+  const writableAreas = areasFor(kind);
   function beginRevision(post: Detail) {
     setItemId(post.id);
     setTitle(post.title);
@@ -161,8 +170,7 @@ export function Workspace({
     <section>
       <div className="section-heading">
         <div>
-          <div className="eyebrow">PUBLISHING WORKSPACE</div>
-          <h1>Clear communication starts here.</h1>
+          <h1>Publishing workspace</h1>
           <p className="muted">
             Draft, review, and publish updates for the right audience.
           </p>
@@ -192,6 +200,10 @@ export function Workspace({
           className="panel editor"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (!area) {
+              setDraftError("Choose an audience before saving.");
+              return;
+            }
             if (saving) return;
             setSaving(true);
             setDraftError("");
@@ -240,33 +252,29 @@ export function Workspace({
               <select
                 disabled={itemId !== null}
                 value={kind}
-                onChange={(e) => setKind(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setKind(next);
+                  setArea(
+                    next === "timetable" ? 0 : (areasFor(next)[0]?.id ?? 0),
+                  );
+                }}
               >
-                {["general", "subject", "exam", "policy", "timetable"]
-                  .filter((kind) =>
-                    session.areas.some((a) => contentAllowed(a, "write", kind)),
-                  )
-                  .map((v) => (
-                    <option key={v}>{v}</option>
-                  ))}
+                {availableKinds.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
               </select>
             </label>
-            <label className="field">
-              Audience & area
-              <select
-                value={area}
-                disabled={itemId !== null}
-                onChange={(e) => setArea(Number(e.target.value))}
-              >
-                {session.areas
-                  .filter((a) => contentAllowed(a, "write"))
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {areaLabel(a)}
-                    </option>
-                  ))}
-              </select>
-            </label>
+            <Picker
+              label="Audience & area"
+              nodes={areaOptions(writableAreas)}
+              selected={singleValue(area)}
+              onChange={([id]) => setArea(Number(id))}
+              disabled={itemId !== null}
+              placeholder={
+                kind === "timetable" ? "Choose a batch" : "Choose an audience"
+              }
+            />
           </div>
           <label className="field">
             Title
@@ -345,7 +353,10 @@ export function Workspace({
               {draftError}
             </p>
           )}
-          <button className="button primary" disabled={saving}>
+          <button
+            className="button primary"
+            disabled={saving || !writableAreas.some((a) => a.id === area)}
+          >
             <Save size={16} />
             {saving ? "Saving draft…" : "Save draft"}
           </button>
@@ -368,13 +379,15 @@ export function Workspace({
               <a className="button" href={`/?post=${post.id}`}>
                 Read current version
               </a>
-              <button
-                className="button"
-                aria-label={`Create new version of ${post.title}`}
-                onClick={() => beginRevision(post)}
-              >
-                Create new version
-              </button>
+              {areasFor(post.kind).some((area) => area.id === post.area_id) && (
+                <button
+                  className="button"
+                  aria-label={`Create new version of ${post.title}`}
+                  onClick={() => beginRevision(post)}
+                >
+                  Create new version
+                </button>
+              )}
             </div>
           </article>
         ))}
@@ -643,11 +656,13 @@ const roleDataSchema = z.object({
       name: z.string(),
       rank: z.number(),
       capabilities: z.array(z.string()),
-      baseline: z.boolean(),
+      google_required: z.boolean(),
     }),
   ),
   capabilities: z.array(z.string()),
-  scopes: z.array(z.object({ id: z.number(), name: z.string() })),
+  scopes: z.array(
+    z.object({ id: z.number(), name: z.string(), path: z.array(z.string()) }),
+  ),
   users: z.array(
     z.object({
       id: z.number(),
@@ -672,6 +687,7 @@ export function AccessManager() {
   const [name, setName] = useState("");
   const [rank, setRank] = useState(1);
   const [editingRole, setEditingRole] = useState<number | null>(null);
+  const [googleRequired, setGoogleRequired] = useState(false);
   const [capabilities, setCapabilities] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [user, setUser] = useState(0);
@@ -714,17 +730,14 @@ export function AccessManager() {
                     setEditingRole(r.id);
                     setName(r.name);
                     setRank(r.rank);
+                    setGoogleRequired(r.google_required);
                     setCapabilities(r.capabilities);
                   }}
                 >
                   Edit role
                 </button>
                 <h3>{r.name}</h3>
-                <p className="muted">
-                  {r.baseline
-                    ? "Baseline signed-in role"
-                    : `Delegation rank ${r.rank}`}
-                </p>
+                <p className="muted">Delegation rank {r.rank}</p>
                 <div className="capability-list">
                   {r.capabilities.map((c) => (
                     <span key={c}>{c}</span>
@@ -746,6 +759,7 @@ export function AccessManager() {
                     ...(editingRole ? { id: editingRole } : {}),
                     name,
                     rank,
+                    google_required: googleRequired,
                     capabilities,
                     scope_id: 1,
                     reason: "Created through permission manager",
@@ -753,6 +767,7 @@ export function AccessManager() {
                   setEditingRole(null);
                   setName("");
                   setCapabilities([]);
+                  setGoogleRequired(false);
                   await refresh();
                   setMessage("Role saved.");
                 } catch (e) {
@@ -777,6 +792,14 @@ export function AccessManager() {
                   value={rank}
                   onChange={(e) => setRank(Number(e.target.value))}
                 />
+              </label>
+              <label className="choice">
+                <input
+                  type="checkbox"
+                  checked={googleRequired}
+                  onChange={(event) => setGoogleRequired(event.target.checked)}
+                />
+                Require Google sign-in for this role
               </label>
               <div className="capability-picker">
                 {data.capabilities.map((c) => (
@@ -817,50 +840,43 @@ export function AccessManager() {
               }}
             >
               <h2>Assign responsibility</h2>
-              <label className="field">
-                Person
-                <select
-                  value={user}
-                  onChange={(e) => setUser(Number(e.target.value))}
-                >
-                  <option value={0}>Choose a person</option>
-                  {data.users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.first_name} {u.last_name} ({u.username})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Role
-                <select
-                  value={role}
-                  onChange={(e) => setRole(Number(e.target.value))}
-                >
-                  <option value={0}>Choose a role</option>
-                  {data.roles
-                    .filter((r) => !r.baseline)
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="field">
-                Scope
-                <select
-                  value={scope}
-                  onChange={(e) => setScope(Number(e.target.value))}
-                >
-                  {data.scopes.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button className="button primary">Assign role</button>
+              <Picker
+                label="Person"
+                nodes={groupedOptions(
+                  data.users.map((user) => ({
+                    id: user.id,
+                    label: `${user.first_name} ${user.last_name} (${user.username})`,
+                  })),
+                )}
+                selected={singleValue(user)}
+                onChange={([id]) => setUser(Number(id))}
+              />
+              <Picker
+                label="Role"
+                nodes={groupedOptions(
+                  data.roles.map((role) => ({ id: role.id, label: role.name })),
+                )}
+                selected={singleValue(role)}
+                onChange={([id]) => setRole(Number(id))}
+              />
+              <Picker
+                label="Scope"
+                nodes={groupedOptions(
+                  data.scopes.map((scope) => ({
+                    id: scope.id,
+                    label: scope.name,
+                    path: scope.path,
+                  })),
+                )}
+                selected={singleValue(scope)}
+                onChange={([id]) => setScope(Number(id))}
+              />
+              <button
+                className="button primary"
+                disabled={!user || !role || !scope}
+              >
+                Assign role
+              </button>
               <p className="muted small">
                 Role order controls delegation. It does not break ties between
                 content permission overwrites.

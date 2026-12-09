@@ -1,5 +1,7 @@
 """DRF input schemas for academic administration; permissions live in the services."""
 
+from zoneinfo import ZoneInfo
+
 from django.core.exceptions import PermissionDenied
 from django.conf import settings
 from django.utils import timezone
@@ -11,6 +13,7 @@ from .models import (
     AcademicPeriod,
     StudyYear,
     Batch,
+    LabGroup,
     AdmissionCohort,
     Subject,
     Offering,
@@ -26,6 +29,16 @@ class StrictInput(serializers.Serializer):
         if not isinstance(data, dict) or set(data) - set(self.fields):
             raise serializers.ValidationError("Unexpected input fields.")
         return super().to_internal_value(data)
+
+
+class RolloverPlanInput(StrictInput):
+    source = serializers.IntegerField(min_value=1)
+    target = serializers.IntegerField(min_value=1)
+    cohort = serializers.IntegerField(min_value=1, required=False)
+    starts = serializers.DateField(required=False)
+    source_batches = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=200, default=list
+    )
 
 
 class PeriodInput(StrictInput):
@@ -48,10 +61,6 @@ class BatchAreasInput(StrictInput):
     batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all())
 
 
-class CohortInput(StrictInput):
-    name = serializers.CharField(max_length=40)
-
-
 class SubjectInput(StrictInput):
     name = serializers.CharField(max_length=100)
     code = serializers.RegexField(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", max_length=30)
@@ -60,20 +69,21 @@ class SubjectInput(StrictInput):
 class OfferingInput(StrictInput):
     subject = serializers.PrimaryKeyRelatedField(queryset=Subject.objects.all())
     period = serializers.PrimaryKeyRelatedField(queryset=AcademicPeriod.objects.all())
-    batches = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all(), many=True, allow_empty=False)
+    batches = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all(), many=True, required=False)
+    years = serializers.PrimaryKeyRelatedField(queryset=StudyYear.objects.all(), many=True, required=False)
+    labs = serializers.PrimaryKeyRelatedField(
+        queryset=LabGroup.objects.select_related("batch"), many=True, required=False
+    )
 
 
 class StudentInput(StrictInput):
-    username = serializers.RegexField(r"^[\w.@+-]+$", max_length=150)
     email = serializers.EmailField(max_length=254)
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150, allow_blank=True, default="")
-    initial_password = serializers.CharField(
-        write_only=True, trim_whitespace=False, min_length=12, max_length=128
-    )
     registration = serializers.CharField(max_length=40)
     admission_cohort = serializers.PrimaryKeyRelatedField(queryset=AdmissionCohort.objects.all())
     batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all())
+    placement_exception = serializers.BooleanField(default=False)
     starts = serializers.DateTimeField(default=timezone.now)
 
 
@@ -111,7 +121,6 @@ ACTIONS = {
     "years": (YearInput, academic.create_year),
     "batches": (BatchInput, academic.create_batch),
     "batch-areas": (BatchAreasInput, academic.enable_batch_areas),
-    "cohorts": (CohortInput, academic.create_cohort),
     "subjects": (SubjectInput, academic.create_subject),
     "offerings": (OfferingInput, academic.create_offering),
     "students": (StudentInput, academic.create_student),
@@ -135,15 +144,18 @@ def mutate(request, action):
 
 def metadata(user):
     permissions = access.resolve(user, scope=Scope.objects.get(pk=1))["permissions"]
-    if not {"academic.manage", "accounts.provision", "roster.manage"}.intersection(permissions):
+    if not {"academic.manage", "accounts.provision", "accounts.recover", "roster.manage"}.intersection(
+        permissions
+    ):
         raise PermissionDenied("Academic administration permission is required.")
     students = []
-    if {"accounts.provision", "roster.manage"}.intersection(permissions):
+    if {"accounts.provision", "accounts.recover", "roster.manage"}.intersection(permissions):
         for student in Student.objects.select_related("user", "admission_cohort").order_by("registration"):
             membership = roster.current_membership(student, timezone.now())
             students.append(
                 {
                     "id": student.pk,
+                    "user_id": student.user_id,
                     "username": student.user.username,
                     "name": student.user.get_full_name(),
                     "registration": student.registration,
@@ -171,10 +183,15 @@ def metadata(user):
                     ],
                 }
             )
+    today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    periods = list(AcademicPeriod.objects.order_by("-starts").values("id", "name", "starts", "ends"))
+    current_period = next((period for period in periods if period["starts"] <= today <= period["ends"]), None)
     return {
         "time_zone": settings.ACADEMIC_TIME_ZONE,
+        "calendar_date": today,
+        "current_period_id": current_period["id"] if current_period else None,
         "years": list(StudyYear.objects.order_by("number").values("id", "number")),
-        "periods": list(AcademicPeriod.objects.order_by("-starts").values("id", "name", "starts", "ends")),
+        "periods": periods,
         "batches": [
             {
                 "id": b.pk,
@@ -182,14 +199,26 @@ def metadata(user):
                 "label": str(b),
                 "year": b.year_id,
                 "period": b.period_id,
+                "labs": [{"id": lab.pk, "name": lab.name} for lab in b.lab_groups.all()],
                 "area_count": Area.objects.filter(scope__batch=b).count(),
                 "areas": list(Area.objects.filter(scope__batch=b).values("id", "category__name")),
             }
-            for b in Batch.objects.select_related("year", "period").order_by(
-                "-period__starts", "year__number", "name"
-            )
+            for b in Batch.objects.select_related("year", "period")
+            .prefetch_related("lab_groups")
+            .order_by("-period__starts", "year__number", "name")
         ],
-        "cohorts": list(AdmissionCohort.objects.order_by("name").values("id", "name")),
+        "cohorts": [
+            {
+                "id": cohort.pk,
+                "name": cohort.name,
+                "study_year": academic.study_year_for_admission(
+                    current_period["starts"], cohort.admission_year
+                )
+                if current_period
+                else None,
+            }
+            for cohort in AdmissionCohort.objects.order_by("-admission_year")
+        ],
         "subjects": list(Subject.objects.order_by("code").values("id", "name", "code")),
         "offerings": [
             {
@@ -197,14 +226,14 @@ def metadata(user):
                 "subject": o.subject_id,
                 "area_id": Area.objects.filter(scope__offering=o).values_list("pk", flat=True).first(),
                 "period": o.period_id,
-                "batches": list(o.batches.values_list("pk", flat=True)),
+                "audience": o.audience_labels(),
                 "enrolled": Enrolment.objects.filter(
                     offering=o, starts__lte=timezone.now(), cancelled_at=None
                 )
                 .filter(Q(ends=None) | Q(ends__gt=timezone.now()))
                 .count(),
             }
-            for o in Offering.objects.prefetch_related("batches")
+            for o in Offering.objects.prefetch_related("batches__year", "years", "labs__batch__year")
         ],
         "students": students,
     }

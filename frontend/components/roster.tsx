@@ -2,10 +2,12 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { api } from "../lib/api";
+import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 import {
   type AcademicData,
   errorMessage,
   outcomeSchema,
+  periodAt,
   scheduledSchema,
 } from "../lib/academic";
 
@@ -19,81 +21,20 @@ export function BatchSelect({
   data: AcademicData;
   value: number;
   onChange: (id: number) => void;
-  periodId?: number;
+  periodId: number | null;
   yearNumber?: number;
 }) {
-  const selected = data.batches.find((b) => b.id === value);
-  const [period, setPeriod] = useState(periodId ?? selected?.period ?? 0);
-  const [year, setYear] = useState(
-    yearNumber ?? data.years.find((y) => y.id === selected?.year)?.number ?? 0,
-  );
-  const effectivePeriod = periodId ?? period;
-  const batches = data.batches.filter(
-    (b) =>
-      b.period === effectivePeriod &&
-      data.years.find((y) => y.id === b.year)?.number === year,
-  );
   return (
-    <div className="batch-cascade">
-      {periodId === undefined && (
-        <label className="field">
-          Academic year
-          <select
-            value={period}
-            onChange={(e) => {
-              setPeriod(Number(e.target.value));
-              setYear(0);
-              onChange(0);
-            }}
-          >
-            <option value={0}>Choose academic year</option>
-            {data.periods.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <label className="field">
-        Study year
-        <select
-          disabled={!effectivePeriod}
-          value={year}
-          onChange={(e) => {
-            setYear(Number(e.target.value));
-            onChange(0);
-          }}
-        >
-          <option value={0}>Choose study year</option>
-          {data.years.map((y) => (
-            <option key={y.id} value={y.number}>
-              Year {y.number}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="field">
-        Batch
-        <select
-          disabled={!effectivePeriod || !year}
-          value={batches.some((b) => b.id === value) ? value : 0}
-          onChange={(e) => onChange(Number(e.target.value))}
-        >
-          <option value={0}>Choose batch</option>
-          {batches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
-        {!!year && !!effectivePeriod && !batches.length && (
-          <small>Create batches for this study year first.</small>
-        )}
-      </label>
-    </div>
+    <Picker
+      label="Destination batch"
+      nodes={academicOptions(data, periodId, { yearNumber })}
+      selected={singleValue(value)}
+      onChange={([id]) => onChange(Number(id))}
+      disabled={!periodId}
+    />
   );
 }
+
 type Outcome = z.infer<typeof outcomeSchema>;
 const labels: Record<Outcome, string> = {
   active: "Promote / active",
@@ -172,8 +113,14 @@ export function RosterManager({
   const [batch, setBatch] = useState(0);
   const [status, setStatus] = useState<Outcome>("active");
   const [effective, setEffective] = useState("");
-  const [source, setSource] = useState(0);
+  const [source, setSource] = useState(data.current_period_id ?? 0);
+  const transferPeriod = periodAt(data, effective);
   const [target, setTarget] = useState(0);
+  const [rolloverCohort, setRolloverCohort] = useState(0);
+  const [overrideStart, setOverrideStart] = useState("");
+  const [sourceBatches, setSourceBatches] = useState<number[]>([]);
+  const sourcePeriod = data.periods.find((period) => period.id === source);
+  const targetPeriod = data.periods.find((period) => period.id === target);
   const [plan, setPlan] = useState<z.infer<typeof planSchema> | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [excluded, setExcluded] = useState<number[]>([]);
@@ -246,27 +193,24 @@ export function RosterManager({
         <fieldset disabled={busy} className="progression-fields">
           {mode === "individual" ? (
             <div className="panel editor">
-              <label className="field">
-                Student
-                <select
-                  value={studentId}
-                  onChange={(e) => {
-                    setStudentId(Number(e.target.value));
-                    setBatch(0);
-                    setStatus("active");
-                    invalidate();
-                  }}
-                >
-                  <option value={0}>Choose a student</option>
-                  {data.students
-                    .filter((s) => s.active)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name || s.username} · {s.registration}
-                      </option>
-                    ))}
-                </select>
-              </label>
+              <Picker
+                label="Student"
+                nodes={groupedOptions(
+                  data.students
+                    .filter((student) => student.active)
+                    .map((student) => ({
+                      id: student.id,
+                      label: `${student.name || student.username} · ${student.registration}`,
+                    })),
+                )}
+                selected={singleValue(studentId)}
+                onChange={([id]) => {
+                  setStudentId(Number(id));
+                  setBatch(0);
+                  setStatus("active");
+                  invalidate();
+                }}
+              />
               {student && (
                 <>
                   <p className="notice">
@@ -281,6 +225,28 @@ export function RosterManager({
                       invalidate();
                     }}
                   />
+                  <label className="field">
+                    Effective date and time, leave blank for now
+                    <input
+                      type="datetime-local"
+                      value={effective}
+                      onChange={(e) => {
+                        if (periodAt(data, e.target.value) !== transferPeriod)
+                          setBatch(0);
+                        setEffective(e.target.value);
+                        invalidate();
+                      }}
+                      onInput={(e) => {
+                        if (
+                          periodAt(data, e.currentTarget.value) !==
+                          transferPeriod
+                        )
+                          setBatch(0);
+                        setEffective(e.currentTarget.value);
+                        invalidate();
+                      }}
+                    />
+                  </label>
                   {terminal ? (
                     <p>
                       Retains the previous batch in history and ends active
@@ -288,7 +254,8 @@ export function RosterManager({
                     </p>
                   ) : (
                     <BatchSelect
-                      key={`${studentId}-${status}`}
+                      key={`${studentId}-${status}-${transferPeriod}`}
+                      periodId={transferPeriod}
                       data={data}
                       value={batch}
                       onChange={(id) => {
@@ -297,23 +264,13 @@ export function RosterManager({
                       }}
                     />
                   )}
-                  <label className="field">
-                    Effective date and time, leave blank for now
-                    <input
-                      type="datetime-local"
-                      value={effective}
-                      onChange={(e) => {
-                        setEffective(e.target.value);
-                        invalidate();
-                      }}
-                      onInput={(e) => {
-                        setEffective(e.currentTarget.value);
-                        invalidate();
-                      }}
-                    />
-                  </label>
+                  {!terminal && !transferPeriod && (
+                    <p className="notice">
+                      No academic period covers the effective date.
+                    </p>
+                  )}
                   <p className="fine-print">
-                    This input uses your device timezone. Academic year
+                    This input uses your device timezone. Academic period
                     boundaries use {data.time_zone}.
                   </p>
                 </>
@@ -322,23 +279,26 @@ export function RosterManager({
           ) : (
             <>
               <div className="panel editor">
-                <h3>Prepare the next academic year</h3>
+                <h3>Prepare the next academic period</h3>
                 <p>
                   Students advance one study year. A matching batch name is
                   suggested when it exists. Final-year students graduate. Review
                   repeats and batch changes before scheduling.
                 </p>
                 <label className="field">
-                  Current academic year
+                  Current academic period
                   <select
                     value={source}
                     onChange={(e) => {
                       setSource(Number(e.target.value));
+                      setTarget(0);
+                      setOverrideStart("");
+                      setSourceBatches([]);
                       setPlan(null);
                       invalidate();
                     }}
                   >
-                    <option value={0}>Choose current academic year</option>
+                    <option value={0}>Choose a current academic period</option>
                     {data.periods.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -347,18 +307,22 @@ export function RosterManager({
                   </select>
                 </label>
                 <label className="field">
-                  Next academic year
+                  Next academic period
                   <select
                     value={target}
+                    disabled={!sourcePeriod}
                     onChange={(e) => {
                       setTarget(Number(e.target.value));
+                      setOverrideStart("");
                       setPlan(null);
                       invalidate();
                     }}
                   >
-                    <option value={0}>Choose next academic year</option>
+                    <option value={0}>Choose the next academic period</option>
                     {data.periods
-                      .filter((p) => p.id !== source)
+                      .filter(
+                        (p) => sourcePeriod && p.starts > sourcePeriod.ends,
+                      )
                       .map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name} · starts {p.starts}
@@ -366,6 +330,57 @@ export function RosterManager({
                       ))}
                   </select>
                 </label>
+                <label className="field">
+                  Admission year
+                  <select
+                    value={rolloverCohort}
+                    onChange={(event) => {
+                      setRolloverCohort(Number(event.target.value));
+                      setPlan(null);
+                      invalidate();
+                    }}
+                  >
+                    <option value={0}>All admission years</option>
+                    {data.cohorts.map((cohort) => (
+                      <option key={cohort.id} value={cohort.id}>
+                        {cohort.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {source !== 0 && (
+                  <Picker
+                    label="Current batches (optional)"
+                    placeholder="All batches"
+                    nodes={academicOptions(data, source)}
+                    selected={sourceBatches.map(String)}
+                    onChange={(ids) => {
+                      setSourceBatches(ids.map(Number));
+                      setPlan(null);
+                      invalidate();
+                    }}
+                    multiple
+                  />
+                )}
+                {targetPeriod && (
+                  <label className="field">
+                    Promotion date override (optional)
+                    <input
+                      type="date"
+                      value={overrideStart}
+                      min={targetPeriod.starts}
+                      max={targetPeriod.ends}
+                      onChange={(event) => {
+                        setOverrideStart(event.target.value);
+                        setPlan(null);
+                        invalidate();
+                      }}
+                    />
+                    <span className="muted small">
+                      The common start date is {targetPeriod.starts}.
+                    </span>
+                  </label>
+                )}
                 <button
                   className="button"
                   disabled={!source || !target}
@@ -374,7 +389,13 @@ export function RosterManager({
                       const result = await api(
                         "roster/rollover-plan",
                         planSchema,
-                        { source, target },
+                        {
+                          source,
+                          target,
+                          ...(rolloverCohort ? { cohort: rolloverCohort } : {}),
+                          ...(overrideStart ? { starts: overrideStart } : {}),
+                          source_batches: sourceBatches,
+                        },
                       );
                       setPlan(result);
                       setRows(result.rows);
@@ -393,7 +414,10 @@ export function RosterManager({
               {plan && (
                 <div className="section-spaced">
                   <div className="notice">
-                    <h3>{rows.length} students to review</h3>
+                    <h3>
+                      {rows.length} {rows.length === 1 ? "student" : "students"}{" "}
+                      to review
+                    </h3>
                     <p>
                       Changes take effect automatically on{" "}
                       {new Date(plan.at).toLocaleString("en-GB", {
@@ -650,27 +674,21 @@ function ScheduledChanges({
       ) : !schedules.length ? (
         <div className="panel empty">No pending roster changes.</div>
       ) : (
-        <label className="field">
-          Scheduled student
-          <select
-            aria-label="Scheduled student"
-            disabled={busy}
-            value={selected?.id ?? 0}
-            onChange={(e) => {
-              const s = schedules.find((s) => s.id === Number(e.target.value));
-              if (s) choose(s);
-              else setSelected(null);
-            }}
-          >
-            <option value={0}>Choose a scheduled student</option>
-            {schedules.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} · {s.registration} ·{" "}
-                {new Date(s.starts).toLocaleString()} · {s.batch}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Picker
+          label="Scheduled student"
+          nodes={groupedOptions(
+            schedules.map((placement) => ({
+              id: placement.id,
+              label: `${placement.name} · ${placement.registration} · ${new Date(placement.starts).toLocaleString()} · ${placement.batch}`,
+            })),
+          )}
+          selected={singleValue(selected?.id ?? 0)}
+          disabled={busy}
+          onChange={([id]) => {
+            const placement = schedules.find((item) => item.id === Number(id));
+            if (placement) choose(placement);
+          }}
+        />
       )}
       {selected && (
         <fieldset className="panel editor scheduled-editor" disabled={busy}>
@@ -729,6 +747,7 @@ function ScheduledChanges({
                   ) : (
                     <BatchSelect
                       key={selected.id + "-" + outcome}
+                      periodId={periodAt(data, selected.starts)}
                       data={data}
                       value={batch}
                       onChange={(id) => {

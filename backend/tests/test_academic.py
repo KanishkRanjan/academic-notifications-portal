@@ -17,6 +17,7 @@ from portal.models import (
     Batch,
     ContentItem,
     Enrolment,
+    LabGroup,
     Membership,
     Offering,
     Recipient,
@@ -49,12 +50,10 @@ class AcademicAdministrationTests(TestCase):
 
     def account(self, **updates):
         return {
-            "username": "onboard.student",
             "email": "onboard@example.invalid",
             "first_name": "Mira",
             "last_name": "Shah",
             "registration": "CSIM-NEW-01",
-            "initial_password": "Temporary-Campus#8472",
             "batch": self.batch.pk,
             "admission_cohort": self.student.student.admission_cohort_id,
             **updates,
@@ -160,6 +159,36 @@ class AcademicAdministrationTests(TestCase):
             )
         self.assertEqual(self.client.get("/api/academic").status_code, 200)
 
+    def test_college_calendar_resolves_the_current_period_at_its_boundaries(self):
+        next_period = self.next_year()
+        for day, expected in (
+            (self.period.starts - timedelta(days=1), None),
+            (self.period.starts, self.period.pk),
+            (self.period.ends, self.period.pk),
+            (next_period.starts, next_period.pk),
+        ):
+            with self.subTest(day=day), patch("portal.academic_api.timezone.localdate", return_value=day):
+                body = self.client.get("/api/academic").json()
+                self.assertEqual(body["calendar_date"], day.isoformat())
+                self.assertEqual(body["current_period_id"], expected)
+                self.assertEqual(
+                    {period["id"] for period in body["periods"]}, {self.period.pk, next_period.pk}
+                )
+
+    def test_college_calendar_rejects_an_overlapping_period(self):
+        start = self.period.ends
+        payload = {
+            "name": "Upcoming",
+            "starts": start.isoformat(),
+            "ends": (start + timedelta(days=365)).isoformat(),
+        }
+        response = self.post("periods", payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("overlap", str(response.json()))
+        self.assertFalse(AcademicPeriod.objects.filter(name="Upcoming").exists())
+        payload["starts"] = (start + timedelta(days=1)).isoformat()
+        self.assertEqual(self.post("periods", payload).status_code, 201)
+
     def test_invalid_dates_and_years_do_not_create_partial_setup(self):
         before = Scope.objects.count()
         response = self.post("periods", {"name": "Bad period", "starts": "2027-07-01", "ends": "2027-06-01"})
@@ -235,6 +264,80 @@ class AcademicAdministrationTests(TestCase):
         self.assertIsNotNone(Enrolment.objects.get(student=self.student.student, offering=offering).ends)
         self.assertEqual(Recipient.objects.filter(revision=first, user=self.student).count(), 1)
 
+    def test_lab_offering_tracks_lab_moves_and_preserves_published_recipients(self):
+        lambda_lab = LabGroup.objects.create(batch=self.batch, name="Lambda")
+        enigma = LabGroup.objects.create(batch=self.batch, name="Enigma")
+        first = self.student.student
+        second = self.student2.student
+        Membership.objects.filter(student=first).update(lab_group=lambda_lab)
+        Membership.objects.filter(student=second).update(batch=self.batch, lab_group=enigma)
+        subject = Subject.objects.create(name="Networks lab", code="CS221")
+        response = self.post(
+            "offerings", {"subject": subject.pk, "period": self.period.pk, "labs": [lambda_lab.pk]}
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        scope = Scope.objects.get(offering_id=response.json()["id"])
+        self.assertEqual(set(publishing.audience(scope)), {self.student.pk})
+        revision = publishing.write_revision(
+            self.owner,
+            {
+                "area": Area.objects.get(scope=scope),
+                "kind": "subject",
+                "title": "Lab checkpoint",
+                "body": "Bring your prototype.",
+                "summary": "Lab reminder",
+            },
+        )
+        publishing.transition(self.owner, revision, "publish")
+        for student, lab in ((first, enigma), (second, lambda_lab)):
+            move = roster.prepare(
+                self.owner,
+                uuid.uuid4(),
+                [
+                    {
+                        "student_id": student.pk,
+                        "batch_id": self.batch.pk,
+                        "lab_group_id": lab.pk,
+                        "status": "active",
+                    }
+                ],
+                timezone.now(),
+            )
+            roster.confirm(self.owner, move)
+        self.assertEqual(set(publishing.audience(scope)), {self.student2.pk})
+        self.assertEqual(
+            set(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True)),
+            {self.student.pk},
+        )
+
+    def test_whole_year_offering_includes_a_batch_created_afterward(self):
+        subject = Subject.objects.create(name="Core Networks", code="CS222")
+        response = self.post(
+            "offerings",
+            {
+                "subject": subject.pk,
+                "period": self.period.pk,
+                "years": [self.batch.year_id],
+                "batches": [self.batch.pk],
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        offering = Offering.objects.get(pk=response.json()["id"])
+        self.assertFalse(offering.batches.exists())
+        scope = Scope.objects.get(offering=offering)
+        self.assertFalse(access.contains(Scope.objects.get(batch=self.batch), scope))
+        year_scope = Scope(year=self.batch.year)
+        self.assertTrue(access.contains(year_scope, scope))
+        later_batch = Batch.objects.create(name="Later batch", year=self.batch.year, period=self.period)
+        move = roster.prepare(
+            self.owner,
+            uuid.uuid4(),
+            [{"student_id": self.student2.student.pk, "batch_id": later_batch.pk, "status": "active"}],
+            timezone.now(),
+        )
+        roster.confirm(self.owner, move)
+        self.assertEqual(publishing.audience(scope)[self.student2.pk], later_batch.pk)
+
     def test_subject_offering_rejects_mixed_period_and_duplicate_batches(self):
         subject = Subject.objects.create(name="Networks", code="CS202")
         other = AcademicPeriod.objects.create(name="Other", starts=self.period.starts, ends=self.period.ends)
@@ -264,59 +367,74 @@ class AcademicAdministrationTests(TestCase):
         offering.batches.add(Batch.objects.exclude(pk=self.batch.pk).first())
         self.assertFalse(access.contains(batch_scope, inner))
 
-    def test_student_requires_password_change_before_private_actions(self):
+    def test_student_accounts_use_google_without_an_initial_password(self):
         payload = self.account()
         response = self.post("students", payload)
         self.assertEqual(response.status_code, 201)
-        user = User.objects.get(username=payload["username"])
+        user = User.objects.get(email=payload["email"])
+        self.assertTrue(user.username.startswith("student-"))
         self.assertFalse(user.is_staff)
         self.assertFalse(user.is_superuser)
-        self.assertNotEqual(user.password, payload["initial_password"])
-        self.assertTrue(user.check_password(payload["initial_password"]))
-        self.assertTrue(AccountSecurity.objects.get(user=user).must_change_password)
+        self.assertFalse(user.has_usable_password())
+        self.assertFalse(AccountSecurity.objects.get(user=user).must_change_password)
         client = Client()
-        self.assertTrue(client.login(username=user.username, password=payload["initial_password"]))
-        self.assertTrue(client.get("/api/session").json()["user"]["must_change_password"])
-        self.assertEqual(client.get("/api/inbox").status_code, 403)
-        wrong = client.post(
-            "/api/password",
-            {"current_password": "wrong", "new_password": "Different-Galaxy#9217"},
-            content_type="application/json",
-        )
-        self.assertEqual(wrong.status_code, 400)
-        changed = client.post(
-            "/api/password",
-            {"current_password": payload["initial_password"], "new_password": "Different-Galaxy#9217"},
-            content_type="application/json",
-        )
-        self.assertEqual(changed.status_code, 200)
-        self.assertFalse(client.get("/api/session").json()["user"]["must_change_password"])
+        self.assertFalse(client.login(username=user.username, password="Temporary-Campus#8472"))
+        client.force_login(user)
+        self.assertEqual(client.get("/api/session").json()["user"]["category"], "student")
         self.assertEqual(client.get("/api/inbox").status_code, 200)
         self.assertEqual(client.get("/api/academic").status_code, 403)
-        user.refresh_from_db()
-        self.assertTrue(user.check_password("Different-Galaxy#9217"))
+        self.assertEqual(
+            client.post(
+                "/api/password",
+                {"current_password": "Temporary-Campus#8472", "new_password": "Different-Galaxy#9217"},
+                content_type="application/json",
+            ).status_code,
+            403,
+        )
 
-    def test_account_creation_rejects_elevation_duplicates_and_weak_passwords(self):
+    def test_account_creation_rejects_elevation_duplicates_and_disallowed_domains(self):
         for data in [
             self.account(is_staff=True),
-            self.account(initial_password="123456789012"),
+            self.account(username="management-name"),
+            self.account(initial_password="Temporary-Campus#8472"),
+            self.account(email="student@unapproved.invalid"),
             self.account(email=self.student.email),
             self.account(registration=self.student.student.registration),
         ]:
             response = self.post("students", data)
             self.assertEqual(response.status_code, 400)
-            self.assertNotIn(data["initial_password"], str(response.json()))
-        self.assertFalse(User.objects.filter(username="onboard.student").exists())
+            self.assertNotIn("Temporary-Campus#8472", str(response.json()))
+        self.assertFalse(User.objects.filter(email=self.account()["email"]).exists())
         self.assertEqual(self.post("students", self.account()).status_code, 201)
         self.assertEqual(
             self.post(
                 "students",
                 self.account(
-                    username="ONBOARD.STUDENT", email="different@example.invalid", registration="OTHER"
+                    email="different@example.invalid", registration=self.account()["registration"].lower()
                 ),
             ).status_code,
             400,
         )
+
+    def test_manual_placement_defaults_to_the_admission_year_and_requires_explicit_exceptions(self):
+        metadata = self.client.get("/api/academic").json()
+        admission = next(
+            row for row in metadata["cohorts"] if row["id"] == self.student.student.admission_cohort_id
+        )
+        self.assertEqual(admission["study_year"], 2)
+
+        year_one_batch = Batch.objects.filter(period=self.period, year__number=1).first()
+        wrong_batch = self.account(batch=year_one_batch.pk)
+        rejected = self.post("students", wrong_batch)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("different placement", str(rejected.json()))
+        self.assertFalse(Student.objects.filter(registration=wrong_batch["registration"]).exists())
+
+        accepted = self.post("students", {**wrong_batch, "placement_exception": True})
+        self.assertEqual(accepted.status_code, 201, accepted.json())
+        student = Student.objects.get(pk=accepted.json()["id"])
+        self.assertEqual(student.admission_cohort_id, admission["id"])
+        self.assertEqual(student.membership_set.get().batch_id, year_one_batch.pk)
 
     def test_deactivation_preserves_membership_and_obligations(self):
         memberships = Membership.objects.filter(student__user=self.student).count()
@@ -338,12 +456,13 @@ class AcademicAdministrationTests(TestCase):
         self.assertIn(self.student.pk, publishing.audience(Scope.objects.get(pk=1)))
 
     def test_provisioning_permission_does_not_grant_academic_or_role_management(self):
+        staff = User.objects.create_user(username="roster-provisioner")
         role = Role.objects.create(name="Account provisioning", capabilities=["accounts.provision"])
         Assignment.objects.create(
-            user=self.student, role=role, scope=Scope.objects.get(pk=1), assigned_by=self.owner, reason="Test"
+            user=staff, role=role, scope=Scope.objects.get(pk=1), assigned_by=self.owner, reason="Test"
         )
         client = Client()
-        client.force_login(self.student)
+        client.force_login(staff)
         self.assertEqual(client.get("/api/academic").status_code, 200)
         self.assertEqual(
             client.post(
@@ -352,6 +471,7 @@ class AcademicAdministrationTests(TestCase):
             403,
         )
         self.assertEqual(client.get("/api/roles").status_code, 403)
+        client.force_login(self.student)
         self.assertEqual(
             client.post(
                 "/api/academic/student-status",
@@ -409,16 +529,17 @@ class AcademicAdministrationTests(TestCase):
             item,
         )
         publishing.transition(self.owner, revision, "review")
+        reviewer = User.objects.create_user(username="policy-reviewer")
         role = Role.objects.create(name="Policy approver", capabilities=["content.policy.approve"])
         Assignment.objects.create(
-            user=self.student2,
+            user=reviewer,
             role=role,
             scope=Scope.objects.get(pk=1),
             assigned_by=self.owner,
             reason="Independent policy reviewer",
         )
         client = Client()
-        client.force_login(self.student2)
+        client.force_login(reviewer)
         workspace = client.get("/api/workspace").json()
         self.assertEqual(workspace["published"], [])
         self.assertTrue(

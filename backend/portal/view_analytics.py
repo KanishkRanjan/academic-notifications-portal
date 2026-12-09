@@ -16,7 +16,11 @@ def utc_day():
 @transaction.atomic
 def record_guest_view(request, revision_id):
     revision = get_object_or_404(
-        Revision, pk=revision_id, state="published", effective_at__lte=timezone.now(), item__withdrawn=False
+        Revision.objects.exclude(item__kind="timetable"),
+        pk=revision_id,
+        state="published",
+        effective_at__lte=timezone.now(),
+        item__withdrawn=False,
     )
     if (
         request.user.is_authenticated

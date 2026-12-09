@@ -48,7 +48,7 @@ class Command(BaseCommand):
             ("student", "Jamie Chen"),
             ("student2", "Taylor Ali"),
         ]:
-            password = secrets.token_urlsafe(18)
+            password = secrets.token_urlsafe(18) if name in {"owner", "publisher"} else None
             user = User.objects.create_user(
                 username=name,
                 password=password,
@@ -58,8 +58,14 @@ class Command(BaseCommand):
                 is_staff=name == "owner",
             )
             users[name] = user
-            credentials.append(f"{name}: {password}")
-        PortalState.objects.create(pk=1, owner=users["owner"])
+            if password is not None:
+                credentials.append(f"{name}: {password}")
+        PortalState.objects.create(
+            pk=1,
+            owner=users["owner"],
+            student_domains=["adypu.edu.in", "example.invalid", "example.edu"],
+            management_domains=["newtonschool.co", "example.invalid", "example.edu"],
+        )
         all_scope = Scope.objects.create(pk=1, name="All CSIM students")
         from django.db import connection
 
@@ -68,7 +74,8 @@ class Command(BaseCommand):
         period = AcademicPeriod.objects.create(
             name="2026–27", starts=date(2026, 7, 1), ends=date(2027, 6, 30)
         )
-        cohort = AdmissionCohort.objects.create(name="2025 intake")
+        AdmissionCohort.objects.create(admission_year=2024, name="2024–2028")
+        cohort = AdmissionCohort.objects.create(admission_year=2025, name="2025–2029")
         batches = []
         for i in range(1, 5):
             year = StudyYear.objects.create(number=i)
@@ -98,9 +105,9 @@ class Command(BaseCommand):
             capabilities=sorted(
                 CAPABILITIES
                 - {
-                    "administrator",
                     "academic.manage",
                     "accounts.provision",
+                    "accounts.recover",
                     "roles.manage",
                     "roles.assign",
                     "roster.manage",
@@ -115,7 +122,6 @@ class Command(BaseCommand):
             assigned_by=users["owner"],
             reason="Synthetic demo publisher",
         )
-        Role.objects.create(name="Students", rank=0, baseline=True, capabilities=[])
         samples = [
             (
                 "policy",
@@ -159,7 +165,13 @@ class Command(BaseCommand):
             ),
         ]
         for kind, category, title, body, summary, ack in samples:
-            area = Area.objects.get(category=categories[category])
+            area = (
+                Area.objects.create(
+                    name=category, category=categories[category], scope=Scope.objects.get(batch=batches[3])
+                )
+                if kind == "timetable"
+                else Area.objects.get(category=categories[category], scope=all_scope)
+            )
             rev = publishing.write_revision(
                 users["publisher"],
                 {

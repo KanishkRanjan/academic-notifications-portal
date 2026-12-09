@@ -4,7 +4,8 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
-from django.http import HttpResponse
+from django.db.models import Q
+from django.http import Http404, HttpResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -24,10 +25,13 @@ from . import (
     academic_api,
     management_views,
     onboarding,
+    student_groups,
     account_recovery,
     view_analytics,
     meetings,
     google_meet,
+    student_signin,
+    account_domains,
 )
 from .models import (
     GoogleIdentity,
@@ -230,6 +234,14 @@ def dispatch(request, route=""):
 def handle(request, route):
     method = request.method
     data = request.data if method == "POST" else {}
+    if (
+        request.user.is_authenticated
+        and request.session.get("portal_authentication") != "google"
+        and access.management_google_required(request.user)
+    ):
+        logout(request)
+        if route not in {"session", "logout", "login", "student-google/start"}:
+            raise PermissionDenied("Your management roles require Google sign-in.")
     if route == "session" and method == "GET":
         user = request.user
         return Response(
@@ -239,21 +251,32 @@ def handle(request, route):
                     "id": user.pk,
                     "name": user.get_full_name() or user.username,
                     "username": user.username,
+                    "category": "student" if access.is_student(user) else "management",
+                    "super_admin": access.is_owner(user),
                     "must_change_password": AccountSecurity.objects.filter(
                         user=user, must_change_password=True
                     ).exists(),
                 }
                 if user.is_authenticated
                 else None,
+                "google_signin": student_signin.configured(),
                 "areas": [
                     {
                         "id": a.pk,
                         "name": a.name,
                         "scope": a.scope.name,
+                        "scope_path": a.scope.picker_path(),
+                        "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
                         "permissions": access.resolve(user, a)["permissions"],
                     }
-                    for a in Area.objects.select_related("scope", "category")
+                    for a in Area.objects.select_related(
+                        "scope__batch__year",
+                        "scope__batch__period",
+                        "scope__year",
+                        "scope__period",
+                        "category",
+                    )
                 ],
                 "categories": list(Category.objects.values("id", "name", "notification_rule")),
                 "integrations": {
@@ -278,9 +301,17 @@ def handle(request, route):
                     status=400,
                 )
             user = authenticate(request, **credentials.validated_data)
-            if user is None:
-                return Response({"detail": "Incorrect username or password."}, status=400)
+            if (
+                user is None
+                or access.is_student(user)
+                or not account_domains.allowed_email(user.email, "management")
+                or access.management_google_required(user)
+            ):
+                return Response(
+                    {"detail": "Incorrect username or password, or use Google sign-in."}, status=400
+                )
             login(request, user)
+            request.session["portal_authentication"] = "password"
             return Response({"ok": True})
 
         return login_view(request._request)
@@ -308,6 +339,30 @@ def handle(request, route):
             return Response({"ok": True})
 
         return recovery_view(request._request)
+    if route in {"student-google/start", "student-google/redeem"} and method == "POST":
+
+        @csrf_protect
+        def google_start(raw):
+            if route.endswith("redeem"):
+                parsed = student_signin.RedeemInput(data=data)
+                parsed.is_valid(raise_exception=True)
+                student_signin.redeem(raw, parsed.validated_data["token"])
+            elif data:
+                raise ValidationError("Google sign-in accepts no credentials.")
+            return Response({"url": student_signin.begin(raw)})
+
+        return google_start(request._request)
+    if route == "student-google/callback" and method == "GET":
+        from django.http import HttpResponseRedirect
+
+        try:
+            student_signin.complete(request._request)
+            outcome = "success"
+        except (ValidationError, PermissionDenied, google_meet.ProviderError):
+            outcome = "failed"
+        response = HttpResponseRedirect("/?google-signin=" + outcome)
+        response["Referrer-Policy"] = "no-referrer"
+        return response
     if route == "logout" and method == "POST":
         signed_in(request)
         logout(request)
@@ -317,7 +372,7 @@ def handle(request, route):
         query = request.query_params.get("q", "").lower()
         kind = request.query_params.get("kind", "")
         area = request.query_params.get("area", "")
-        for item in current_items():
+        for item in current_items().exclude(kind="timetable"):
             rev = publishing.operative(item)
             if (
                 rev
@@ -330,6 +385,10 @@ def handle(request, route):
     parts = route.split("/")
     if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
         item = get_object_or_404(current_items(), pk=parts[2])
+        if item.kind == "timetable":
+            if not access.can_read_class_card(request.user, item.area):
+                raise Http404
+            signed_in(request)
         rev_id = request.query_params.get("revision")
         rev = (
             get_object_or_404(item.revisions, state="published", effective_at__lte=timezone.now(), pk=rev_id)
@@ -376,14 +435,58 @@ def handle(request, route):
         )
         update_session_auth_hash(request, user)
         return Response({"ok": True})
+    if route == "account-domains" and method in {"GET", "POST"}:
+        if not access.is_owner(request.user):
+            raise PermissionDenied("Only the Super Admin manages email domains.")
+        if method == "POST":
+            parsed = account_domains.DomainSettingsInput(data=data)
+            parsed.is_valid(raise_exception=True)
+            state = account_domains.save(request.user, parsed.validated_data)
+        else:
+            from .models import PortalState
+
+            state = PortalState.objects.get(pk=1)
+        return Response(
+            {"student_domains": state.student_domains, "management_domains": state.management_domains}
+        )
+    if route == "student-recovery" and method == "POST":
+        parsed = student_signin.RecoveryInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        student_signin.issue(request.user, parsed.validated_data)
+        return Response({"ok": True}, status=202)
+    if route == "student-recovery/cancel" and method == "POST":
+        parsed = student_signin.CancelInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        student_signin.cancel(request.user, parsed.validated_data)
+        return Response({"ok": True})
+    if route == "student-groups" and method == "GET":
+        return Response(student_groups.directory(request.user))
+    if route.startswith("student-groups/") and method == "POST":
+        handlers = {
+            "preview": (student_groups.PreviewInput, student_groups.preview),
+            "create-minor": (student_groups.MinorInput, student_groups.create_minor),
+            "assign-minor": (student_groups.MinorAssignmentInput, student_groups.assign_minors),
+        }
+        action = route.split("/")[-1]
+        if action == "confirm":
+            parsed = student_groups.ConfirmInput(data=data)
+            parsed.is_valid(raise_exception=True)
+            values = parsed.validated_data
+            return Response(student_groups.confirm(request.user, values["operation_id"], values["reason"]))
+        if action in handlers:
+            schema, handler = handlers[action]
+            parsed = schema(data=data)
+            parsed.is_valid(raise_exception=True)
+            result = handler(request.user, parsed.validated_data)
+            if action == "create-minor":
+                return Response({"id": result.pk})
+            return Response({"count": result} if action == "assign-minor" else result)
     if route == "onboarding" and method == "GET":
         return Response(onboarding.overview(request.user))
     if route.startswith("onboarding/") and method == "POST":
         onboarding.require(request.user)
         action = route.split("/")[1]
         schemas = {
-            "preview": onboarding.ImportInput,
-            "confirm": onboarding.ConfirmImportInput,
             "staff": onboarding.StaffInput,
             "invite": onboarding.InviteInput,
             "staff-status": onboarding.StaffStatusInput,
@@ -393,10 +496,6 @@ def handle(request, route):
         parsed = schemas[action](data=data)
         parsed.is_valid(raise_exception=True)
         values = parsed.validated_data
-        if action == "preview":
-            return Response(onboarding.preview_import(request.user, values))
-        if action == "confirm":
-            return Response(onboarding.confirm_import(request.user, values["operation_id"], values["reason"]))
         if action == "staff":
             return Response({"id": onboarding.create_staff(request.user, values).pk})
         if action == "invite":
@@ -430,7 +529,21 @@ def handle(request, route):
             and access.content_allowed(request.user, "write", item.area, item.kind)
         ]
         return Response({"drafts": revisions, "forms": versions, "published": published})
+    if route == "class-cards" and method == "GET":
+        batch_id = access.class_card_batch_id(request.user)
+        if batch_id is None:
+            return Response([])
+        cards = [
+            revision_data(revision, request)
+            for item in current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
+            if (revision := publishing.operative(item))
+        ]
+        return Response(sorted(cards, key=lambda card: card["effective_at"], reverse=True))
     if route == "inbox" and method == "GET":
+        batch_id = access.class_card_batch_id(request.user)
+        visibility = ~Q(revision__item__kind="timetable")
+        if batch_id is not None:
+            visibility |= Q(revision__item__area__scope__batch_id=batch_id)
         return Response(
             [
                 revision_data(r.revision, request)
@@ -440,6 +553,7 @@ def handle(request, route):
                     revision__effective_at__lte=timezone.now(),
                     revision__item__withdrawn=False,
                 )
+                .filter(visibility)
                 .select_related("revision__item__area__scope", "revision__item__area__category")
                 .order_by("-pk")
             ]
@@ -478,6 +592,9 @@ def handle(request, route):
     if len(parts) == 3 and parts[0] == "revisions" and method == "POST":
         rev = get_object_or_404(Revision, pk=parts[1])
         action = parts[2]
+        if action in {"acknowledge", "open"} and rev.item.kind == "timetable":
+            if not access.can_read_class_card(request.user, rev.item.area):
+                raise Http404
         if action in {"review", "approve", "publish"}:
             publishing.transition(request.user, rev, action)
         elif action == "acknowledge":
@@ -661,16 +778,23 @@ def handle(request, route):
         if method == "GET":
             return Response(
                 {
-                    "roles": list(Role.objects.values("id", "name", "rank", "capabilities", "baseline")),
+                    "roles": list(
+                        Role.objects.values("id", "name", "rank", "capabilities", "google_required")
+                    ),
                     "capabilities": sorted(access.CAPABILITIES),
-                    "scopes": list(Scope.objects.values("id", "name")),
+                    "scopes": [
+                        {"id": scope.pk, "name": scope.name, "path": scope.picker_path()}
+                        for scope in Scope.objects.select_related(
+                            "batch__year", "batch__period", "year", "period"
+                        )
+                    ],
                     "users": list(
-                        User.objects.filter(is_active=True).values(
+                        User.objects.filter(is_active=True, student__isnull=True).values(
                             "id", "username", "first_name", "last_name"
                         )
                     ),
                     "assignments": list(
-                        Assignment.objects.filter(revoked_at=None).values(
+                        Assignment.objects.filter(revoked_at=None, user__student__isnull=True).values(
                             "id", "user_id", "role_id", "scope_id", "starts", "ends"
                         )
                     ),
@@ -735,8 +859,19 @@ def handle(request, route):
         correction = roster.correct_schedule(request.user, values.pop("operation_id"), values)
         return Response({"id": str(correction.pk), "ok": True})
     if route == "roster/rollover-plan" and method == "POST":
+        access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
+        parsed = academic_api.RolloverPlanInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        values = parsed.validated_data
         return Response(
-            roster.rollover_plan(request.user, number(data.get("source")), number(data.get("target")))
+            roster.rollover_plan(
+                request.user,
+                values["source"],
+                values["target"],
+                cohort_id=values.get("cohort"),
+                starts=values.get("starts"),
+                source_batches=values["source_batches"],
+            )
         )
     if route == "roster/preview" and method == "POST":
         import uuid

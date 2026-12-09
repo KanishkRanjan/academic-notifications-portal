@@ -1,18 +1,21 @@
 # Implementation status
 
-Updated 7 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
+Updated 9 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
 
 ## Implemented locally
 
 | Area | Current behavior |
 | --- | --- |
-| Student interface | Responsive Next.js interface with local fonts, overview, latest-update banner, category navigation, search and area filters |
-| Public access | Published current content reads without login; private activity and reports require a Django session |
+| Student interface | Responsive Next.js interface with Grauity design tokens, local Mona Sans, an overview, category navigation, search and area filters |
+| Installable app | Campus manifest, app icons and a read-only offline policy library. Saved policy text includes the version and last successful check, with a stronger warning after seven days. |
+| Public access | Published announcements and policies read without login. Class cards, private activity, and reports require a Django session. |
 | Policies | Stable item URLs; immutable-through-API revisions; author/change summary; review and independent exact-revision approval; future-effective selection; deliberate version history with warnings |
 | Acknowledgements | Exact current-version acknowledgements; audience checks; duplicate-safe storage; pending/exempt reports |
 | Notifications | Snapshotted recipients, mandatory vs optional preferences, category rules, inbox, authenticated opens, CSV reports, email outbox/backoff/retry and daily reminder commands |
-| Academic identity | Periods, study years, batches, admission cohort and effective-dated memberships; roster preview/confirm, transfers, promotion/repeat/leave/defer/withdraw/graduate outcomes |
-| Permissions | Custom role bundles; multiple scoped assignments; type-specific content capabilities; role editing/revocation; rank/delegation guards; scoped overwrite resolver and effective-permissions inspector |
+| Academic identity | College calendar with automatic current-period selection and historical records, study years, batches, admission cohort and effective-dated memberships; roster preview/confirm, transfers, promotion/repeat/leave/defer/withdraw/graduate outcomes |
+| Student group setup | One batch and lab setup with Excel and CSV preview, balanced allocation or file assignments, and explicit redistribution. Separate minor allocations begin at Year 2. |
+| Account access | Student and Management categories; Google-only Student sign-in with an active imported roster record; configurable domain lists; multi-batch CSV preview and confirm; scoped one-use account recovery |
+| Permissions | Management-only custom role bundles; multiple scoped assignments; type-specific content capabilities; role editing/revocation; rank/delegation guards; scoped overwrite resolver and effective-permissions inspector |
 | Forms | Visual field creator, properties, reorder/remove, preview, version save/load/publish; typed restricted schema; targeted login-required responses, deadlines, receipts and CSV export; replaced versions reject new responses |
 | Polls | Identified and anonymous-answer modes, audience snapshots, duplicate protection, tracked participation, threshold-protected aggregates and separate staff reports |
 | Files | Private UUID storage, queued scans, real ClamAV integration, retries, integrity checks, guarded downloads, inline images and local PDF.js previews |
@@ -25,6 +28,24 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- Study-year override spacing verified in Chromium at 1280 and 390 px, including opening and closing the study-year selector.
+
+
+- Group onboarding intake selector, 9 December 2026. Chromium verified the 2024–2028 option maps to Year 3 in 2026–27, the custom admission year option, desktop CSV drag and drop, and the mobile file chooser. A confirmed synthetic roster saved a 2024 student into Year 3 Batch A in PostgreSQL. The demo seed includes the 2024 intake.
+
+- Manual student placement, 9 December 2026. Chromium verified admission-year defaults and filtered batch choices at 1280 and 390 px. A browser-created Google-only student had the selected Year 1 batch in PostgreSQL. The database suite verified that a different study year requires explicit confirmation. All 140 tests ran with two optional ClamAV cases skipped. TypeScript and the production build passed.
+
+- Shared portal pickers, 9 December 2026. Migration `0018_offering_academic_audience` was applied to the local demo. Chromium exercised the year, batch, and lab picker, manual batch placement, the announcement editor, and permission scope selection at 1280 and 390 px. Browser writes saved a lab offering, announcement draft, form draft, and scoped role assignment. Browser reads exercised meeting audience selection, permission-area lookup, and published report selection. An authenticated Student received HTTP 403 from academic administration. PostgreSQL ran 139 tests with two optional ClamAV cases skipped. TypeScript and the Next.js production build passed.
+
+- College calendar, 9 December 2026. Chromium verified the default period in onboarding, student account setup, individual transfers, and subject offering setup at 1280 and 390 px. It also verified the past-record filter, the overlap error, and rollover period selection. The PostgreSQL suite ran 137 tests with two optional ClamAV cases skipped. TypeScript and the production build passed. The local demo required no schema change.
+
+- Student picker and batch reuse, 9 December 2026. Chromium verified the empty state, search and selection, and editable lab defaults for existing batches at 1440 and 390 px. The production build passed. PostgreSQL ran 135 tests with two optional ClamAV engine tests skipped.
+- Academic period labels, 9 December 2026. Chromium verified that onboarding, subject offerings, and rollover use the same academic period record. The production build passed. PostgreSQL ran 135 tests with two optional ClamAV engine tests skipped.
+- Batch setup layout, 9 December 2026. Chromium reproduced the Remove button stretching to about 198 px. After the layout change it measured 40 px at 1440, 1024, and 390 px. Fields stayed inside the card, and removing the second draft by keyboard retained the first draft’s inputs. The production build passed. The PostgreSQL suite ran 135 tests with the two optional ClamAV engine tests skipped.
+- Development cleanup, 9 December 2026. Groups & roster is the single roster import path. Migration `0017_remove_development_compatibility` dropped the retired import table and unused baseline role field. The local demo returns 404 for the retired routes. Chromium verified the current roster flow and role screen. All 135 PostgreSQL tests passed with ClamAV. Local backup dumps and their disposable restore databases were removed.
+- Student group setup and progression, 9 December 2026. PostgreSQL passed all 134 tests with ClamAV, and the Next.js production build passed. Chromium verified Excel and CSV imports, redistribution, minor group assignment, scheduling a date override, and existing student access on an upgraded copy. Migration `0016_onboarding_groups` was then applied to the backed-up local demo in place. Before and after checks matched for existing accounts, students, cohorts, batches, placements, import history, and scheduled operations.
+- Offline policies, 9 December 2026. The PostgreSQL suite passed 128 tests with ClamAV. TypeScript and the Next.js production build passed. Chromium verified installability, individual and whole-library saves, a simulated 31-day outage, unchanged checks, scheduled publication, history, withdrawal, missing local storage, a browser restart while offline, and a phone-sized offline view. Synthetic Student and Management sessions stored the same public fields. Physical phone installation remains unverified.
+- Account onboarding and category separation, 8 December 2026. The PostgreSQL suite passed 126 tests, including the real ClamAV checks. Next.js type checking and the production build passed. Chromium exercised Management login, CSV error feedback, a two-batch import, and student recovery issuance and cancellation against an isolated synthetic database. The Google tests used signed fixture tokens and local mail. The college Google Workspace and SMTP pilot remains pending.
 - Local PostgreSQL 18 application suite: 32 tests passed on the final code, including the concurrent request cases. Tests exercise the real Django application and database, including concurrent voting/publication requests. They are not browser tests.
 - Clean source installation: exported the staged source into `/Volumes/Shared/academic-portal-install-check`, ran `scripts/bootstrap` with a new virtual environment, new node_modules and a separate empty PostgreSQL database, then seeded data. Type generation, TypeScript and the production build passed there. Live HTTP checks on that separate application passed for public reading, guest denial, CSRF login, acknowledgement and a persistent form response. Dependency downloads reused local caches. This does not validate a fresh operating system, Docker or a full fresh-install browser walkthrough.
 - Restore rehearsal: `pg_dump` and `pg_restore` succeeded into `portal_restore_check`. Restored database check passed; five content items and one real browser-submitted form response were present. File restore and full disaster recovery were not exercised.
@@ -61,6 +82,12 @@ These are implementation milestones, not a claim of production readiness. The re
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
 
 Keep this list current. Do not describe the complete specification as delivered while these workflows remain unfinished.
+
+### Awaiting faculty requirements
+
+- [ ] Revise subject offerings and lab groups. Confirm how faculty assign lectures, split batches for labs, and assign teachers and rooms.
+  - Agreed design. Minor allocations records students’ minor and optional group from Year 2 onward. Subject offerings reuse the shared subject catalogue and can target a batch, a minor, or a minor group. Each offering enrols students from its selected audience.
+- [ ] Revise the timetable and class card. Confirm how faculty prepare each batch's timetable and publish one-off or recurring changes, including which students to notify.
 
 ## Final direct-development validation
 
@@ -242,3 +269,23 @@ Academic administration and onboarding show retry controls when loading fails. A
 - The [local demo guide](DEMO.md#check-keyboard-navigation-and-recovery) lists the checks. Keyboard execution and the Chrome accessibility tree cover the exercised flows. Assistive-technology, other-browser, and real-device reviews remain open.
 
 The next application phase is to measure public feed and permission checks with representative college data, then address the bottlenecks the measurements identify.
+
+## Grauity design update
+
+Campus uses a selection of Grauity 3.5.9 light-theme tokens for neutral surfaces, status colors, borders, and control radii. The portal bundles Mona Sans locally. Standard buttons use the 40-pixel Grauity medium size. Primary buttons use the darker brand shade for legible white labels. The overview gives the latest update, class card, policies, and forms their own entry points. [Grauity Storybook](https://grauity.newtonschool.co/) · [Grauity package](https://www.npmjs.com/package/@newtonschool/grauity/v/3.5.9)
+
+Chrome verified the featured announcement link, search, policy detail, and sign-in against the running portal. The student policy and forms views fit 390 pixels. Reports and academic administration fit 320 pixels. The overview and publishing editor were inspected at 1440 pixels. The public overview and policy also worked on the production Next.js server.
+
+Announcement cards open from the full card area. Each card exposes one link, and keyboard focus outlines the entire card. Chrome verified pointer and touch activation, Enter, and opening the stable post URL in a new tab.
+
+The feed uses the full content width after removal of the duplicate Policy library box. Chrome verified the layout and policy navigation at 390 and 1440 pixels. TypeScript and the production build passed.
+
+The sidebar uses the supplied Newton School of Technology mark and wordmark. The mark also appears on sign-in and in the browser tab. The sidebar no longer displays a degree badge. Chrome verified the sidebar and sign-in at 390 and 1440 pixels. TypeScript and the production build passed.
+
+A clean `npm ci` installed the pinned font and generated the PDF preview assets. The full check passed all 120 PostgreSQL tests with ClamAV enabled, along with lint, migration checks, TypeScript, and the production build. The MIT token notice and SIL Open Font License are in [dependency licenses](LICENSES.md).
+
+## Batch-specific class cards
+
+The Class card page lists the signed-in student's current batch timetables. Publishing requires a batch audience. The latest effective revision opens by default, and prior revisions remain in the same card's history. Django checks batch membership on direct reads and attachments. Staff can preview cards for areas where they have publishing responsibilities. Pending class-card emails are skipped if the recipient has moved to another batch.
+
+The running demo has a synthetic Year 2 Batch A timetable. Chrome confirmed that the demo student sees this card, cannot open Batch D's direct URL, and must sign in to use Class card. Staff could preview Batch D and select a specific batch when drafting a card. All 122 PostgreSQL tests passed with ClamAV, along with TypeScript and the production build. Regression tests cover effective membership changes, version history, attachment access, and pending delivery after transfer.

@@ -9,7 +9,7 @@ from django.http import FileResponse
 from django.db import transaction
 from PIL import Image
 from django.utils import timezone
-from .access import require, content_allowed, lock_portal, audit
+from .access import require, content_allowed, can_read_class_card, lock_portal, audit
 from .models import Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
@@ -229,27 +229,30 @@ def remove(user, upload):
 
 def publish_files(revision):
     # Files stay outside web roots; the download endpoint enforces publication.
-    revision.attachments.filter(scan="clean").update(public=True)
+    revision.attachments.filter(scan="clean").update(public=revision.item.kind != "timetable")
 
 
 def download(user, upload):
     if upload.removed_at or upload.scan != "clean":
         raise PermissionDenied("File is quarantined or rejected.")
-    public = bool(
+    published = bool(
         upload.revision_id
         and upload.revision.state == "published"
         and upload.revision.effective_at <= timezone.now()
         and not upload.revision.item.withdrawn
     )
+    class_card = upload.revision_id and upload.revision.item.kind == "timetable"
     if (
-        not public
+        (not published or class_card)
         and user.is_authenticated
         and AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
     ):
         raise PermissionDenied("Change your initial password before accessing private files.")
     if upload.revision_id:
         rev = upload.revision
-        if rev.state != "published" or rev.effective_at > timezone.now() or rev.item.withdrawn:
+        if published and class_card and not can_read_class_card(user, rev.item.area):
+            raise PermissionDenied("This class card belongs to another batch.")
+        if not published:
             if not any(
                 content_allowed(user, action, rev.item.area, rev.item.kind)
                 for action in ["write", "review", "approve", "publish"]

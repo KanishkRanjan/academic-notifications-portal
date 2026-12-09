@@ -3,10 +3,11 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
-import { onboardingSchema, importPreviewSchema } from "../lib/onboarding";
+import { onboardingSchema } from "../lib/onboarding";
 import { LoadError, SectionTabs } from "./interaction";
-import { BatchSelect } from "./roster";
-const tabSchema = z.enum(["import", "staff", "invitations"]);
+import { groupedOptions, Picker, singleValue } from "./picker";
+import { StudentGroupSetup } from "./student-groups";
+const tabSchema = z.enum(["groups", "staff", "invitations"]);
 export function AccountOnboarding({
   data,
   changed,
@@ -14,7 +15,7 @@ export function AccountOnboarding({
   data: AcademicData;
   changed: () => Promise<void>;
 }) {
-  const [tab, setTab] = useState<z.infer<typeof tabSchema>>("import");
+  const [tab, setTab] = useState<z.infer<typeof tabSchema>>("groups");
   const [records, setRecords] = useState<z.infer<
     typeof onboardingSchema
   > | null>(null);
@@ -38,32 +39,19 @@ export function AccountOnboarding({
       <SectionTabs
         label="Onboarding"
         items={[
-          { id: "import", label: "Import students" },
+          { id: "groups", label: "Groups & roster" },
           { id: "staff", label: "Staff accounts" },
           { id: "invitations", label: "Invitations" },
         ]}
         selected={tab}
         onSelect={setTab}
       >
-        <p className="notice">
-          New accounts receive an invitation to set their own password. Creating
-          an account grants no staff responsibilities. Assign those separately
-          in Permissions. Mail is queued and needs the configured account-mail
-          worker.
-        </p>
-        {message ? (
+        {tab === "groups" ? (
+          <StudentGroupSetup data={data} changed={changed} />
+        ) : message ? (
           <LoadError message={message} retry={() => void load()} />
         ) : !records ? (
           <p role="status">Loading onboarding…</p>
-        ) : tab === "import" ? (
-          <ImportStudents
-            data={data}
-            records={records}
-            changed={async () => {
-              await refresh();
-              await changed();
-            }}
-          />
         ) : tab === "staff" ? (
           <StaffAccounts records={records} changed={refresh} />
         ) : (
@@ -73,285 +61,243 @@ export function AccountOnboarding({
     </section>
   );
 }
-function ImportStudents({
+const domainsSchema = z.object({
+  student_domains: z.array(z.string()),
+  management_domains: z.array(z.string()),
+});
+
+export function AccountAccess({
   data,
-  records,
-  changed,
+  canConfigure,
+  canRecover,
 }: {
   data: AcademicData;
-  records: z.infer<typeof onboardingSchema>;
-  changed: () => Promise<void>;
+  canConfigure: boolean;
+  canRecover: boolean;
 }) {
-  const [csv, setCsv] = useState("");
-  const [batch, setBatch] = useState(0);
-  const [cohort, setCohort] = useState(0);
-  const [starts, setStarts] = useState("");
-  const [reason, setReason] = useState("");
-  const [preview, setPreview] = useState<z.infer<
-    typeof importPreviewSchema
-  > | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  function invalidate() {
-    setPreview(null);
-    setMessage("");
-  }
   return (
-    <section>
-      <h2>Import one batch at a time</h2>
-      <p>
-        Choose the academic year, study year and batch, then an intake cohort.
-        Up to 500 students per CSV. Every row must pass validation before any
-        account is created.
-      </p>
-      <fieldset className="panel editor scheduled-editor" disabled={busy}>
-        <BatchSelect
-          data={data}
-          value={batch}
-          onChange={(v) => {
-            setBatch(v);
-            invalidate();
-          }}
-        />
-        <label className="field">
-          Intake cohort
-          <select
-            aria-label="Import cohort"
-            value={cohort}
-            onChange={(e) => {
-              setCohort(Number(e.target.value));
-              invalidate();
-            }}
-          >
-            <option value={0}>Choose an intake cohort</option>
-            {data.cohorts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          Membership starts, optional
-          <input
-            aria-label="Import membership starts"
-            type="datetime-local"
-            value={starts}
-            onChange={(e) => {
-              setStarts(e.target.value);
-              invalidate();
-            }}
-            onInput={(e) => {
-              setStarts(e.currentTarget.value);
-              invalidate();
-            }}
-          />
-        </label>
-        <p className="fine-print">
-          Dates entered here use your device timezone. Membership dates must fit
-          the selected academic year.
-        </p>
-        <p className="fine-print">
-          Required header: username,email,first_name,last_name,registration.
-          Leave last_name blank when needed. Use UTF-8 CSV; never include
-          passwords.
-        </p>
-        <label className="field">
-          CSV file
-          <input
-            aria-label="CSV file"
-            type="file"
-            accept=".csv,text/csv"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              invalidate();
-              if (!file) return;
-              if (file.size > 250000) {
-                setMessage("Choose a CSV smaller than 250 KB.");
-                return;
-              }
-              setBusy(true);
-              try {
-                const content = await file.text();
-                setCsv(content);
-                invalidate();
-              } catch {
-                setMessage("This file could not be read.");
-              } finally {
-                setBusy(false);
-              }
-            }}
-          />
-        </label>
-        <label className="field">
-          CSV content
-          <textarea
-            aria-label="CSV content"
-            value={csv}
-            rows={7}
-            maxLength={250000}
-            spellCheck={false}
-            onChange={(e) => {
-              setCsv(e.target.value);
-              invalidate();
-            }}
-            placeholder={
-              "username,email,first_name,last_name,registration\nalex.lee,alex@example.edu,Alex,Lee,CSIM-2027-001"
-            }
-          />
-        </label>
-        <button
-          className="button"
-          disabled={!batch || !cohort || !csv.trim()}
-          onClick={async () => {
-            setBusy(true);
-            setMessage("");
-            try {
-              setPreview(
-                await api("onboarding/preview", importPreviewSchema, {
-                  csv,
-                  batch,
-                  cohort,
-                  ...(starts ? { starts: new Date(starts).toISOString() } : {}),
-                }),
-              );
-            } catch (e) {
-              setMessage(errorMessage(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          Preview student import
-        </button>
-        {message && (
-          <p className="notice" role="status">
-            {message}
-          </p>
-        )}
-        {preview && (
-          <div className="section-spaced">
-            <h3>
-              {preview.rows.length} parsed rows · {preview.errors.length} errors
-            </h3>
-            <p>
-              No accounts are created by preview. Fix all errors and preview
-              again. Valid previews expire after 30 minutes.
-            </p>
-            {preview.errors.length > 0 && (
-              <div role="alert" className="error">
-                <ul>
-                  {preview.errors.map((e, i) => (
-                    <li key={i}>
-                      Row {e.row}, {e.field}: {e.message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <div
-              className="table-wrap"
-              role="region"
-              aria-label="CSV preview rows"
-              tabIndex={0}
-            >
-              <table>
-                <thead>
-                  <tr>
-                    <th>Row</th>
-                    <th>Student</th>
-                    <th>Username</th>
-                    <th>Email</th>
-                    <th>Registration</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.rows.map((r) => (
-                    <tr key={r.row}>
-                      <td>{r.row}</td>
-                      <td>
-                        {r.first_name} {r.last_name}
-                      </td>
-                      <td>{r.username}</td>
-                      <td>{r.email}</td>
-                      <td>{r.registration}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {preview.id && !preview.errors.length && (
-              <>
-                <label className="field">
-                  Reason for import
-                  <input
-                    aria-label="Reason for import"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    maxLength={500}
-                  />
-                </label>
-                <button
-                  className="button primary"
-                  disabled={!reason.trim() || preview.confirmed}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const result = await api(
-                        "onboarding/confirm",
-                        z.object({ count: z.number(), confirmed: z.boolean() }),
-                        { operation_id: preview.id, reason },
-                      );
-                      setPreview({ ...preview, confirmed: result.confirmed });
-                      await changed();
-                      setMessage(
-                        `${result.count} accounts created. Invitations queued; no passwords are exposed.`,
-                      );
-                    } catch (e) {
-                      setMessage(errorMessage(e));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {preview.confirmed
-                    ? "Import completed"
-                    : "Create accounts and queue invitations"}
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </fieldset>
-      <h3 className="section-spaced">Your recent import previews</h3>
-      <div
-        className="panel table-wrap"
-        role="region"
-        aria-label="Recent import previews"
-        tabIndex={0}
-      >
-        <table>
-          <thead>
-            <tr>
-              <th>Created</th>
-              <th>Status</th>
-              <th>Accounts created</th>
-            </tr>
-          </thead>
-          <tbody>
-            {records.imports.map((i) => (
-              <tr key={i.id}>
-                <td>{new Date(i.created).toLocaleString()}</td>
-                <td>{i.confirmed ? "Completed" : "Preview only"}</td>
-                <td>{i.count}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <div className="stack">
+      {canConfigure && <AllowedDomains />}
+      {canRecover && <StudentRecovery data={data} />}
+    </div>
   );
 }
+
+function AllowedDomains() {
+  const [studentDomains, setStudentDomains] = useState("");
+  const [managementDomains, setManagementDomains] = useState("");
+  const [reason, setReason] = useState("");
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  function update(value: z.infer<typeof domainsSchema>) {
+    setStudentDomains(value.student_domains.join("\n"));
+    setManagementDomains(value.management_domains.join("\n"));
+  }
+  async function load() {
+    setError("");
+    try {
+      update(await api("account-domains", domainsSchema));
+      setReady(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+  useEffect(() => {
+    void load();
+  }, []);
+  return (
+    <form
+      className="panel editor"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy || !ready) return;
+        setBusy(true);
+        setError("");
+        setMessage("");
+        try {
+          const list = (text: string) =>
+            text
+              .split(/[,\n]/)
+              .map((entry) => entry.trim())
+              .filter(Boolean);
+          update(
+            await api("account-domains", domainsSchema, {
+              student_domains: list(studentDomains),
+              management_domains: list(managementDomains),
+              reason,
+            }),
+          );
+          setReason("");
+          setMessage("Account domains updated.");
+        } catch (err) {
+          setError(errorMessage(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <h2>Allowed email domains</h2>
+      {!ready && error ? (
+        <LoadError message={error} retry={() => void load()} />
+      ) : null}
+      {ready && (
+        <>
+          <label className="field">
+            Student domains, one per line
+            <textarea
+              value={studentDomains}
+              required
+              onChange={(event) => setStudentDomains(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            Management domains, one per line
+            <textarea
+              value={managementDomains}
+              required
+              onChange={(event) => setManagementDomains(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            Reason for change
+            <input
+              value={reason}
+              required
+              maxLength={500}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          {message && (
+            <p className="notice" role="status">
+              {message}
+            </p>
+          )}
+          <button className="button primary" disabled={busy}>
+            Save domains
+          </button>
+        </>
+      )}
+    </form>
+  );
+}
+
+function StudentRecovery({ data }: { data: AcademicData }) {
+  const [user, setUser] = useState(0);
+  const [email, setEmail] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  async function submit(cancel: boolean) {
+    if (!user || busy || !reason.trim()) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await api(
+        cancel ? "student-recovery/cancel" : "student-recovery",
+        okSchema,
+        {
+          user_id: user,
+          reason,
+          ...(!cancel && email ? { email } : {}),
+        },
+      );
+      setMessage(
+        cancel
+          ? "Recovery access cancelled."
+          : "A one-time recovery link has been queued.",
+      );
+      setReason("");
+      setEmail("");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      className="panel editor"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit(false);
+      }}
+    >
+      <h2>Recover a student’s Google sign-in</h2>
+      <p>
+        Verify the student with college records before sending a recovery link.
+        The link expires after 30 minutes.
+      </p>
+      <Picker
+        label="Student"
+        nodes={groupedOptions(
+          data.students
+            .filter((student) => student.active)
+            .map((student) => ({
+              id: student.user_id,
+              label: `${student.name} · ${student.registration}`,
+            })),
+        )}
+        selected={singleValue(user)}
+        onChange={([id]) => {
+          setUser(Number(id));
+          setEmail("");
+          setMessage("");
+          setError("");
+        }}
+      />
+      <label className="field">
+        Verified replacement college email (optional)
+        <input
+          type="email"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        Reason for recovery or cancellation
+        <input
+          required
+          maxLength={500}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
+      <div className="meeting-actions">
+        <button className="button primary" disabled={busy || !user}>
+          Send recovery link
+        </button>
+        <button
+          type="button"
+          className="button"
+          disabled={busy || !user || !reason.trim()}
+          onClick={() => void submit(true)}
+        >
+          Cancel active recovery
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function StaffAccounts({
   records,
   changed,

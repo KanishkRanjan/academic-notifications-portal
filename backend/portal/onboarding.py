@@ -1,7 +1,6 @@
 """Atomic account onboarding, invitation queues and previewed CSV imports."""
 
-import csv
-import io
+import hashlib
 from datetime import timedelta
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError, PermissionDenied
@@ -9,17 +8,13 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from rest_framework import serializers
-from . import access, academic
+from . import access, account_domains
 from .academic_api import StrictInput
 from .models import (
     AccountMail,
     AccountSecurity,
-    AdmissionCohort,
-    Batch,
-    Membership,
     Scope,
     Student,
-    StudentImport,
 )
 
 
@@ -30,23 +25,7 @@ class IdentityInput(StrictInput):
     last_name = serializers.CharField(max_length=150, allow_blank=True, default="")
 
 
-class ImportRowInput(IdentityInput):
-    registration = serializers.CharField(max_length=40)
-
-
 class StaffInput(IdentityInput):
-    operation_id = serializers.UUIDField()
-    reason = serializers.CharField(max_length=500)
-
-
-class ImportInput(StrictInput):
-    csv = serializers.CharField(max_length=250_000, trim_whitespace=False)
-    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all())
-    cohort = serializers.PrimaryKeyRelatedField(queryset=AdmissionCohort.objects.all())
-    starts = serializers.DateTimeField(default=timezone.now)
-
-
-class ConfirmImportInput(StrictInput):
     operation_id = serializers.UUIDField()
     reason = serializers.CharField(max_length=500)
 
@@ -95,7 +74,13 @@ def identity_error(row):
     return None
 
 
-def make_user(row):
+def student_username(registration):
+    return "student-" + hashlib.sha256(registration.casefold().encode()).hexdigest()[:32]
+
+
+def make_user(row, category, state=None):
+    if not account_domains.allowed_email(row["email"], category, state):
+        raise ValidationError("Use an allowed email domain for this account category.")
     conflict = identity_error(row)
     if conflict:
         raise ValidationError(f"{conflict[0]}: {conflict[1]}")
@@ -105,95 +90,8 @@ def make_user(row):
     user.set_unusable_password()
     user.full_clean()
     user.save()
-    AccountSecurity.objects.create(user=user, must_change_password=True)
+    AccountSecurity.objects.create(user=user, must_change_password=category == "management")
     return user
-
-
-def parse_csv(value):
-    required = {"username", "email", "first_name", "last_name", "registration"}
-    try:
-        reader = csv.DictReader(io.StringIO(value.lstrip("\ufeff")), strict=True)
-        if (
-            not reader.fieldnames
-            or len(reader.fieldnames) != len(required)
-            or set(reader.fieldnames) != required
-        ):
-            raise ValidationError(
-                "Use exactly these CSV headers: username,email,first_name,last_name,registration."
-            )
-        rows, errors, seen = [], [], {key: set() for key in ["username", "email", "registration"]}
-        for number, raw in enumerate(reader, 2):
-            if number > 501:
-                raise ValidationError("Import at most 500 students per file.")
-            parsed = ImportRowInput(data=raw)
-            if not parsed.is_valid():
-                for field, messages in parsed.errors.items():
-                    for message in messages:
-                        errors.append({"row": number, "field": field, "message": str(message)})
-                continue
-            row = dict(parsed.validated_data)
-            for field in seen:
-                key = row[field].casefold()
-                if key in seen[field]:
-                    errors.append(
-                        {"row": number, "field": field, "message": "Duplicate value within this CSV."}
-                    )
-                seen[field].add(key)
-            conflict = identity_error(row)
-            if conflict:
-                errors.append({"row": number, "field": conflict[0], "message": conflict[1]})
-            rows.append({**row, "row": number})
-    except (csv.Error, TypeError) as exc:
-        raise ValidationError("The CSV could not be read. Check quotes, headers and field counts.") from exc
-    if not rows and not errors:
-        raise ValidationError("The CSV contains no students.")
-    return rows, errors
-
-
-@transaction.atomic
-def preview_import(actor, data):
-    require(actor)
-    access.lock_portal()
-    academic.validate_membership_date(data["batch"], data["starts"])
-    rows, errors = parse_csv(data["csv"])
-    operation = None
-    if not errors:
-        operation = StudentImport.objects.create(
-            actor=actor, batch=data["batch"], cohort=data["cohort"], starts=data["starts"], rows=rows
-        )
-    return {
-        "id": str(operation.pk) if operation else None,
-        "rows": rows,
-        "errors": errors,
-        "confirmed": False,
-    }
-
-
-@transaction.atomic
-def confirm_import(actor, operation_id, reason):
-    require(actor)
-    access.lock_portal()
-    operation = StudentImport.objects.select_for_update().get(pk=operation_id)
-    if operation.actor_id != actor.pk:
-        raise PermissionDenied("Only the preview author may confirm this import.")
-    if operation.confirmed:
-        return {"count": operation.users.count(), "confirmed": True}
-    if operation.created < timezone.now() - timedelta(minutes=30):
-        raise ValidationError("This import preview expired. Preview the CSV again.")
-    academic.validate_membership_date(operation.batch, operation.starts)
-    for row in operation.rows:
-        user = make_user(row)
-        student = Student.objects.create(
-            user=user, registration=row["registration"], admission_cohort=operation.cohort
-        )
-        Membership.objects.create(student=student, batch=operation.batch, starts=operation.starts)
-        academic.sync_enrolments(student, operation.batch, operation.starts)
-        queue_invitation(actor, user)
-        operation.users.add(user)
-    operation.confirmed = True
-    operation.save(update_fields=["confirmed"])
-    access.audit(actor, "accounts.import", operation.pk, reason)
-    return {"count": operation.users.count(), "confirmed": True}
 
 
 @transaction.atomic
@@ -213,7 +111,7 @@ def create_staff(actor, data):
         ):
             raise ValidationError("This operation ID was already used for another request.")
         return existing.user
-    user = make_user(data)
+    user = make_user(data, "management")
     queue_invitation(actor, user, data["operation_id"])
     access.audit(actor, "accounts.staff.create", user.pk, data["reason"])
     return user
@@ -231,6 +129,7 @@ def invite(actor, data):
         return old
     if (
         not user.is_active
+        or access.is_student(user)
         or not AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
     ):
         raise ValidationError("Only active accounts awaiting activation can receive an invitation.")
@@ -296,14 +195,5 @@ def overview(actor):
                 and AccountSecurity.objects.filter(user=m.user, must_change_password=True).exists(),
             }
             for m in AccountMail.objects.filter(purpose="invite").select_related("user").order_by("-created")
-        ],
-        "imports": [
-            {
-                "id": str(i.pk),
-                "count": i.users.count(),
-                "confirmed": i.confirmed,
-                "created": i.created.isoformat(),
-            }
-            for i in StudentImport.objects.filter(actor=actor).order_by("-created")[:20]
         ],
     }

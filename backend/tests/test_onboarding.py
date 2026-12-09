@@ -19,7 +19,7 @@ from portal.models import (
     Assignment,
     AuthRateLimit,
     Membership,
-    StudentImport,
+    GroupSetupPreview,
 )
 
 
@@ -37,14 +37,22 @@ class OnboardingTests(TestCase):
         membership = Membership.objects.get(student__user=self.student)
         self.batch = membership.batch
         self.cohort = self.student.student.admission_cohort
-        self.csv = "username,email,first_name,last_name,registration\nnew.aya,aya@example.invalid,Aya,Sen,IMPORT-001\nnew.lee,lee@example.invalid,Lee,,IMPORT-002\n"
+        self.csv = "Name,Email,Roll No.\nAya Sen,aya@example.invalid,IMPORT-001\nLee,lee@example.invalid,IMPORT-002\n"
 
     def post(self, route, data, client=None):
         return (client or self.client).post("/api/" + route, data, content_type="application/json")
 
     def preview(self, csv=None):
         return self.post(
-            "onboarding/preview", {"csv": csv or self.csv, "batch": self.batch.pk, "cohort": self.cohort.pk}
+            "student-groups/preview",
+            {
+                "file": self.csv if csv is None else csv,
+                "period": self.batch.period_id,
+                "year": self.batch.year.number,
+                "batches": [{"name": self.batch.name, "labs": ["Lab One", "Lab Two"]}],
+                "cohort": self.cohort.pk,
+                "strategy": "balanced",
+            },
         )
 
     def staff(self, **updates):
@@ -65,49 +73,50 @@ class OnboardingTests(TestCase):
         self.assertIsNotNone(preview["id"])
         self.assertEqual(User.objects.count(), before)
         payload = {"operation_id": preview["id"], "reason": "Confirmed batch intake"}
-        self.assertEqual(self.post("onboarding/confirm", payload).json(), {"count": 2, "confirmed": True})
-        self.assertEqual(self.post("onboarding/confirm", payload).json(), {"count": 2, "confirmed": True})
+        self.assertEqual(self.post("student-groups/confirm", payload).json(), {"count": 2, "confirmed": True})
+        self.assertEqual(self.post("student-groups/confirm", payload).json(), {"count": 2, "confirmed": True})
         self.assertEqual(User.objects.count(), before + 2)
-        self.assertEqual(AccountMail.objects.count(), 2)
-        self.assertEqual(StudentImport.objects.get(pk=preview["id"]).users.count(), 2)
-        for name in ["new.aya", "new.lee"]:
-            user = User.objects.get(username=name)
+        self.assertEqual(AccountMail.objects.count(), 0)
+        self.assertEqual(len(GroupSetupPreview.objects.get(pk=preview["id"]).result["rows"]), 2)
+        for email in ["aya@example.invalid", "lee@example.invalid"]:
+            user = User.objects.get(email=email)
             self.assertFalse(user.has_usable_password())
             self.assertFalse(user.is_staff)
             self.assertFalse(user.is_superuser)
-            self.assertTrue(AccountSecurity.objects.get(user=user).must_change_password)
+            self.assertFalse(AccountSecurity.objects.get(user=user).must_change_password)
             self.assertEqual(Membership.objects.get(student__user=user).batch, self.batch)
         self.assertNotIn("password", json.dumps(preview))
 
     def test_bad_rows_duplicate_headers_extra_fields_and_duplicates_block_import(self):
         invalids = [
             self.csv.replace("lee@example.invalid", "aya@example.invalid"),
-            self.csv.replace("new.lee", "new.aya"),
             self.csv.replace("IMPORT-002", "IMPORT-001"),
             self.csv.replace("lee@example.invalid", "bad-email"),
-            self.csv.replace("new.lee", "student"),
+            self.csv.replace("lee@example.invalid", self.student.email),
         ]
         for value in invalids:
             response = self.preview(value)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["errors"])
             self.assertIsNone(response.json()["id"])
-        self.assertEqual(self.preview("username,username\na,b").status_code, 400)
-        self.assertEqual(self.preview(self.csv.replace("registration", "is_superuser")).status_code, 400)
-        self.assertFalse(User.objects.filter(username__startswith="new.").exists())
+        self.assertEqual(self.preview("Name,Name\na,b").status_code, 400)
+        self.assertEqual(self.preview(self.csv.replace("Roll No.", "is_superuser")).status_code, 400)
+        self.assertFalse(
+            User.objects.filter(email__in=["aya@example.invalid", "lee@example.invalid"]).exists()
+        )
 
     def test_confirm_revalidates_and_rolls_back_all_rows_on_conflict(self):
         preview = self.preview().json()
-        User.objects.create_user(username="new.lee", email="other@example.invalid")
+        User.objects.create_user(username="device-staff", email="lee@example.invalid")
         self.assertEqual(
             self.post(
-                "onboarding/confirm", {"operation_id": preview["id"], "reason": "Conflict test"}
+                "student-groups/confirm", {"operation_id": preview["id"], "reason": "Conflict test"}
             ).status_code,
             400,
         )
-        self.assertFalse(User.objects.filter(username="new.aya").exists())
+        self.assertFalse(User.objects.filter(email="aya@example.invalid").exists())
         self.assertFalse(AccountMail.objects.exists())
-        self.assertFalse(StudentImport.objects.get(pk=preview["id"]).confirmed)
+        self.assertFalse(GroupSetupPreview.objects.get(pk=preview["id"]).confirmed)
 
     def test_staff_is_unprivileged_idempotent_and_owner_status_is_protected(self):
         payload = self.staff()
@@ -150,13 +159,17 @@ class OnboardingTests(TestCase):
             self.assertEqual(self.post("onboarding/staff", self.staff(), client).status_code, 403)
             self.assertEqual(
                 self.post(
-                    "onboarding/confirm", {"operation_id": preview["id"], "reason": "No"}, client
+                    "student-groups/confirm", {"operation_id": preview["id"], "reason": "No"}, client
                 ).status_code,
                 403,
             )
-        StudentImport.objects.filter(pk=preview["id"]).update(created=timezone.now() - timedelta(minutes=31))
+        GroupSetupPreview.objects.filter(pk=preview["id"]).update(
+            created=timezone.now() - timedelta(minutes=31)
+        )
         self.assertEqual(
-            self.post("onboarding/confirm", {"operation_id": preview["id"], "reason": "Expired"}).status_code,
+            self.post(
+                "student-groups/confirm", {"operation_id": preview["id"], "reason": "Expired"}
+            ).status_code,
             400,
         )
 
@@ -216,30 +229,32 @@ class OnboardingTests(TestCase):
         self.assertEqual(self.post("onboarding/invite", payload).status_code, 400)
 
     def test_recovery_is_generic_rate_limited_and_inactive_accounts_get_no_mail(self):
+        staff = User.objects.get(username="publisher")
         guest = Client()
         with override_settings(ACCOUNT_RESET_EMAIL_LIMIT=1):
-            known = self.post("password-reset/request", {"email": self.student.email}, guest)
+            known = self.post("password-reset/request", {"email": staff.email}, guest)
             unknown = self.post("password-reset/request", {"email": "unknown@example.invalid"}, guest)
-            again = self.post("password-reset/request", {"email": self.student.email}, guest)
+            again = self.post("password-reset/request", {"email": staff.email}, guest)
         self.assertEqual(known.json(), unknown.json())
         self.assertEqual(known.json(), again.json())
         self.assertEqual(AccountMail.objects.filter(purpose="reset").count(), 1)
-        self.student.is_active = False
-        self.student.save()
+        staff.is_active = False
+        staff.save()
         before = AccountMail.objects.count()
-        self.post("password-reset/request", {"email": self.student.email}, guest)
+        self.post("password-reset/request", {"email": staff.email}, guest)
         self.assertEqual(AccountMail.objects.count(), before)
         self.assertTrue(
             all(
-                len(key) == 64 and self.student.email not in key
+                len(key) == 64 and staff.email not in key
                 for key in AuthRateLimit.objects.values_list("key", flat=True)
             )
         )
 
     def test_recovery_requires_csrf_valid_token_matching_passwords_and_strength(self):
+        staff = User.objects.get(username="publisher")
         protected = Client(enforce_csrf_checks=True)
         self.assertEqual(
-            self.post("password-reset/request", {"email": self.student.email}, protected).status_code, 403
+            self.post("password-reset/request", {"email": staff.email}, protected).status_code, 403
         )
         self.assertEqual(
             self.post(
@@ -255,8 +270,8 @@ class OnboardingTests(TestCase):
             403,
         )
         guest = Client()
-        uid = urlsafe_base64_encode(force_bytes(self.student.pk))
-        token = default_token_generator.make_token(self.student)
+        uid = urlsafe_base64_encode(force_bytes(staff.pk))
+        token = default_token_generator.make_token(staff)
         for password, confirmation in [
             ("123456789012", "123456789012"),
             ("Strong-Enough#8472", "Mismatch#Really934"),
@@ -298,12 +313,13 @@ class OnboardingTests(TestCase):
             )
 
     def test_changed_credentials_skip_queued_mail_and_reset_invalidates_old_sessions(self):
-        self.post("password-reset/request", {"email": self.student.email}, Client())
+        staff = User.objects.get(username="publisher")
+        self.post("password-reset/request", {"email": staff.email}, Client())
         session = Client()
-        session.force_login(self.student)
-        token = default_token_generator.make_token(self.student)
+        session.force_login(staff)
+        token = default_token_generator.make_token(staff)
         data = {
-            "uid": urlsafe_base64_encode(force_bytes(self.student.pk)),
+            "uid": urlsafe_base64_encode(force_bytes(staff.pk)),
             "token": token,
             "password": "Another-Galaxy#2749",
             "confirmation": "Another-Galaxy#2749",
@@ -321,28 +337,25 @@ class OnboardingTests(TestCase):
         self.assertEqual(AccountMail.objects.get().status, "skipped")
 
     def test_login_limits_are_shared_and_trusted_origin_ignores_host_header(self):
+        staff = User.objects.get(username="publisher")
         guest = Client()
-        self.student.set_password("Login-Test#839475")
-        self.student.save()
+        staff.set_password("Login-Test#839475")
+        staff.save()
         with override_settings(ACCOUNT_LOGIN_USER_LIMIT=1):
             self.assertEqual(
-                self.post(
-                    "login", {"username": self.student.username, "password": "wrong"}, guest
-                ).status_code,
+                self.post("login", {"username": staff.username, "password": "wrong"}, guest).status_code,
                 400,
             )
             self.assertEqual(
                 self.post(
-                    "login", {"username": self.student.username, "password": "Login-Test#839475"}, guest
+                    "login", {"username": staff.username, "password": "Login-Test#839475"}, guest
                 ).status_code,
                 400,
             )
         with override_settings(ACCOUNT_PUBLIC_ORIGIN="https://campus.example.invalid", DEBUG=False):
-            self.assertTrue(
-                account_recovery.link(self.student).startswith("https://campus.example.invalid/#")
-            )
+            self.assertTrue(account_recovery.link(staff).startswith("https://campus.example.invalid/#"))
         with override_settings(ACCOUNT_PUBLIC_ORIGIN="http://campus.example.invalid", DEBUG=False):
             from django.core.exceptions import ValidationError
 
             with self.assertRaises(ValidationError):
-                account_recovery.link(self.student)
+                account_recovery.link(staff)

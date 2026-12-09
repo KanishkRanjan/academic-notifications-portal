@@ -7,7 +7,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
-from portal.models import PortalState, Scope, Category, Area, Role, StudyYear, AccountSecurity
+from portal.models import PortalState, Scope, Category, Area, StudyYear, AccountSecurity
 
 
 class Command(BaseCommand):
@@ -36,12 +36,15 @@ class Command(BaseCommand):
         except ValidationError as exc:
             raise CommandError("; ".join(exc.messages)) from exc
         user.save()
-        PortalState.objects.create(pk=1, owner=user)
+        PortalState.objects.create(
+            pk=1,
+            owner=user,
+            management_domains=sorted({"newtonschool.co", user.email.rsplit("@", 1)[1].casefold()}),
+        )
         AccountSecurity.objects.create(user=user, must_change_password=True)
         scope = Scope.objects.create(pk=1, name="All CSIM students")
         with connection.cursor() as cursor:
             cursor.execute("SELECT setval(pg_get_serial_sequence('portal_scope','id'), 1)")
-        Role.objects.create(name="Students", baseline=True, rank=0, capabilities=[])
         for number in range(1, 5):
             StudyYear.objects.create(number=number)
         for name in ["General", "Academics", "Examinations", "Policies", "Timetable"]:

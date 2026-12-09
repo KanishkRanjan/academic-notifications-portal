@@ -4,6 +4,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 from portal.models import Outbox, DeliveryAttempt
+from portal.access import class_card_batch_id
 
 
 class Command(BaseCommand):
@@ -27,6 +28,14 @@ class Command(BaseCommand):
                 if row is None:
                     break
                 revision = row.recipient.revision
+                if revision.item.kind == "timetable":
+                    batch_id = revision.item.area.scope.batch_id
+                    if batch_id is None or batch_id != class_card_batch_id(row.recipient.user):
+                        row.status = "skipped"
+                        row.error = "Class card does not match the recipient’s current batch."
+                        row.save(update_fields=["status", "error"])
+                        DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
+                        continue
                 if row.reason.startswith("reminder:"):
                     from portal.publishing import operative
 

@@ -76,7 +76,7 @@ class PortalTests(TestCase):
     def test_public_read_is_current_only(self):
         c = Client()
         result = c.get("/api/public/posts").json()
-        self.assertEqual(len(result), 5)
+        self.assertEqual(len(result), 4)
         policy = next(p for p in result if p["kind"] == "policy")
         self.assertEqual(policy["number"], 2)
         self.assertNotIn("recipients", policy)
@@ -234,12 +234,13 @@ class PortalTests(TestCase):
         self.assertEqual(publishing.audience(Scope.objects.get(batch=target)), {self.student.pk: target.pk})
 
     def test_role_allow_wins_member_deny_last(self):
+        staff = User.objects.create_user(username="scoped-staff")
         scope = self.global_scope
         r1 = Role.objects.create(name="Allows", rank=1, capabilities=["content.write"])
         r2 = Role.objects.create(name="Denies", rank=2, capabilities=[])
         for role in [r1, r2]:
             Assignment.objects.create(
-                user=self.student, role=role, scope=scope, assigned_by=self.owner, reason="Test"
+                user=staff, role=role, scope=scope, assigned_by=self.owner, reason="Test"
             )
         Overwrite.objects.create(
             category=self.area.category, scope=scope, role=r1, allows=["content.publish"]
@@ -247,25 +248,26 @@ class PortalTests(TestCase):
         Overwrite.objects.create(
             category=self.area.category, scope=scope, role=r2, denies=["content.publish"]
         )
-        self.assertIn("content.publish", access.resolve(self.student, self.area)["permissions"])
+        self.assertIn("content.publish", access.resolve(staff, self.area)["permissions"])
         Overwrite.objects.create(
-            category=self.area.category, scope=scope, member=self.student, denies=["content.publish"]
+            category=self.area.category, scope=scope, member=staff, denies=["content.publish"]
         )
-        self.assertNotIn("content.publish", access.resolve(self.student, self.area)["permissions"])
+        self.assertNotIn("content.publish", access.resolve(staff, self.area)["permissions"])
 
     def test_expired_assignment_and_scoped_write(self):
+        staff = User.objects.create_user(username="scoped-staff")
         batch = Batch.objects.first()
         scope = Scope.objects.get(batch=batch)
         area = Area.objects.create(name="Batch messages", category=self.area.category, scope=scope)
         role = Role.objects.create(name="Batch poster", capabilities=["content.write"])
         assignment = Assignment.objects.create(
-            user=self.student, role=role, scope=scope, assigned_by=self.owner, reason="Test"
+            user=staff, role=role, scope=scope, assigned_by=self.owner, reason="Test"
         )
-        self.assertIn("content.write", access.resolve(self.student, area)["permissions"])
-        self.assertNotIn("content.write", access.resolve(self.student, self.area)["permissions"])
+        self.assertIn("content.write", access.resolve(staff, area)["permissions"])
+        self.assertNotIn("content.write", access.resolve(staff, self.area)["permissions"])
         assignment.ends = timezone.now() - timedelta(seconds=1)
         assignment.save()
-        self.assertNotIn("content.write", access.resolve(self.student, area)["permissions"])
+        self.assertNotIn("content.write", access.resolve(staff, area)["permissions"])
 
     def test_login_requires_csrf(self):
         c = Client(enforce_csrf_checks=True)
@@ -323,6 +325,17 @@ class PortalTests(TestCase):
         role = Role.objects.get(name="Publishing team")
         role.capabilities = ["roles.manage", "roles.assign", "content.write"]
         role.save()
+        with self.assertRaises(ValidationError):
+            access.save_role(
+                self.owner,
+                {
+                    "scope_id": 1,
+                    "name": "Extra owner",
+                    "rank": 1,
+                    "capabilities": ["administrator"],
+                    "reason": "Invalid capability",
+                },
+            )
         with self.assertRaises(PermissionDenied):
             access.save_role(
                 self.publisher,
@@ -330,8 +343,8 @@ class PortalTests(TestCase):
                     "scope_id": 1,
                     "name": role.name,
                     "rank": 1,
-                    "capabilities": ["administrator"],
-                    "reason": "Escalate",
+                    "capabilities": ["content.write"],
+                    "reason": "Edit own role",
                 },
                 role.pk,
             )
@@ -408,18 +421,80 @@ class PortalTests(TestCase):
         call_command("queue_reminders", verbosity=0)
         self.assertEqual(Outbox.objects.filter(reason__startswith="reminder:").count(), count)
 
+    def test_class_cards_follow_the_current_batch_and_keep_versions(self):
+        own = ContentItem.objects.get(kind="timetable")
+        old = publishing.operative(own)
+        other_membership = Membership.objects.get(student__user=self.student2)
+        other_area = Area.objects.create(
+            name="Batch B timetable",
+            category=own.area.category,
+            scope=Scope.objects.get(batch=other_membership.batch),
+        )
+        other = self.create_revision(area=other_area, kind="timetable", title="Batch B class card")
+        publishing.transition(self.publisher, other, "publish")
+        new = publishing.write_revision(
+            self.publisher,
+            {
+                "area": own.area,
+                "kind": "timetable",
+                "title": "Updated Batch A card",
+                "body": "Classes at 10 AM.",
+                "summary": "Schedule change",
+                "effective_at": timezone.now(),
+            },
+            own,
+        )
+        publishing.transition(self.publisher, new, "publish")
+        guest = self.client_for()
+        student = self.client_for(self.student)
+        student2 = self.client_for(self.student2)
+        self.assertEqual(guest.get("/api/class-cards").status_code, 403)
+        self.assertEqual(guest.get(f"/api/public/posts/{own.pk}").status_code, 404)
+        self.assertEqual(guest.get("/api/public/posts?kind=timetable").json(), [])
+        self.assertEqual([card["revision_id"] for card in student.get("/api/class-cards").json()], [new.pk])
+        self.assertEqual(
+            [card["revision_id"] for card in student2.get("/api/class-cards").json()], [other.pk]
+        )
+        historical = student.get(f"/api/public/posts/{own.pk}?revision={old.pk}").json()
+        self.assertTrue(historical["historical"])
+        self.assertEqual(historical["current_revision"], new.pk)
+        self.assertEqual(student.get(f"/api/public/posts/{other.item_id}").status_code, 404)
+        self.assertEqual(student2.get(f"/api/public/posts/{own.pk}?revision={old.pk}").status_code, 404)
+        self.assertEqual(self.client_for(self.publisher).get(f"/api/public/posts/{own.pk}").status_code, 200)
+        self.assertEqual(
+            guest.post(
+                f"/api/public/revisions/{new.pk}/view", {}, content_type="application/json"
+            ).status_code,
+            404,
+        )
+
+        now = timezone.now()
+        membership = Membership.objects.get(student__user=self.student)
+        membership.ends = now
+        membership.save(update_fields=["ends"])
+        Membership.objects.create(student=membership.student, batch=other_membership.batch, starts=now)
+        self.assertEqual([card["revision_id"] for card in student.get("/api/class-cards").json()], [other.pk])
+        self.assertEqual(student.get(f"/api/public/posts/{own.pk}").status_code, 404)
+        self.assertEqual(student.get(f"/api/public/posts/{other.item_id}").status_code, 200)
+        self.assertFalse(any(p["kind"] == "timetable" for p in student.get("/api/inbox").json()))
+        call_command("deliver_notifications", verbosity=0)
+        self.assertEqual(
+            Outbox.objects.get(recipient__user=self.student, recipient__revision=new).status, "skipped"
+        )
+
     def test_timetable_capability_does_not_allow_general_announcements(self):
+        staff = User.objects.create_user(username="scoped-staff")
         role = Role.objects.create(
             name="Timetable editor", capabilities=["content.timetable.write", "content.timetable.publish"]
         )
         Assignment.objects.create(
-            user=self.student,
+            user=staff,
             role=role,
             scope=self.global_scope,
             assigned_by=self.owner,
             reason="Limited timetable responsibility",
         )
-        c = self.client_for(self.student)
+        c = self.client_for(staff)
         body = {
             "area_id": self.area.pk,
             "title": "Schedule update",
@@ -427,6 +502,8 @@ class PortalTests(TestCase):
             "summary": "Schedule",
             "kind": "timetable",
         }
+        self.assertEqual(c.post("/api/posts", body, content_type="application/json").status_code, 400)
+        body["area_id"] = ContentItem.objects.get(kind="timetable").area_id
         response = c.post("/api/posts", body, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         revision_id = response.json()["revision_id"]

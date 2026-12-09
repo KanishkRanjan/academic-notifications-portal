@@ -8,7 +8,8 @@ The portal source is publicly visible. No open-source license has been selected 
 | Next.js, React, React DOM, Zod | MIT |
 | BuzzForm builder-core and form-core | MIT; retained notice in `licenses/BuzzForm-MIT.txt` |
 | Lucide icons | ISC |
-| DM Sans and Manrope fonts | SIL Open Font License; bundled locally through Fontsource |
+| Mona Sans variable font | SIL Open Font License 1.1. Bundled locally through Fontsource. |
+| Selected Grauity 3.5.9 CSS tokens | MIT. See [Newton School’s license notice](licenses/grauity-MIT.txt). |
 | PostgreSQL | PostgreSQL License |
 | Next.js image dependencies: sharp / bundled libvips | sharp is Apache-2.0; the locked libvips binary packages declare LGPL-3.0-or-later and have their own redistribution obligations |
 | caniuse-lite browser compatibility data | CC-BY-4.0 attribution obligations |
