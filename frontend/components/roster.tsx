@@ -676,7 +676,7 @@ function ScheduledChanges({
       {schedules === null ? (
         <p>Loading scheduled changes…</p>
       ) : !schedules.length ? (
-        <div className="panel empty">No pending roster changes.</div>
+        <div className="empty">No pending roster changes.</div>
       ) : (
         <Picker
           label="Scheduled student"

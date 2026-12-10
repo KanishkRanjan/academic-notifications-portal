@@ -133,6 +133,7 @@ def revision_data(revision, request, detail=False):
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
+        "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,
         "audience": item.area.scope.name,
@@ -147,14 +148,21 @@ def revision_data(revision, request, detail=False):
         "acknowledged": bool(record and record.acknowledged_at),
         "eligible": bool(record),
         "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "action_label": revision.action_label,
+        "action_url": revision.action_url,
+        "reminder_of": revision.reminder_of_id
+        if revision.reminder_of_id and not revision.reminder_of.withdrawn
+        else None,
+        "announcement_notice": revision.announce and item.kind in publishing.NOTICE_KINDS,
         "state": revision.state,
     }
     if detail:
         current = publishing.operative(item)
         result.update(
-            links=revision.links,
+            links=list(dict.fromkeys(revision.links)),
             current_revision=current.pk if current else None,
             historical=not current or current.pk != revision.pk,
+            upcoming=revision.state == "published" and revision.effective_at > timezone.now(),
             history=[
                 {
                     "id": r.pk,
@@ -282,6 +290,12 @@ def handle(request, route):
                         "id": a.pk,
                         "name": a.name,
                         "scope": a.scope.name,
+                        "scope_id": a.scope_id,
+                        "publishing_kind": publishing.audience_kind(a),
+                        "audience_year": a.scope.batch.year.number
+                        if a.scope.batch_id
+                        else (a.scope.year.number if a.scope.year_id else None),
+                        "audience_batch": a.scope.batch.name if a.scope.batch_id else None,
                         "scope_path": a.scope.picker_path(),
                         "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
@@ -384,6 +398,24 @@ def handle(request, route):
         signed_in(request)
         logout(request)
         return Response({"ok": True})
+    if route == "public/announcements" and method == "GET":
+        notices = Revision.objects.filter(
+            item__withdrawn=False,
+            state="published",
+            announce=True,
+            item__kind__in=publishing.NOTICE_KINDS,
+        ).select_related("item__area__scope", "item__area__category", "author", "reminder_of")
+        entries = []
+        for revision in notices:
+            entry = revision_data(revision, request)
+            entry["body"] = revision.summary
+            entry["deadline"] = None
+            entries.append(entry)
+        for item in current_items().filter(kind="general"):
+            revision = publishing.operative(item)
+            if revision:
+                entries.append(revision_data(revision, request))
+        return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
     if route == "public/posts" and method == "GET":
         results = []
         query = request.query_params.get("q", "").lower()
@@ -409,8 +441,11 @@ def handle(request, route):
                 raise Http404
             signed_in(request)
         rev_id = request.query_params.get("revision")
+        visible = Q(effective_at__lte=timezone.now())
+        if request.query_params.get("notice") == "1" and item.kind in publishing.NOTICE_KINDS:
+            visible |= Q(announce=True)
         rev = (
-            get_object_or_404(item.revisions, state="published", effective_at__lte=timezone.now(), pk=rev_id)
+            get_object_or_404(item.revisions.filter(visible), state="published", pk=rev_id)
             if rev_id
             else publishing.operative(item)
         )
@@ -542,12 +577,17 @@ def handle(request, route):
             for v in FormVersion.objects.select_related("form__area__scope")
             if "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
         ]
-        published = [
-            revision_data(r, request, True)
-            for item in current_items()
-            if (r := publishing.operative(item))
-            and access.content_allowed(request.user, "write", item.area, item.kind)
-        ]
+        published = []
+        for item in current_items():
+            if not access.content_allowed(request.user, "write", item.area, item.kind):
+                continue
+            if current := publishing.operative(item):
+                published.append(revision_data(current, request, True))
+            if item.kind in publishing.NOTICE_KINDS:
+                for revision in item.revisions.filter(
+                    announce=True, state="published", effective_at__gt=timezone.now()
+                ):
+                    published.append(revision_data(revision, request, True))
         return Response({"drafts": revisions, "forms": versions, "published": published})
     if route == "class-cards" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
@@ -603,6 +643,11 @@ def handle(request, route):
             "summary": text(data, "summary", 500),
             "effective_at": moment(data.get("effective_at"), timezone.now()),
             "deadline": moment(data.get("deadline")),
+            "reminder_of": get_object_or_404(
+                current_items().filter(kind="general"), pk=number(data["reminder_of"])
+            )
+            if data.get("reminder_of") is not None
+            else None,
         }
         if values.get("kind") not in {"general", "subject", "exam", "policy", "timetable"}:
             raise ValidationError("Invalid content type.")
@@ -630,11 +675,14 @@ def handle(request, route):
                 revision__state="published",
                 revision__effective_at__lte=timezone.now(),
             ).update(opened_at=timezone.now())
-        elif action == "upload":
+        elif action in {"upload", "upload-without-scan"}:
             access.require_content(request.user, "write", rev.item.area, rev.item.kind)
             if rev.state != "draft":
                 raise ValidationError("Only draft attachments may change.")
-            upload = files.store(request.user, request.FILES["file"], revision=rev)
+            reason = text(data, "reason", 500) if action == "upload-without-scan" else None
+            upload = files.store(
+                request.user, request.FILES["file"], revision=rev, scan_override_reason=reason
+            )
             return Response({"id": str(upload.pk), "scan": upload.scan})
         else:
             raise ValidationError("Unknown revision action.")

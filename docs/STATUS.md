@@ -28,6 +28,32 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- Announcement date headings. Chrome verified at 1280 and 390 px that the date heading stays visible without a divider underneath.
+
+- Announcement scan overrides. PostgreSQL ran 152 tests with two optional scanner tests skipped. Chrome exercised the override dialog, permission-based visibility, upload to simulated S3, publication, the public warning and byte-preserving download. The API tests cover missing permission or reason, scoped authorization, the audit entry and continued scan requirements for policies and forms.
+
+- S3-only uploads. Django and the scanner use a private bucket and verify SHA-256 when reading uploaded bytes. PostgreSQL ran 150 tests with Moto simulating S3, including the real ClamAV cases. Chrome verified that an unconfigured bucket produces a clear attachment error and keeps the saved draft. TypeScript, production build, live HTTP contracts and Compose configuration validation passed. A live AWS bucket and the Compose deployment rehearsal remain unverified.
+
+- Announcement metadata and actions. Chrome at 1280 and 390 px verified the required notice above the title, three category tags below the byline, the separate form text link at the bottom, and navigation from the row. TypeScript passed.
+
+- Duplicate announcement links. A PostgreSQL regression test reproduced the duplicate on draft save and passed after filtering repeated URLs at save and display. Chrome verified a real draft preview showed each link once in its original order and emitted no duplicate-key warning. Ruff checks passed.
+
+- Workspace attachment picker. Chrome at 1280 and 390 px verified the styled file button, keyboard focus and filename selection.
+
+- Announcement spacing. Removed two old announcement posts from the local demo and removed the preview fallback. Chrome at 1280 and 390 px verified the desktop action column, mobile stacking, action hit area, authored summary and Back. Ruff, TypeScript, live HTTP contracts and the production build passed.
+
+- Draft layout and optional actions. Chrome at 1280 and 390 px saved drafts without an action link, verified the preview sits below the controls, and exercised pending attachment blocking, status refresh, a real ClamAV pass, re-enabled publishing and attachment removal. Local scanner definitions were refreshed. TypeScript, live HTTP contracts and the production build passed.
+
+- Announcement noticeboard. Migration `0021_announcement_noticeboard` was applied to the local demo. New policy and exam publications appear in Announcements from their source revisions. Existing publications stay in their original sections. Chrome at 1280 and 390 px verified the Workspace audience picker, draft privacy, staff publishing, a linked reminder, exam and future-effective policy notices, direct actions, date groups, type filters and Back. PostgreSQL ran 149 tests with two optional scanner tests skipped. Ruff, TypeScript, live HTTP contracts and the production build passed.
+
+- Audience filter options. Chrome verified the single All audiences option, reopening an existing audience link, and filtering when a second audience has published posts. TypeScript passed.
+- Update filters. Chrome at 1280 and 390 px verified text search, sorting, effective-date ranges and invalid date feedback, audience selection, category search and inclusion/exclusion, reload and Back, and access to policy filters. TypeScript, live HTTP contracts, and the production build passed.
+
+- Announcement rows. Chrome at 1280 and 390 px verified the title and date layout, dividers, whole-row activation, keyboard focus, and policy cards. A temporary batch announcement verified category filtering, audience text, and required and acknowledgement labels. TypeScript, live HTTP contracts, and the production build passed.
+
+- Post detail navigation. Chrome at 1280 and 390 px verified the back arrow, top-right version history, opening a previous policy version, and returning to the policy list. TypeScript passed.
+- Flat portal sections. Chromium at 1440 and 390 px verified the borderless Workspace editor and category fieldset, tab underline, table row separators, page dividers, keyboard selection, and saving an announcement draft. The production build passed.
+
 - Shared categories. Chromium added a category from Policies, published an announcement and a reviewed policy using it, and verified both public filters at 1280 and 390 px. PostgreSQL covered optional categories, matching either selected category, approval integrity, and retained revision history and recipients. The suite ran 146 tests with two optional scanner tests skipped. TypeScript and the production build passed.
 
 - Workspace editors follow their content tabs. Chromium saved an announcement and a policy in their respective unpublished lists, including opening old editor links that requested a different type. The production build passed.
@@ -100,6 +126,8 @@ These are implementation milestones, not a claim of production readiness. The re
 6. Verify the college hostname and certificate, edge/admin access controls, monitoring, backup schedule and recovery targets on the college infrastructure. Exercise college SMTP with a controlled recipient.
 7. Run a broader accessibility review with assistive technology, additional browsers and real devices. The verified keyboard and recovery flows are recorded below.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
+
+- [ ] Add email alerts for announcement attachment scan overrides once the mail service is configured. Define who receives the alert and send the actor, audience, announcement link, and recorded reason without attaching the document. Verify delivery with a controlled recipient.
 
 Keep this list current. Do not describe the complete specification as delivered while these workflows remain unfinished.
 

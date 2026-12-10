@@ -181,7 +181,7 @@ export function ResponseForm({
   const uploadingAny = Object.values(uploading).some(Boolean);
   const closed = new Date(form.deadline) < new Date();
   return (
-    <section className="panel form-response">
+    <section className="form-response">
       <div className="eyebrow">FORM · VERSION {form.number}</div>
       <h2>{form.title}</h2>
       <p className="muted">
@@ -344,7 +344,7 @@ export function FormBuilder({
           {preview ? "Edit fields" : "Live preview"}
         </button>
       </div>
-      <div className="panel form-meta">
+      <div className="form-meta">
         <label className="field">
           Form title
           <input value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -366,7 +366,7 @@ export function FormBuilder({
         </label>
       </div>
       {preview ? (
-        <div className="panel form-response">
+        <div className="form-response">
           <h2>{title}</h2>
           <FormFields
             fields={fields}

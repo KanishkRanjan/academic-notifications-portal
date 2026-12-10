@@ -48,7 +48,7 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | `ALLOWED_HOSTS` | Exact hostnames accepted by Django |
 | `CSRF_TRUSTED_ORIGINS` | Full frontend origins including scheme |
 | `SECURE_SSL_REDIRECT` | Set `1` behind a correctly configured HTTPS proxy |
-| `PRIVATE_STORAGE` | Private/quarantined upload directory |
+| `UPLOAD_S3_BUCKET`, `UPLOAD_S3_REGION` | Private S3 upload bucket and AWS region |
 | `UPLOAD_SCAN_COMMAND` | Trusted scanner executable path; zero exit means clean |
 | `EMAIL_BACKEND` | Defaults to file transport; use Django SMTP backend deliberately |
 | `EMAIL_HOST`, `EMAIL_PORT` | SMTP transport |
@@ -111,7 +111,7 @@ Roster previews store identity data and the proposed group assignments. Each pre
 
 Compose starts PostgreSQL first. The `init` service runs migrations and collects static assets before Django starts. The loopback gateway serves HTTPS on port 8443 once both web services are healthy. Its default Caddy configuration uses a local CA. For the college deployment, set `PORTAL_HOST`, `PORTAL_ORIGIN` and `PORTAL_PORT` and supply `PORTAL_CADDYFILE` with the certificate and routing for that environment. Keep direct Django and PostgreSQL access private. Verify proxy behavior before opening access.
 
-Set `POSTGRES_PASSWORD` to a random URL-safe value, `PORTAL_DATA_ROOT` to an absolute mounted storage directory and `PORTAL_ENV_FILE` to a private environment file containing `SECRET_KEY` and any configured provider credentials. Create `postgres`, `private`, `static` and `mail` subdirectories. Allow the PostgreSQL process to traverse the `postgres` mount root, for example with mode `0711`. The image protects its own database subdirectory. Give UID 10001 access to `private`, `static` and `mail`, restrict private/mail directories, and make static assets readable by Caddy. Run on a host with container storage provisioned for builds and data. On the owner's Mac, container builds require engine storage and cache on `/Volumes/Shared`.
+Set `POSTGRES_PASSWORD` to a random URL-safe value, `PORTAL_DATA_ROOT` to an absolute mounted storage directory and `PORTAL_ENV_FILE` to a private environment file containing `SECRET_KEY` and any configured provider credentials. Create `postgres`, `static` and `mail` subdirectories. Allow the PostgreSQL process to traverse the `postgres` mount root, for example with mode `0711`. The image protects its own database subdirectory. Give UID 10001 access to `static` and `mail`, restrict the mail directory, and make static assets readable by Caddy. Run on a host with container storage provisioned for builds and data. On the owner's Mac, container builds require engine storage and cache on `/Volumes/Shared`.
 
 ```sh
 docker compose -f deploy/compose.yml up -d --build --wait
@@ -122,7 +122,7 @@ docker compose -f deploy/compose.yml run --rm backend python backend/manage.py b
 
 Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider.
 
-Enable `--profile scanning` with `up -d --build` to add the ClamAV worker and FreshClam updater. Both use a shared signature volume. The worker sees private uploads and signatures read-only, and failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. Schedule the email, reminder, account mail and optional Meet commands separately using the college's scheduler. Keep the demo seed and test credentials confined to isolated rehearsal environments.
+Enable `--profile scanning` with `up -d --build` to add the ClamAV worker and FreshClam updater. Both use a shared signature volume. The worker reads uploads from S3 and mounts signatures read-only, and failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. Schedule the email, reminder, account mail and optional Meet commands separately using the college's scheduler. Keep the demo seed and test credentials confined to isolated rehearsal environments.
 
 ## Backup and restore
 
@@ -133,9 +133,9 @@ docker compose -f deploy/compose.yml --profile scanning stop gateway backend sca
 python3 deploy/snapshot.py backup /absolute/private/backups/portal-2026-12-07
 ```
 
-The bundle contains a custom-format PostgreSQL dump, a tar archive of UUID-named upload files and SHA-256 checksums. Schedule encrypted storage outside the application node and set a retention policy. Keep the deployment environment, Django secret and encryption keys protected separately. Static assets are regenerated and the mail spool stays separate from this bundle. Checksums detect damage. Backup provenance and access controls protect against intentional modification.
+The bundle contains a custom-format PostgreSQL dump and a SHA-256 checksum. S3 stores upload objects separately. Keep bucket versioning and retention aligned with the database backup window. Schedule encrypted storage outside the application node and set a retention policy. Keep the deployment environment, Django secret and encryption keys protected separately. Static assets are regenerated and the mail spool stays separate from this bundle. Checksums detect damage. Backup provenance and access controls protect against intentional modification.
 
-Restore into a **new Compose project and new data root** with empty PostgreSQL and upload storage. Start only PostgreSQL and preserve the old deployment until verification succeeds.
+Restore into a **new Compose project and new data root** with an empty PostgreSQL database. Configure the target to read the S3 objects that match the backup. Start only PostgreSQL and preserve the old deployment until verification succeeds.
 
 ```sh
 docker compose -f deploy/compose.yml up -d --wait db
@@ -143,4 +143,4 @@ python3 deploy/snapshot.py restore /absolute/private/backups/portal-2026-12-07
 docker compose -f deploy/compose.yml up -d --wait
 ```
 
-If restoration fails partway, keep the target offline and start again with a fresh project and data root. Verify the restored site, public and private downloads, a student response and worker configuration before changing traffic routing. Record recovery duration and backup age. The `deployment` GitHub Actions job boots isolated containers and exercises the same snapshot/restore path with synthetic records. See [STATUS.md](STATUS.md) for the recorded result and remaining college-environment checks.
+If restoration fails partway, keep the target offline and start again with a fresh project and data root. Verify the restored site, public and private downloads, a student response and worker configuration before changing traffic routing. Record recovery duration and backup age. The `deployment` GitHub Actions job boots isolated containers and exercises database snapshot and restore with synthetic records. Verify S3 object recovery separately against the college bucket. See [STATUS.md](STATUS.md) for the recorded result and remaining college-environment checks.

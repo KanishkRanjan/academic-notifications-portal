@@ -3,6 +3,10 @@ export const areaSchema = z.object({
   id: z.number(),
   name: z.string(),
   scope: z.string(),
+  scope_id: z.number(),
+  publishing_kind: z.enum(["general", "policy", "exam"]).nullable(),
+  audience_year: z.number().nullable(),
+  audience_batch: z.string().nullable(),
   scope_path: z.array(z.string()),
   batch_id: z.number().nullable(),
   category_id: z.number(),
@@ -48,6 +52,11 @@ export const postSchema = z.object({
   body: z.string(),
   summary: z.string(),
   area_id: z.number(),
+  scope_id: z.number(),
+  action_label: z.string(),
+  action_url: z.string(),
+  reminder_of: z.number().nullable(),
+  announcement_notice: z.boolean(),
   area: z.string(),
   audience: z.string(),
   category_id: z.number(),
@@ -68,6 +77,7 @@ export const detailSchema = postSchema.extend({
   links: z.array(z.string()),
   current_revision: z.number().nullable(),
   historical: z.boolean(),
+  upcoming: z.boolean(),
   history: z.array(
     z.object({
       id: z.number(),
@@ -134,6 +144,13 @@ export const pollSchema = z.object({
 });
 export type Poll = z.infer<typeof pollSchema>;
 let csrf = "";
+function apiError(raw: unknown, fallback: string) {
+  const parsed = z
+    .object({ detail: z.union([z.string(), z.array(z.string())]) })
+    .safeParse(raw);
+  return new Error(parsed.success ? String(parsed.data.detail) : fallback);
+}
+
 export async function api<T>(
   path: string,
   schema: z.ZodType<T>,
@@ -154,16 +171,7 @@ export async function api<T>(
     );
   });
   const raw: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = z
-      .object({ detail: z.union([z.string(), z.array(z.string())]) })
-      .safeParse(raw);
-    throw new Error(
-      error.success
-        ? String(error.data.detail)
-        : "The request could not be completed.",
-    );
-  }
+  if (!response.ok) throw apiError(raw, "The request could not be completed.");
   const parsed = schema.safeParse(raw);
   if (!parsed.success)
     throw new Error(
@@ -177,9 +185,10 @@ export async function loadSession() {
   return session;
 }
 export const okSchema = z.object({ ok: z.boolean() });
-export async function upload(path: string, file: File) {
+export async function upload(path: string, file: File, reason?: string) {
   const body = new FormData();
   body.set("file", file);
+  if (reason !== undefined) body.set("reason", reason);
   const response = await fetch("/api/" + path, {
     method: "POST",
     credentials: "same-origin",
@@ -187,7 +196,7 @@ export async function upload(path: string, file: File) {
     body,
   });
   const result: unknown = await response.json();
-  if (!response.ok) throw new Error("The file could not be uploaded.");
+  if (!response.ok) throw apiError(result, "The file could not be uploaded.");
   return z.object({ id: z.string(), scan: z.string() }).parse(result);
 }
 export function dateLabel(value: string) {

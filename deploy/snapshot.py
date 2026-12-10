@@ -6,14 +6,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
-import tarfile
 import tempfile
 
 COMPOSE = ["docker", "compose", "-f", str(Path(__file__).with_name("compose.yml"))]
-UPLOAD_NAME = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-FILES = ("database.dump", "uploads.tar")
+FILES = ("database.dump",)
 
 
 def compose(*args, **kwargs):
@@ -22,10 +19,6 @@ def compose(*args, **kwargs):
 
 def database(*args, **kwargs):
     return compose("exec", "-T", "db", *args, **kwargs)
-
-
-def storage(*args, **kwargs):
-    return compose("run", "--rm", "--no-deps", "-T", "backend", *args, **kwargs)
 
 
 def require_offline():
@@ -40,18 +33,6 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def validate_upload_archive(path):
-    seen = set()
-    with tarfile.open(path, "r:") as archive:
-        for member in archive:
-            name = member.name.removeprefix("./")
-            if member.isdir() and name in {"", "."}:
-                continue
-            if not member.isreg() or not UPLOAD_NAME.fullmatch(name) or name in seen:
-                raise SystemExit("Invalid or unexpected upload archive member.")
-            seen.add(name)
-
-
 def backup(destination):
     if destination.exists():
         raise SystemExit("Choose a new backup directory.")
@@ -60,9 +41,6 @@ def backup(destination):
         staging.mkdir(mode=0o700)
         with (staging / FILES[0]).open("wb") as output:
             database("pg_dump", "-U", "portal", "-Fc", "academic_portal", stdout=output)
-        with (staging / FILES[1]).open("wb") as output:
-            storage("tar", "-C", "/app/.runtime/private", "-cf", "-", ".", stdout=output)
-        validate_upload_archive(staging / FILES[1])
         (staging / "manifest.json").write_text(
             json.dumps({name: digest(staging / name) for name in FILES}) + "\n"
         )
@@ -77,7 +55,6 @@ def restore(source):
     expected = json.loads((source / "manifest.json").read_text())
     if expected != {name: digest(source / name) for name in FILES}:
         raise SystemExit("Snapshot checksum mismatch. No restore was attempted.")
-    validate_upload_archive(source / FILES[1])
     result = database(
         "psql",
         "-U",
@@ -95,8 +72,6 @@ def restore(source):
     )
     if result.stdout.strip() != "0":
         raise SystemExit("Restore requires an empty database. Use a fresh Compose project and data root.")
-    storage("sh", "-ec", 'test -z "$(ls -A /app/.runtime/private)" && test -w /app/.runtime/private')
-    # Restore only to a dedicated, offline target. Discard it if either step fails.
     with (source / FILES[0]).open("rb") as input_file:
         database(
             "pg_restore",
@@ -109,14 +84,7 @@ def restore(source):
             "--no-privileges",
             stdin=input_file,
         )
-    with (source / FILES[1]).open("rb") as input_file:
-        storage(
-            "sh",
-            "-ec",
-            "umask 077; tar -C /app/.runtime/private --no-same-owner --no-same-permissions -xf -",
-            stdin=input_file,
-        )
-    print("Database and upload files restored. Run the application verification before reopening access.")
+    print("Database restored. Verify that the configured S3 bucket holds the matching upload objects.")
 
 
 def main():

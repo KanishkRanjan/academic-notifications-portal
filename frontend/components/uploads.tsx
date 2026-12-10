@@ -9,6 +9,7 @@ const labels = {
   quarantined: "Waiting for scan",
   scanning: "Scanning",
   clean: "Scan passed",
+  bypassed: "Scan skipped",
   rejected: "File rejected",
   error: "Scan failed",
 };
@@ -82,7 +83,12 @@ export function UploadStatus({
           type="button"
           className="button"
           disabled={busy}
-          onClick={() => void action(refresh)}
+          onClick={() =>
+            void action(async () => {
+              await refresh();
+              await changed?.();
+            })
+          }
         >
           <RefreshCw size={14} />
           Refresh scan status
@@ -96,22 +102,25 @@ export function UploadStatus({
               void action(async () => {
                 await api(`files/${id}/retry`, okSchema, {});
                 await refresh();
+                await changed?.();
               })
             }
           >
             Retry scan
           </button>
         )}
-        {record?.scan === "clean" && !record.removed && (
-          <a
-            className="button"
-            href={`/api/files/${id}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open file
-          </a>
-        )}
+        {record &&
+          ["clean", "bypassed"].includes(record.scan) &&
+          !record.removed && (
+            <a
+              className="button"
+              href={`/api/files/${id}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open file
+            </a>
+          )}
         {removable && (
           <button
             type="button"

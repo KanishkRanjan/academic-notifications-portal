@@ -14,7 +14,7 @@ Accounts have one category, Student or Management. Effective-dated student enrol
 Authorized staff can import several batches from a roster with Year, Batch, Name, Email and Roll No. Student sign-in requires an active, pre-provisioned Google Workspace account. Each category has a configurable email-domain list. Authorized Management users can issue a time-limited, one-use Student recovery link to bind a replacement Google account. A Management role may require Google sign-in after affected members link their accounts.
 
 ## Publishing and policies
-General, subject and exam announcements plus policies. Search, filters, current/latest homepage banner, timetable/class-card native content. Post text, safe links and attachments. Images inline; PDFs preview with PDF.js and fallback; Word/Excel download only. Distinct public and private storage. Validate size/type, quarantine and configurable scanning workflow; never mark unscanned files as scanned.
+General, subject and exam announcements plus policies. Search, filters, current/latest homepage banner, timetable/class-card native content. Post text, safe links and attachments. Images inline; PDFs preview with PDF.js and fallback; Word/Excel download only. Private AWS S3 storage with separate authorization for public and private file responses. Validate size/type, quarantine and configurable scanning workflow; never mark unscanned files as scanned.
 
 The full announcement card opens the post. Each card exposes one keyboard focus stop, a visible focus outline, and a link to the post's stable URL.
 

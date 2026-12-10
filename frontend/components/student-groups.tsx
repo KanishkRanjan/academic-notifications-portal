@@ -453,7 +453,7 @@ export function StudentGroupSetup({
         Set up batches and two named labs per batch. Preview placements before
         applying them.
       </p>
-      <form onSubmit={(event) => void prepare(event)} className="panel editor">
+      <form onSubmit={(event) => void prepare(event)} className="editor">
         <fieldset className="group-setup-fields" disabled={busy}>
           <div className="two-columns group-setup-context">
             <div className="group-admission">
@@ -1149,7 +1149,7 @@ export function MinorAllocations() {
         </div>
       )}
       <form
-        className="panel editor section-spaced"
+        className="editor section-spaced"
         onSubmit={(event) => {
           event.preventDefault();
           if (!chosenStudents.length || !chosenMinor) return;

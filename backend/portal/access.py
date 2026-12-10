@@ -5,7 +5,7 @@ from django.utils import timezone
 from .models import Area, Assignment, Audit, Membership, Overwrite, PortalState, Role, Scope, GoogleIdentity
 
 CAPABILITIES = frozenset(
-    "content.write content.review content.approve content.publish content.reports content.export notification.mandatory notification.rules.manage notification.retry form.manage form.responses form.export poll.manage poll.participation poll.answers poll.export files.scan meeting.create meeting.manage meeting.attendance.import meeting.attendance.read roles.manage roles.assign overwrites.manage roster.manage".split()
+    "content.write content.review content.approve content.publish content.reports content.export notification.mandatory notification.rules.manage notification.retry form.manage form.responses form.export poll.manage poll.participation poll.answers poll.export files.scan files.scan.skip meeting.create meeting.manage meeting.attendance.import meeting.attendance.read roles.manage roles.assign overwrites.manage roster.manage".split()
 )
 CAPABILITIES = (
     CAPABILITIES

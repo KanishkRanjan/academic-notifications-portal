@@ -102,7 +102,7 @@ class Command(BaseCommand):
         role = Role.objects.create(
             name="Publishing team",
             rank=10,
-            capabilities=sorted(CAPABILITIES - GLOBAL_ONLY),
+            capabilities=sorted(CAPABILITIES - GLOBAL_ONLY - {"files.scan.skip"}),
         )
         Assignment.objects.create(
             user=users["publisher"],

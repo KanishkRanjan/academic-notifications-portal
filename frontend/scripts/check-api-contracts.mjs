@@ -66,6 +66,12 @@ async function request(route, schema, body) {
 let session = await request("session", client.sessionSchema);
 csrf = session.csrf;
 const posts = await request("public/posts", client.postSchema.array());
+const announcements = await request("public/announcements", client.postSchema.array());
+for (const notice of announcements.filter((entry) => entry.announcement_notice))
+  await request(
+    `public/posts/${notice.id}?revision=${notice.revision_id}&notice=1`,
+    client.detailSchema,
+  );
 for (const post of posts)
   await request("public/posts/" + post.id, client.detailSchema);
 const username = process.env.PORTAL_TEST_USERNAME || "owner";

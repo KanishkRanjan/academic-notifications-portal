@@ -3,7 +3,8 @@
 import subprocess
 import os
 import signal
-from pathlib import Path
+import tempfile
+import hashlib
 from datetime import timedelta
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -15,7 +16,7 @@ from .models import Upload
 
 
 def process_one():
-    if not settings.UPLOAD_SCAN_COMMAND:
+    if not settings.UPLOAD_S3_BUCKET or not settings.UPLOAD_SCAN_COMMAND:
         return False
     now = timezone.now()
     with transaction.atomic():
@@ -35,25 +36,29 @@ def process_one():
         upload.scan_attempts += 1
         upload.save()
     try:
-        files.verified_bytes(upload)
-        path = Path(settings.PRIVATE_STORAGE) / str(upload.pk)
-        # Arguments and executable are controlled by the operator, never by upload metadata.
-        process = subprocess.Popen(
-            [settings.UPLOAD_SCAN_COMMAND, str(path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            returncode = process.wait(timeout=settings.UPLOAD_SCAN_TIMEOUT)
-        finally:
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-        files.verified_bytes(upload)
+        raw = files.verified_bytes(upload)
+        with tempfile.NamedTemporaryFile(prefix="portal-scan-") as staged:
+            staged.write(raw)
+            staged.flush()
+            # The temporary file has no user-controlled path, and the worker never persists it.
+            process = subprocess.Popen(
+                [settings.UPLOAD_SCAN_COMMAND, staged.name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                returncode = process.wait(timeout=settings.UPLOAD_SCAN_TIMEOUT)
+            finally:
+                if process.poll() is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+            with open(staged.name, "rb") as scanned:
+                if hashlib.sha256(scanned.read(files.MAX_SIZE + 1)).hexdigest() != upload.digest:
+                    raise ValidationError("Scan input changed.")
         outcome, detail = {
             0: ("clean", "Scanner completed without a detection."),
             1: ("rejected", "Scanner rejected this file. Replace it with a safe, unencrypted file."),

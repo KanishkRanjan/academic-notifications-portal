@@ -292,7 +292,7 @@ function ContentReports() {
             />
           </label>
           <div
-            className="panel table-wrap"
+            className="table-wrap"
             role="region"
             aria-label="Version recipients"
             tabIndex={0}
@@ -450,7 +450,7 @@ function ContentReports() {
       )}
       {person && (
         <div
-          className="panel table-wrap section-spaced"
+          className="table-wrap section-spaced"
           role="region"
           aria-label="Student report"
           tabIndex={0}
@@ -527,7 +527,7 @@ function Deliveries({
         </select>
       </label>
       <div
-        className="panel table-wrap"
+        className="table-wrap"
         role="region"
         aria-label="Email delivery"
         tabIndex={0}
@@ -700,7 +700,7 @@ function PollReports({ data }: { data: Management }) {
             </select>
           </label>
           <div
-            className="panel table-wrap"
+            className="table-wrap"
             role="region"
             aria-label="Poll participation"
             tabIndex={0}
@@ -746,7 +746,7 @@ function PollReports({ data }: { data: Management }) {
             ))}
           {report.mode === "identified" && report.answers && (
             <div
-              className="panel table-wrap section-spaced"
+              className="table-wrap section-spaced"
               role="region"
               aria-label="Identified answers"
               tabIndex={0}

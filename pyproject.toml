@@ -14,9 +14,15 @@ dependencies = [
     "google-auth>=2.40,<3",
     "openpyxl>=3.1.5,<4",
     "defusedxml>=0.7,<1",
+    "boto3>=1.40,<2",
 ]
 [dependency-groups]
-dev = ["ruff>=0.11", "pytest>=8", "pytest-django>=4.10"]
+dev = [
+    "ruff>=0.11",
+    "pytest>=8",
+    "pytest-django>=4.10",
+    "moto[s3]>=5.1,<6",
+]
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"
 pythonpath = ["backend"]

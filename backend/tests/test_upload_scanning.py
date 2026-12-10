@@ -13,7 +13,9 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
-from portal import files, forms, publishing, upload_scanning
+from portal import files, forms, publishing, upload_scanning, upload_storage
+from botocore.exceptions import ClientError
+from s3_test_support import mock_upload_bucket
 from portal.models import FormVersion, Upload, Revision
 
 
@@ -26,9 +28,7 @@ class UploadScanningTests(TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.override = override_settings(PRIVATE_STORAGE=Path(self.temp.name))
-        self.override.enable()
-        self.addCleanup(self.override.disable)
+        self.s3 = self.enterContext(mock_upload_bucket())
         self.owner = User.objects.get(username="owner")
         self.publisher = User.objects.get(username="publisher")
         self.student = User.objects.get(username="student")
@@ -99,7 +99,8 @@ class UploadScanningTests(TestCase):
         status = self.client.get(f"/api/files/{upload.pk}/status").json()
         self.assertFalse(status["can_retry"])
         self.assertIn("not configured", status["detail"])
-        self.assertEqual((Path(self.temp.name) / str(upload.pk)).stat().st_mode & 0o777, 0o600)
+        stored = self.s3.head_object(**upload_storage.object_params(upload))
+        self.assertEqual(stored["ContentLength"], upload.size)
 
     def test_error_exit_timeout_missing_binary_and_retry_are_distinct_from_detection(self):
         upload = self.pdf()
@@ -167,24 +168,18 @@ class UploadScanningTests(TestCase):
         self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.4\nSynthetic response")
         self.assertIn("no-store", response["Cache-Control"])
 
-    def test_changed_bytes_missing_file_and_symlink_fail_closed(self):
+    def test_changed_s3_bytes_and_missing_object_fail_closed(self):
         upload = self.pdf()
         self.scan(upload)
-        path = Path(self.temp.name) / str(upload.pk)
-        path.write_bytes(b"%PDF-1.4 replaced")
+        params = upload_storage.object_params(upload)
+        self.s3.put_object(**params, Body=b"x" * upload.size)
         self.assertEqual(self.client.get(f"/api/files/{upload.pk}").status_code, 400)
         Upload.objects.filter(pk=upload.pk).update(scan="quarantined")
         with override_settings(UPLOAD_SCAN_COMMAND=self.scanner("raise SystemExit(0)")):
             upload_scanning.process_one()
         upload.refresh_from_db()
         self.assertNotEqual(upload.scan, "clean")
-        path.unlink()
-        target = Path(self.temp.name) / "elsewhere"
-        target.write_bytes(b"%PDF-1.4\nSynthetic response")
-        path.symlink_to(target)
-        with self.assertRaises(ValidationError):
-            files.verified_bytes(upload)
-        path.unlink()
+        self.s3.delete_object(**params)
         with self.assertRaises(ValidationError):
             files.verified_bytes(upload)
 
@@ -226,11 +221,101 @@ class UploadScanningTests(TestCase):
         upload.refresh_from_db()
         self.assertIsNotNone(upload.removed_at)
         self.assertIsNone(upload.revision_id)
-        self.assertTrue((Path(self.temp.name) / str(upload.pk)).exists())
+        self.s3.head_object(**upload_storage.object_params(upload))
         self.assertEqual(self.client.get(f"/api/files/{upload.pk}").status_code, 403)
         publishing.transition(self.publisher, revision, "publish")
         with self.assertRaises(ValidationError):
             files.store(self.publisher, SimpleUploadedFile("later.pdf", b"%PDF-1.4 text"), revision=revision)
+
+    def test_announcement_scan_override_requires_scoped_permission_and_reason(self):
+        from portal.models import Area, Assignment, Audit, Batch, Role, Scope
+
+        announcement = self.draft()
+        role = Role.objects.create(
+            name="Emergency attachment publisher",
+            capabilities=["content.general.write", "content.general.publish", "files.scan.skip"],
+        )
+        batch = Batch.objects.get(year__number=2, name="A")
+        scope = Scope.objects.get(batch=batch)
+        area = Area.objects.create(
+            name="General",
+            scope=scope,
+            category=announcement.item.area.category,
+        )
+        staff = User.objects.create_user(username="scan-override-staff")
+        Assignment.objects.create(
+            user=staff, role=role, scope=scope, assigned_by=self.owner, reason="Test scope"
+        )
+        scoped = publishing.write_revision(
+            self.owner,
+            {
+                "kind": "general",
+                "area": area,
+                "title": "Urgent update",
+                "body": "Test announcement",
+                "summary": "Urgent update",
+            },
+        )
+
+        def upload_as(user, revision, reason="Urgent correction"):
+            client = Client()
+            client.force_login(user)
+            return client.post(
+                f"/api/revisions/{revision.pk}/upload-without-scan",
+                {"reason": reason, "file": SimpleUploadedFile("guide.pdf", b"%PDF-1.4 test")},
+            )
+
+        self.assertEqual(upload_as(self.publisher, announcement).status_code, 403)
+        self.assertEqual(upload_as(staff, announcement).status_code, 403)
+        self.assertEqual(upload_as(self.student, scoped).status_code, 403)
+        self.assertEqual(upload_as(staff, scoped, reason=" ").status_code, 400)
+        self.assertFalse(Upload.objects.exists())
+
+        response = upload_as(staff, scoped)
+        self.assertEqual(response.status_code, 200, response.content)
+        attachment = Upload.objects.get(pk=response.json()["id"])
+        self.assertEqual(attachment.scan, "bypassed")
+        self.assertIsNone(attachment.scanned_at)
+        entry = Audit.objects.get(action="upload.scan_bypassed", target=str(attachment.pk))
+        self.assertEqual(entry.actor, staff)
+        self.assertEqual(entry.reason, "Urgent correction")
+        path = f"/api/files/{attachment.pk}"
+        self.assertEqual(Client().get(path).status_code, 403)
+        publishing.transition(staff, scoped, "publish")
+        public = Client().get(path)
+        self.assertEqual(public.status_code, 200)
+        self.assertEqual(b"".join(public.streaming_content), b"%PDF-1.4 test")
+        detail = Client().get(f"/api/public/posts/{scoped.item_id}").json()
+        self.assertEqual(detail["attachments"][0]["scan"], "bypassed")
+        self.assertNotIn("Urgent correction", str(detail))
+
+    def test_scan_override_does_not_apply_to_other_content_or_replace_validation(self):
+        policy = Revision.objects.filter(item__kind="policy").first().item
+        draft = publishing.write_revision(
+            self.owner, {"title": "Policy draft", "body": "Test", "summary": "Test"}, policy
+        )
+        client = Client()
+        client.force_login(self.owner)
+        for revision, raw, status in [
+            (draft, b"%PDF-1.4 test", 403),
+            (self.draft(), b"invalid PDF", 400),
+        ]:
+            response = client.post(
+                f"/api/revisions/{revision.pk}/upload-without-scan",
+                {"reason": "Urgent correction", "file": SimpleUploadedFile("guide.pdf", raw)},
+            )
+            self.assertEqual(response.status_code, status)
+        self.assertFalse(Upload.objects.exists())
+        with self.assertRaisesMessage(ValidationError, "wait for its scan to pass"):
+            upload = self.pdf()
+            upload.scan = "bypassed"
+            upload.save(update_fields=["scan"])
+            # Form submissions still require a passed scan, even if a record has this state.
+            self.version.schema = {
+                "fields": [{"id": "document", "type": "upload", "label": "Document", "required": True}]
+            }
+            self.version.save()
+            forms.submit(self.student, self.version, {"document": str(upload.pk)})
 
     def test_stale_claim_recovers_as_error_and_removed_upload_is_not_scanned(self):
         upload = self.pdf()
@@ -246,8 +331,12 @@ class UploadScanningTests(TestCase):
             self.assertFalse(upload_scanning.process_one())
 
     def test_write_failure_rolls_back_record_and_rejects_oversized_or_macro_documents(self):
-        with patch("portal.files.os.open", side_effect=OSError("disk failure")):
-            with self.assertRaises(OSError):
+        with override_settings(UPLOAD_S3_BUCKET=""):
+            with self.assertRaisesMessage(ValidationError, "File storage is not configured"):
+                self.pdf()
+        error = ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+        with patch.object(self.s3, "put_object", side_effect=error):
+            with self.assertRaisesMessage(ValidationError, "File storage is unavailable"):
                 self.pdf()
         self.assertFalse(Upload.objects.exists())
         for filename, raw in [
@@ -282,7 +371,8 @@ class RealClamAVTests(TestCase):
             self.skipTest("Set PORTAL_TEST_SCAN_COMMAND to run real ClamAV integration.")
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.override = override_settings(PRIVATE_STORAGE=Path(self.temp.name), UPLOAD_SCAN_COMMAND=command)
+        self.enterContext(mock_upload_bucket())
+        self.override = override_settings(UPLOAD_SCAN_COMMAND=command)
         self.override.enable()
         self.addCleanup(self.override.disable)
         self.student = User.objects.get(username="student")

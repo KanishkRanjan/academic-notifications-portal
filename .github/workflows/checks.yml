@@ -52,5 +52,5 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Rehearse fresh startup and database plus upload recovery
+      - name: Rehearse fresh startup and database recovery
         run: ./deploy/rehearse

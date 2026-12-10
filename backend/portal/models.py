@@ -332,6 +332,12 @@ class Revision(models.Model):
     body = models.TextField()
     topics = models.JSONField(default=list, blank=True)
     links = models.JSONField(default=list, blank=True)
+    action_label = models.CharField(max_length=80, blank=True)
+    action_url = models.URLField(max_length=2000, blank=True)
+    reminder_of = models.ForeignKey(
+        ContentItem, null=True, blank=True, on_delete=models.PROTECT, related_name="reminder_revisions"
+    )
+    announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
     summary = models.CharField(max_length=500)
     state = models.CharField(

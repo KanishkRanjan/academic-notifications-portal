@@ -216,7 +216,9 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
                 "#!" + sys.executable + "\nimport time\ntime.sleep(0.2)\nraise SystemExit(0)\n"
             )
             scanner.chmod(0o700)
-            with override_settings(PRIVATE_STORAGE=root, UPLOAD_SCAN_COMMAND=str(scanner)):
+            from s3_test_support import mock_upload_bucket
+
+            with mock_upload_bucket(), override_settings(UPLOAD_SCAN_COMMAND=str(scanner)):
                 files.store(
                     User.objects.get(username="student"),
                     SimpleUploadedFile("scan.pdf", b"%PDF-1.4\nsynthetic"),
