@@ -215,9 +215,20 @@ export function Workspace({
   const [actionUrl, setActionUrl] = useState("");
   const itemId = editingPost?.id ?? null;
   const [message, setMessage] = useState("");
+  const [draftActionHints, setDraftActionHints] = useState<
+    Record<number, string>
+  >({});
   const [loadError, setLoadError] = useState("");
   const [draftError, setDraftError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [selectedAttachment, setSelectedAttachment] = useState("");
+  const [draftUploads, setDraftUploads] = useState<
+    Record<
+      number,
+      | { state: "uploading" | "error"; message: string }
+      | { state: "added"; id: string; message: string }
+    >
+  >({});
   const [overrideDraft, setOverrideDraft] = useState<Detail | null>(null);
   const [overrideError, setOverrideError] = useState("");
   const [overrideBusy, setOverrideBusy] = useState(false);
@@ -282,6 +293,7 @@ export function Workspace({
     setReason("");
     setSummary("");
     setEffective("");
+    setSelectedAttachment("");
     setDraftError("");
     setMessage("");
     setLoadedEditor(editorKey);
@@ -333,6 +345,26 @@ export function Workspace({
     } catch (e) {
       setMessage(errorText(e));
     }
+  }
+  function requestDraftAction(
+    revision: Detail,
+    action: "review" | "approve" | "publish",
+  ) {
+    const permission = {
+      review: "send this draft for review",
+      approve: "approve this revision",
+      publish: "publish to this audience",
+    }[action];
+    const hint = !allowed(revision, action)
+      ? `You don’t have permission to ${permission}. Ask a staff member with that permission.`
+      : action === "approve" && revision.author_id === session.user?.id
+        ? "Ask another authorized staff member to approve your revision."
+        : "";
+    setDraftActionHints((current) => ({
+      ...current,
+      [revision.revision_id]: hint,
+    }));
+    if (!hint) void transition(revision.revision_id, action);
   }
   return (
     <section>
@@ -753,10 +785,27 @@ export function Workspace({
                 <label className="field">
                   Attachment (optional)
                   <input
+                    key={editorKey}
                     type="file"
                     name="attachment"
                     accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                    aria-describedby="selected-draft-attachment"
+                    onChange={(event) =>
+                      setSelectedAttachment(
+                        event.currentTarget.files?.[0]?.name ?? "",
+                      )
+                    }
                   />
+                  <span
+                    id="selected-draft-attachment"
+                    className="attachment-feedback"
+                    role="status"
+                  >
+                    {selectedAttachment &&
+                      (saving
+                        ? `Saving draft and attaching ${selectedAttachment}…`
+                        : `${selectedAttachment} selected. Save the draft to upload it.`)}
+                  </span>
                 </label>
               </div>
               <label className="choice">
@@ -936,6 +985,16 @@ export function Workspace({
           {category !== "forms" && publication === "drafts" && (
             <div className="workspace-list">
               {revisions.map((r) => {
+                const canPublish = allowed(r, "publish");
+                const canApprove =
+                  allowed(r, "approve") && r.author_id !== session.user?.id;
+                const draftUpload = draftUploads[r.revision_id];
+                const uploading = draftUpload?.state === "uploading";
+                const attachmentMessage =
+                  draftUpload?.state === "added" &&
+                  !r.attachments.some((file) => file.id === draftUpload.id)
+                    ? undefined
+                    : draftUpload?.message;
                 const blockedByFiles = r.attachments.some(
                   (file) =>
                     file.scan !== "clean" &&
@@ -966,74 +1025,98 @@ export function Workspace({
                       </p>
                     </div>
                     <div className="draft-actions">
-                      {r.state === "draft" &&
-                        r.kind === "policy" &&
-                        allowed(r, "review") && (
-                          <button
-                            className="button"
-                            onClick={() =>
-                              void transition(r.revision_id, "review")
-                            }
-                          >
-                            Send for review
-                          </button>
-                        )}
-                      {r.state === "review" &&
-                        allowed(r, "approve") &&
-                        r.author_id !== session.user?.id && (
-                          <button
-                            className="button"
-                            disabled={blockedByFiles}
-                            aria-describedby={
-                              blockedByFiles ? scanHelp : undefined
-                            }
-                            onClick={() =>
-                              void transition(r.revision_id, "approve")
-                            }
-                          >
-                            Approve exact revision
-                          </button>
-                        )}
-                      {(r.state === "approved" || r.kind !== "policy") &&
-                        allowed(r, "publish") && (
-                          <button
-                            className="button primary"
-                            disabled={blockedByFiles}
-                            aria-describedby={
-                              blockedByFiles ? scanHelp : undefined
-                            }
-                            onClick={() =>
-                              void transition(r.revision_id, "publish")
-                            }
-                          >
-                            <Send size={16} />
-                            Publish
-                          </button>
-                        )}
+                      {r.state === "draft" && r.kind === "policy" && (
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => requestDraftAction(r, "review")}
+                        >
+                          Send for review
+                        </button>
+                      )}
+                      {r.state === "review" && (
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={canApprove && blockedByFiles}
+                          aria-describedby={
+                            canApprove && blockedByFiles ? scanHelp : undefined
+                          }
+                          onClick={() => requestDraftAction(r, "approve")}
+                        >
+                          Approve exact revision
+                        </button>
+                      )}
+                      {(r.state === "approved" || r.kind !== "policy") && (
+                        <button
+                          type="button"
+                          className={canPublish ? "button primary" : "button"}
+                          disabled={canPublish && (blockedByFiles || uploading)}
+                          aria-describedby={
+                            canPublish && blockedByFiles ? scanHelp : undefined
+                          }
+                          onClick={() => requestDraftAction(r, "publish")}
+                        >
+                          <Send size={16} />
+                          Publish
+                        </button>
+                      )}
                       {r.state === "draft" && allowed(r, "write") && (
-                        <label className="button file-button">
-                          Attach file
-                          <input
-                            type="file"
-                            accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              if (f)
+                        <div className="draft-attachment-control">
+                          <label className="button file-button">
+                            {uploading ? "Uploading…" : "Attach file"}
+                            <input
+                              type="file"
+                              aria-label="Attach file"
+                              accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                              disabled={uploading}
+                              onChange={async (event) => {
+                                const input = event.currentTarget;
+                                const file = input.files?.[0];
+                                if (!file) return;
+                                input.value = "";
+                                setDraftUploads((current) => ({
+                                  ...current,
+                                  [r.revision_id]: {
+                                    state: "uploading",
+                                    message: `Uploading ${file.name}…`,
+                                  },
+                                }));
+                                let uploaded;
                                 try {
-                                  await upload(
+                                  uploaded = await upload(
                                     `revisions/${r.revision_id}/upload`,
-                                    f,
+                                    file,
                                   );
-                                  setMessage(
-                                    `Attachment added. Check its scan status in the draft preview.`,
-                                  );
-                                  await refresh();
-                                } catch (e) {
-                                  setMessage(errorText(e));
+                                } catch (error) {
+                                  setDraftUploads((current) => ({
+                                    ...current,
+                                    [r.revision_id]: {
+                                      state: "error",
+                                      message: `${file.name} could not be attached. ${errorText(error)}`,
+                                    },
+                                  }));
+                                  return;
                                 }
-                            }}
-                          />
-                        </label>
+                                await reload();
+                                setDraftUploads((current) => ({
+                                  ...current,
+                                  [r.revision_id]: {
+                                    state: "added",
+                                    id: uploaded.id,
+                                    message: `${file.name} attached. See the revision for its scan status.`,
+                                  },
+                                }));
+                              }}
+                            />
+                          </label>
+                          <span className="attachment-feedback" role="status">
+                            {attachmentMessage ??
+                              (r.attachments.length === 1
+                                ? "1 file attached"
+                                : `${r.attachments.length} files attached`)}
+                          </span>
+                        </div>
                       )}
                       {canBypass && (
                         <button
@@ -1048,6 +1131,12 @@ export function Workspace({
                         </button>
                       )}
                     </div>
+                    <p
+                      className="revision-scan-note draft-action-hint muted small"
+                      role="status"
+                    >
+                      {draftActionHints[r.revision_id]}
+                    </p>
                     <div className="revision-preview">
                       <button
                         type="button"

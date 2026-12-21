@@ -1277,7 +1277,37 @@ main {
 .draft-actions .button {
   font-size: 10px;
 }
+.draft-attachment-control {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+}
+.file-button {
+  position: relative;
+}
 .file-button input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.file-button:focus-within {
+  outline: 2px solid var(--brand-700);
+  outline-offset: 2px;
+}
+.attachment-feedback {
+  max-width: 22ch;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.workspace-editor .attachment-feedback {
+  max-width: none;
+}
+.attachment-feedback:empty {
   display: none;
 }
 .section-spaced {
@@ -1924,6 +1954,9 @@ pre {
 }
 .revision-scan-note {
   margin: 0;
+}
+.draft-action-hint:empty {
+  position: absolute;
 }
 .draft-body {
   white-space: pre-wrap;
