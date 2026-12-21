@@ -74,6 +74,8 @@ export const postSchema = z.object({
 });
 export type Post = z.infer<typeof postSchema>;
 export const detailSchema = postSchema.extend({
+  // The reader's own seat or classes on a seating-plan or timetable notice; never public text.
+  personal: z.array(z.string()).default([]),
   links: z.array(z.string()),
   current_revision: z.number().nullable(),
   historical: z.boolean(),
@@ -198,6 +200,35 @@ export async function upload(path: string, file: File, reason?: string) {
   const result: unknown = await response.json();
   if (!response.ok) throw apiError(result, "The file could not be uploaded.");
   return z.object({ id: z.string(), scan: z.string() }).parse(result);
+}
+/** Sends several files (and plain fields) as one multipart POST and parses the reply. */
+export async function postFiles<T>(
+  path: string,
+  files: File[],
+  fields: Record<string, string>,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  const body = new FormData();
+  for (const file of files) body.append("files", file);
+  for (const [key, value] of Object.entries(fields)) body.set(key, value);
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "X-CSRFToken": csrf },
+    body,
+  }).catch(() => {
+    throw new Error(
+      "Could not reach the portal. Check your connection and try again.",
+    );
+  });
+  const raw: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw apiError(raw, "The files could not be uploaded.");
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success)
+    throw new Error(
+      "The server returned an unexpected response. Refresh the page and try again.",
+    );
+  return parsed.data;
 }
 export function dateLabel(value: string) {
   return new Date(value).toLocaleDateString("en-IN", {

@@ -1,0 +1,379 @@
+"""Google Calendar sync for published exam seats and class sessions. Off until configured.
+
+The college's Google Workspace grants a service account domain-wide delegation for the Calendar
+scope. Each lab group gets one portal-owned class calendar, shared read-only with its current
+members and added to their calendar lists, so a week of classes costs one event per session and
+lab group, not one per student. Each exam seat becomes an event in the student's own calendar.
+
+Every event carries the portal's id in extendedProperties.private, so a retried create finds the
+event it already made instead of making a second one. Without configuration nothing is queued and
+the status says so: the portal never reports a sync that did not happen.
+"""
+
+import hashlib
+import json
+import time
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from .models import CalendarEvent, CalendarShare, ClassSession, LabGroup, Membership, Seat
+
+SCOPE = "https://www.googleapis.com/auth/calendar"
+API = "https://www.googleapis.com/calendar/v3"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+MAX_ATTEMPTS = 6
+transport = None  # tests install an httpx.MockTransport here; nothing else sets it
+_tokens = {}
+
+
+class ProviderError(Exception):
+    def __init__(self, message, retryable=False, status=None):
+        self.retryable = retryable
+        self.status = status
+        super().__init__(message)
+
+
+def configured():
+    path = settings.GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE
+    return bool(
+        path and Path(path).is_file() and settings.GOOGLE_CALENDAR_OWNER and settings.GOOGLE_CALENDAR_DOMAIN
+    )
+
+
+def status():
+    events = {
+        s: CalendarEvent.objects.filter(status=s).count()
+        for s in ("queued", "running", "synced", "failed", "skipped")
+    }
+    if not configured():
+        return {
+            "configured": False,
+            "detail": "Calendar sync is off. Set GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE, GOOGLE_CALENDAR_OWNER and "
+            "GOOGLE_CALENDAR_DOMAIN as described in docs/CALENDAR.md. Students still see their seats and "
+            "classes in the portal.",
+            "events": events,
+            "calendars": {},
+            "failures": [],
+        }
+    return {
+        "configured": True,
+        "detail": "Calendar sync is on. Synced means Google accepted the change.",
+        "events": events,
+        "calendars": {
+            s: CalendarShare.objects.filter(status=s).count()
+            for s in ("queued", "running", "synced", "failed")
+        },
+        "failures": sorted(
+            set(CalendarEvent.objects.filter(status="failed").values_list("error", flat=True)[:50])
+            | set(CalendarShare.objects.filter(status="failed").values_list("error", flat=True)[:50])
+        )[:10],
+    }
+
+
+# Queueing -------------------------------------------------------------------------------------
+
+
+def queue_document(document):
+    """Queue calendar changes for a newly published document and remove the replaced version's events."""
+    if not configured():
+        return 0
+    now = timezone.now()
+    queued = 0
+    if document.replaces_id:
+        queued += CalendarEvent.objects.filter(
+            Q(seat__document_id=document.replaces_id) | Q(session__document_id=document.replaces_id),
+            deleted=False,
+        ).update(deleted=True, status="queued", attempts=0, next_attempt=now, error="")
+    if document.kind == "seating":
+        events = [
+            CalendarEvent(owner=seat.student.user, calendar="primary", seat=seat)
+            for seat in Seat.objects.filter(document=document).select_related("student__user")
+        ]
+    else:
+        events = []
+        for session in ClassSession.objects.filter(document=document).prefetch_related(
+            "batches", "lab_groups"
+        ):
+            groups = set(session.lab_groups.all()) | set(
+                LabGroup.objects.filter(batch__in=session.batches.all())
+            )
+            for group in sorted(groups, key=lambda g: g.pk):
+                share, made = CalendarShare.objects.get_or_create(lab_group=group)
+                if not made and share.status == "synced":
+                    CalendarShare.objects.filter(pk=share.pk).update(
+                        status="queued", attempts=0, next_attempt=now
+                    )
+                events.append(CalendarEvent(calendar=f"group:{group.pk}", lab_group=group, session=session))
+    CalendarEvent.objects.bulk_create(events)
+    return queued + len(events)
+
+
+def retry_failed():
+    now = timezone.now()
+    count = CalendarEvent.objects.filter(status="failed").update(
+        status="queued", attempts=0, next_attempt=now, error=""
+    )
+    count += CalendarShare.objects.filter(status="failed").update(
+        status="queued", attempts=0, next_attempt=now, error=""
+    )
+    return count
+
+
+# Google access --------------------------------------------------------------------------------
+
+
+def token(subject):
+    cached = _tokens.get(subject)
+    if cached and cached[1] > time.time() + 60:
+        return cached[0]
+    from google.auth import crypt, jwt
+
+    path = settings.GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE
+    info = json.loads(Path(path).read_text())
+    signer = crypt.RSASigner.from_service_account_info(info)
+    now = int(time.time())
+    claims = {
+        "iss": info["client_email"],
+        "scope": SCOPE,
+        "aud": TOKEN_URL,
+        "sub": subject,
+        "iat": now,
+        "exp": now + 3600,
+    }
+    data = call(
+        "POST",
+        TOKEN_URL,
+        None,
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": jwt.encode(signer, claims).decode(),
+        },
+    )
+    if not isinstance(data.get("access_token"), str):
+        raise ProviderError("Google did not issue an access token.")
+    _tokens[subject] = (data["access_token"], now + int(data.get("expires_in", 3600)))
+    return data["access_token"]
+
+
+def call(method, url, subject, **kwargs):
+    headers = {"Authorization": f"Bearer {token(subject)}"} if subject else {}
+    try:
+        with httpx.Client(transport=transport, timeout=20, follow_redirects=False) as client:
+            response = client.request(method, url, headers=headers, **kwargs)
+    except httpx.TransportError:
+        raise ProviderError("Google could not be reached.", retryable=True) from None
+    if response.status_code == 204:
+        return {}
+    if response.status_code >= 300:
+        reason = ""
+        try:
+            error = response.json().get("error")
+            reason = (
+                error.get("errors", [{}])[0].get("reason", "")
+                if isinstance(error, dict)
+                else str(error or "")
+            )
+        except (ValueError, AttributeError, IndexError, TypeError):
+            pass
+        reason = "".join(ch for ch in reason if ch.isalnum() or ch in "_-")[:60]
+        retryable = response.status_code in {429, 500, 502, 503, 504} or reason in {
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+        }
+        raise ProviderError(
+            f"Google answered {response.status_code}{f' ({reason})' if reason else ''}.",
+            retryable=retryable,
+            status=response.status_code,
+        )
+    try:
+        data = response.json()
+    except ValueError:
+        raise ProviderError("Google returned an invalid response.") from None
+    if not isinstance(data, dict):
+        raise ProviderError("Google returned an invalid response.")
+    return data
+
+
+# Work -----------------------------------------------------------------------------------------
+
+
+def body_for(event):
+    zone = settings.ACADEMIC_TIME_ZONE
+    private = {"private": {"portal": str(event.pk)}}
+    if event.seat_id:
+        seat = event.seat
+        return {
+            "summary": f"Exam: {seat.document.title}",
+            "location": f"Room {seat.room}",
+            "description": f"Your seat: Room {seat.room} · {seat.position}. From the published seating plan.",
+            "start": {"dateTime": seat.starts.isoformat(), "timeZone": zone},
+            "end": {"dateTime": seat.ends.isoformat(), "timeZone": zone},
+            "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 60}]},
+            "extendedProperties": private,
+        }
+    session = event.session
+    rooms = ", ".join(session.rooms)
+    return {
+        "summary": f"{session.subject_label} {session.kind}".strip(),
+        "location": f"Room {rooms}" if rooms else "",
+        "description": "From the published weekly timetable.",
+        "start": {"dateTime": session.starts.isoformat(), "timeZone": zone},
+        "end": {"dateTime": session.ends.isoformat(), "timeZone": zone},
+        "extendedProperties": private,
+    }
+
+
+def in_domain(email):
+    return bool(email) and email.lower().endswith("@" + settings.GOOGLE_CALENDAR_DOMAIN.lower())
+
+
+def sync_event(event):
+    if event.seat_id:
+        subject, calendar = event.owner.email, "primary"
+        if not in_domain(subject):
+            event.status, event.error = "skipped", "The student's account is outside the Workspace domain."
+            return
+    else:
+        subject = settings.GOOGLE_CALENDAR_OWNER
+        calendar = (
+            CalendarShare.objects.filter(lab_group=event.lab_group)
+            .values_list("calendar_id", flat=True)
+            .first()
+        )
+        if not calendar:
+            raise ProviderError("The class calendar is not created yet.", retryable=True)
+    base = f"{API}/calendars/{quote(calendar, safe='')}/events"
+    if not event.google_id:
+        found = call(
+            "GET", base, subject, params={"privateExtendedProperty": f"portal={event.pk}", "maxResults": 2}
+        )
+        items = found.get("items") or []
+        event.google_id = items[0]["id"] if items else ""
+    if event.deleted:
+        if event.google_id:
+            try:
+                call("DELETE", f"{base}/{quote(event.google_id, safe='')}", subject)
+            except ProviderError as error:
+                if error.status not in {404, 410}:
+                    raise
+        event.status = "synced"
+        return
+    body = body_for(event)
+    fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    if event.google_id and event.fingerprint == fingerprint:
+        event.status = "synced"
+        return
+    if event.google_id:
+        call("PUT", f"{base}/{quote(event.google_id, safe='')}", subject, json=body)
+    else:
+        event.google_id = call("POST", base, subject, json=body)["id"]
+    event.fingerprint = fingerprint
+    event.status = "synced"
+
+
+def members(lab_group):
+    now = timezone.now()
+    return set(
+        Membership.objects.filter(
+            lab_group=lab_group,
+            cancelled_at=None,
+            starts__lte=now,
+            status__in=["active", "repeat"],
+            student__user__is_active=True,
+        )
+        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
+        .values_list("student__user__email", flat=True)
+    )
+
+
+def sync_share(share):
+    owner = settings.GOOGLE_CALENDAR_OWNER
+    if not share.calendar_id:
+        group = share.lab_group
+        made = call(
+            "POST",
+            f"{API}/calendars",
+            owner,
+            json={
+                "summary": f"Classes · {group.batch.name} · {group.name}",
+                "description": "Weekly classes from the academic portal. Read-only.",
+                "timeZone": settings.ACADEMIC_TIME_ZONE,
+            },
+        )
+        share.calendar_id = made["id"]
+        share.save(update_fields=["calendar_id"])
+    calendar = quote(share.calendar_id, safe="")
+    wanted = {e.lower() for e in members(share.lab_group) if in_domain(e)}
+    for email in sorted(wanted - set(share.shared_with)):
+        call(
+            "POST",
+            f"{API}/calendars/{calendar}/acl",
+            owner,
+            params={"sendNotifications": "false"},
+            json={"role": "reader", "scope": {"type": "user", "value": email}},
+        )
+        try:
+            call("POST", f"{API}/users/me/calendarList", email, json={"id": share.calendar_id})
+        except ProviderError as error:
+            if error.status != 409:  # already in the list
+                raise
+        share.shared_with = sorted(set(share.shared_with) | {email})
+        share.save(update_fields=["shared_with"])
+    for email in sorted(set(share.shared_with) - wanted):
+        try:
+            call("DELETE", f"{API}/calendars/{calendar}/acl/{quote('user:' + email, safe='')}", owner)
+        except ProviderError as error:
+            if error.status not in {404, 410}:
+                raise
+        share.shared_with = sorted(set(share.shared_with) - {email})
+        share.save(update_fields=["shared_with"])
+    share.status = "synced"
+
+
+def _claim(model):
+    with transaction.atomic():
+        row = (
+            model.objects.select_for_update(skip_locked=True)
+            .filter(status="queued", next_attempt__lte=timezone.now())
+            .order_by("next_attempt")
+            .first()
+        )
+        if row:
+            row.attempts += 1
+            row.status = "running"
+            row.save(update_fields=["attempts", "status"])
+        return row
+
+
+def _finish(row, work):
+    try:
+        work(row)
+        if row.status != "skipped":
+            row.error = ""
+    except ProviderError as error:
+        row.error = str(error)[:300]
+        if error.retryable and row.attempts < MAX_ATTEMPTS:
+            row.status = "queued"
+            row.next_attempt = timezone.now() + timedelta(seconds=30 * 2**row.attempts)
+        else:
+            row.status = "failed"
+    row.save()
+
+
+def process_one():
+    """Do one queued calendar job: class calendars and their sharing first, then events."""
+    if not configured():
+        return False
+    for model, work in ((CalendarShare, sync_share), (CalendarEvent, sync_event)):
+        row = _claim(model)
+        if row:
+            _finish(row, work)
+            return True
+    return False

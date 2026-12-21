@@ -1,0 +1,410 @@
+"""Read a spreadsheet export (PDF text layer or XLSX) into cells with exact geometry.
+
+Nothing here guesses from a flat text stream: every value comes from a cell whose borders were
+drawn in the PDF or merged in the workbook, and every character must land in exactly one cell.
+Scanned or photographed pages have no text layer and are rejected rather than read by OCR.
+"""
+
+import io
+import re
+import zipfile
+from collections import Counter
+from dataclasses import dataclass, field
+
+from django.core.exceptions import ValidationError
+
+MAX_BYTES = 15_000_000
+MAX_PAGES = 40
+TABLE_SETTINGS = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
+WHITE = "ffffff"
+
+
+@dataclass
+class Cell:
+    page: int
+    x0: float
+    x1: float
+    top: float
+    bottom: float
+    lines: list = field(default_factory=list)
+    fill: str | None = None
+    ink: str | None = None
+    ref: str = ""
+
+    @property
+    def text(self):
+        return "\n".join(self.lines).strip()
+
+    @property
+    def cx(self):
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self):
+        return (self.top + self.bottom) / 2
+
+    def source(self):
+        return {
+            "page": self.page,
+            "box": [round(v, 1) for v in (self.x0, self.top, self.x1, self.bottom)],
+            "ref": self.ref,
+        }
+
+
+@dataclass
+class Grid:
+    format: str
+    cells: list
+    pages: list  # [{"width", "height"}]
+    stream: list  # raw text per page in drawing order, for independent counts
+    loose: list  # [(page, text, box)] text that fell outside every cell
+    overflow: list  # [(page, text, box)] text runs that crossed a cell border
+    title: str = ""
+    tolerance: float = 2.0
+    fills: list = field(default_factory=list)  # [(page, x0, top, x1, bottom, colour)] drawn backgrounds
+
+    def bands(self):
+        """Rows of cells that start at the same edge, page by page, top to bottom."""
+        bands = []
+        for cell in sorted(self.cells, key=lambda c: (c.page, c.top, c.x0)):
+            band = bands[-1] if bands else None
+            if band and band[0].page == cell.page and cell.top - band[0].top <= self.tolerance:
+                band.append(cell)
+            else:
+                bands.append([cell])
+        return [sorted(band, key=lambda c: c.x0) for band in bands]
+
+
+def colour(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        value = (value, value, value)
+    if isinstance(value, (tuple, list)):
+        if len(value) == 4:  # CMYK
+            c, m, y, k = value
+            value = ((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k))
+        if len(value) != 3:
+            return None
+        return "".join(f"{round(max(0, min(1, float(v))) * 255):02x}" for v in value)
+    return None
+
+
+def _check_size(raw):
+    if len(raw) > MAX_BYTES:
+        raise ValidationError("Choose a document smaller than 15 MB.")
+
+
+def read_pdf(raw):
+    _check_size(raw)
+    if not raw.startswith(b"%PDF-"):
+        raise ValidationError("This file is not a PDF.")
+    import pdfplumber
+    from pdfminer.pdfparser import PDFSyntaxError
+
+    try:
+        pdf = pdfplumber.open(io.BytesIO(raw))
+    except (PDFSyntaxError, ValueError) as error:
+        raise ValidationError("The PDF could not be read.") from error
+    with pdf:
+        if len(pdf.pages) > MAX_PAGES:
+            raise ValidationError(f"Use a PDF with at most {MAX_PAGES} pages.")
+        cells, pages, stream, loose, overflow, drawn = [], [], [], [], [], []
+        text_pages = 0
+        for number, page in enumerate(pdf.pages, 1):
+            pages.append({"width": float(page.width), "height": float(page.height)})
+            chars = [c for c in page.chars if c["text"].strip()]
+            stream.append("".join(c["text"] for c in page.chars))
+            if chars:
+                text_pages += 1
+            boxes = []
+            for table in page.find_tables(TABLE_SETTINGS):
+                boxes.extend(table.cells)
+            fills = [r for r in page.rects if r.get("fill") and colour(r.get("non_stroking_color"))]
+            page_cells = [Cell(number, b[0], b[2], b[1], b[3]) for b in boxes]
+            drawn.extend(
+                (number, r["x0"], r["top"], r["x1"], r["bottom"], colour(r["non_stroking_color"]))
+                for r in fills
+                if colour(r["non_stroking_color"]) != WHITE
+            )
+            for cell in page_cells:
+                cell.ref = f"Page {number}"
+                inside = [
+                    r
+                    for r in fills
+                    if r["x0"] - 1 <= cell.cx <= r["x1"] + 1 and r["top"] - 1 <= cell.cy <= r["bottom"] + 1
+                ]
+                if inside:  # the last rectangle drawn is the one on top
+                    shown = colour(inside[-1].get("non_stroking_color"))
+                    cell.fill = None if shown == WHITE else shown
+            lines = _visible_lines(page)
+            page_cells = _merge_unbordered(
+                page_cells,
+                lambda vertical, at, a, b: _border_seen(lines, vertical, at, a, b),
+                lambda cell: any(_cell_at([cell], char) for char in chars),
+            )
+            _assign_runs(number, page, chars, page_cells, loose, overflow)
+            cells.extend(page_cells)
+        if not text_pages:
+            raise ValidationError(
+                "This PDF has no text layer, so it looks like a scan or photo. Upload the export from the "
+                "spreadsheet (File → Download → PDF) or the original sheet as .xlsx."
+            )
+        title = (pdf.metadata or {}).get("Title", "")
+        return Grid(
+            "pdf",
+            cells,
+            pages,
+            stream,
+            loose,
+            overflow,
+            title=title if isinstance(title, str) else "",
+            fills=drawn,
+        )
+
+
+def _visible_lines(page):
+    return [
+        line
+        for line in page.lines
+        if line.get("stroke", True) and colour(line.get("stroking_color")) not in (None, WHITE)
+    ]
+
+
+def _border_seen(lines, vertical, at, a, b, tol=1.5):
+    """True when stroked lines cover at least half of the edge from a to b at position `at`."""
+    covered = 0.0
+    for line in lines:
+        if vertical and abs(line["x0"] - line["x1"]) < 1 and abs(line["x0"] - at) <= tol:
+            covered += max(0.0, min(b, line["bottom"]) - max(a, line["top"]))
+        elif not vertical and abs(line["top"] - line["bottom"]) < 1 and abs(line["top"] - at) <= tol:
+            covered += max(0.0, min(b, line["x1"]) - max(a, line["x0"]))
+    return covered >= (b - a) * 0.5
+
+
+def _merge_unbordered(cells, seen, inked, tol=1.5):
+    """Join neighbouring cells that a reader sees as one block.
+
+    Table detection treats the edges of background rectangles as borders too, because some exports
+    draw no line between cells of different colours. Where two cells share a whole edge with no
+    visible border along it, have the same background, and at most one of them holds text, the edge
+    is invisible and the cells are one block, as when a timetable session is painted row by row.
+    `seen(vertical, at, a, b)` says whether a border is drawn; `inked(cell)` whether a cell has text.
+    """
+    cells = list(cells)
+    text = {id(cell): inked(cell) for cell in cells}
+    changed = True
+    while changed:
+        changed = False
+        for i, one in enumerate(cells):
+            for j in range(i + 1, len(cells)):
+                two = cells[j]
+                if one.page != two.page or one.fill != two.fill or (text[id(one)] and text[id(two)]):
+                    continue
+                if abs(one.top - two.top) <= tol and abs(one.bottom - two.bottom) <= tol:
+                    left, right = (one, two) if one.x0 < two.x0 else (two, one)
+                    if abs(left.x1 - right.x0) > tol or seen(True, right.x0, left.top, left.bottom):
+                        continue
+                elif abs(one.x0 - two.x0) <= tol and abs(one.x1 - two.x1) <= tol:
+                    upper, lower = (one, two) if one.top < two.top else (two, one)
+                    if abs(upper.bottom - lower.top) > tol or seen(False, lower.top, upper.x0, upper.x1):
+                        continue
+                else:
+                    continue
+                one.x0, one.x1 = min(one.x0, two.x0), max(one.x1, two.x1)
+                one.top, one.bottom = min(one.top, two.top), max(one.bottom, two.bottom)
+                if two.lines and not one.lines:
+                    one.lines, one.ink, one.ref = two.lines, two.ink, two.ref
+                text[id(one)] = text[id(one)] or text.pop(id(two))
+                del cells[j]
+                changed = True
+                break
+            if changed:
+                break
+    return cells
+
+
+def _cell_at(cells, char):
+    cx, cy = (char["x0"] + char["x1"]) / 2, (char["top"] + char["bottom"]) / 2
+    for cell in cells:
+        if cell.x0 <= cx <= cell.x1 and cell.top <= cy <= cell.bottom:
+            return cell
+    return None
+
+
+def _spills(run):
+    """A run already reaching past its cell is overflowing text, so its next word belongs to it."""
+    if len({id(c["cell"]) for c in run["chars"]}) > 1:
+        return True
+    return any(
+        c["cell"] is not None and (c["x0"] < c["cell"].x0 - 0.5 or c["x1"] > c["cell"].x1 + 0.5)
+        for c in run["chars"]
+    )
+
+
+def _runs(chars, cells):
+    """Join characters on one baseline into text runs.
+
+    Letters closer than a fraction of the font size form one word, even across a cell border (text
+    overflowing a cell). A space-sized gap joins words only inside one cell; across a border it ends
+    the run, so neighbouring cells never share text.
+    """
+    runs = []
+    for char in sorted(chars, key=lambda c: (round(c["top"]), c["x0"])):
+        char = {**char, "cell": _cell_at(cells, char)}
+        last = runs[-1] if runs else None
+        gap = char["x0"] - last["x1"] if last else None
+        same_line = last and abs(last["top"] - char["top"]) < 1 and gap > -1
+        if same_line and gap < char["size"] * 0.12:
+            last["text"] += char["text"]
+        elif (
+            same_line
+            and gap < char["size"] * 0.6
+            and (last["chars"][-1]["cell"] is char["cell"] or _spills(last))
+        ):
+            last["text"] += " " + char["text"]
+        else:
+            runs.append({"top": char["top"], "x1": char["x1"], "chars": [char], "text": char["text"]})
+            continue
+        last["chars"].append(char)
+        last["x1"] = char["x1"]
+    return runs
+
+
+def _assign_runs(number, page, chars, cells, loose, overflow):
+    owned = {id(cell): [] for cell in cells}
+    for run in _runs(chars, cells):
+        votes = Counter(id(c["cell"]) for c in run["chars"] if c["cell"] is not None)
+        text = run["text"].strip()
+        box = [
+            round(min(c["x0"] for c in run["chars"]), 1),
+            round(min(c["top"] for c in run["chars"]), 1),
+            round(max(c["x1"] for c in run["chars"]), 1),
+            round(max(c["bottom"] for c in run["chars"]), 1),
+        ]
+        if not votes:
+            loose.append((number, text, box))
+            continue
+        if len(votes) > 1 or any(c["cell"] is None for c in run["chars"]):
+            overflow.append((number, text, box))
+        owned[votes.most_common(1)[0][0]].append(run)
+    for cell in cells:
+        runs = owned[id(cell)]
+        lines = []
+        for run in sorted(runs, key=lambda r: (round(r["top"]), r["chars"][0]["x0"])):
+            if lines and abs(lines[-1][0] - run["top"]) < 1:
+                lines[-1][1] += " " + run["text"]
+            else:
+                lines.append([run["top"], run["text"]])
+        cell.lines = [re.sub(r"\s+", " ", text).strip() for _, text in lines if text.strip()]
+        inks = Counter(colour(c.get("non_stroking_color")) for run in runs for c in run["chars"])
+        cell.ink = inks.most_common(1)[0][0] if inks else None
+
+
+def read_xlsx(raw):
+    _check_size(raw)
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.exceptions import InvalidFileException
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if len(archive.infolist()) > 300 or sum(i.file_size for i in archive.infolist()) > 60_000_000:
+                raise ValidationError("The workbook is too large.")
+            if any(i.filename.lower().endswith("vbaproject.bin") for i in archive.infolist()):
+                raise ValidationError("Use a workbook without macros.")
+        workbook = load_workbook(io.BytesIO(raw), keep_links=False)
+    except (zipfile.BadZipFile, InvalidFileException, KeyError, OSError) as error:
+        raise ValidationError("This file is not an Excel workbook.") from error
+    cells, pages, stream = [], [], []
+    visible = [ws for ws in workbook.worksheets if ws.sheet_state == "visible"]
+    if not visible:
+        raise ValidationError("The workbook has no visible sheet.")
+    for number, sheet in enumerate(visible, 1):
+        if sheet.max_row > 2000 or sheet.max_column > 200:
+            raise ValidationError("Use a sheet with at most 2,000 rows and 200 columns.")
+        pages.append(
+            {"width": float(sheet.max_column + 1), "height": float(sheet.max_row + 1), "name": sheet.title}
+        )
+        merged = {}
+        covered = set()
+        for rng in sheet.merged_cells.ranges:
+            merged[(rng.min_row, rng.min_col)] = rng
+            covered.update(
+                (r, c)
+                for r in range(rng.min_row, rng.max_row + 1)
+                for c in range(rng.min_col, rng.max_col + 1)
+                if (r, c) != (rng.min_row, rng.min_col)
+            )
+        raw_text = []
+        edges = set()  # ("v", column_line, row) and ("h", row_line, column) where a border is drawn
+        for row in sheet.iter_rows():
+            for item in row:
+                border = item.border
+                if border is None:
+                    continue
+                if border.left is not None and border.left.style:
+                    edges.add(("v", item.column, item.row))
+                if border.right is not None and border.right.style:
+                    edges.add(("v", item.column + 1, item.row))
+                if border.top is not None and border.top.style:
+                    edges.add(("h", item.row, item.column))
+                if border.bottom is not None and border.bottom.style:
+                    edges.add(("h", item.row + 1, item.column))
+        sheet_cells = []
+        for row in sheet.iter_rows():
+            for item in row:
+                if (item.row, item.column) in covered:
+                    continue
+                if item.data_type in {"f", "e"}:
+                    raise ValidationError(
+                        f"Cell {item.coordinate} on {sheet.title} holds a formula. Paste values instead."
+                    )
+                value = "" if item.value is None else str(item.value)
+                raw_text.append(value)
+                rng = merged.get((item.row, item.column))
+                r1, c1 = (rng.max_row, rng.max_col) if rng else (item.row, item.column)
+                fill = None
+                if item.fill is not None and item.fill.fill_type == "solid":
+                    rgb = item.fill.fgColor.rgb if item.fill.fgColor.type == "rgb" else None
+                    if isinstance(rgb, str) and len(rgb) >= 6:
+                        fill = rgb[-6:].lower()
+                        fill = None if fill == WHITE else fill
+                ink = None
+                if item.font is not None and item.font.color is not None and item.font.color.type == "rgb":
+                    rgb = item.font.color.rgb
+                    ink = rgb[-6:].lower() if isinstance(rgb, str) and len(rgb) >= 6 else None
+                end = f"{get_column_letter(c1)}{r1}"
+                ref = item.coordinate if end == item.coordinate else f"{item.coordinate}:{end}"
+                lines = [re.sub(r"\s+", " ", part).strip() for part in value.splitlines()]
+                sheet_cells.append(
+                    Cell(
+                        number,
+                        float(item.column),
+                        float(c1 + 1),
+                        float(item.row),
+                        float(r1 + 1),
+                        [part for part in lines if part],
+                        fill,
+                        ink,
+                        f"{sheet.title}!{ref}",
+                    )
+                )
+
+        def drawn(vertical, at, a, b):
+            units = range(int(a), int(b))
+            shown = sum(1 for u in units if (("v", int(at), u) if vertical else ("h", int(at), u)) in edges)
+            return shown * 2 >= len(units)
+
+        cells.extend(_merge_unbordered(sheet_cells, drawn, lambda cell: bool(cell.lines), tol=0.1))
+        stream.append("\n".join(raw_text))
+    return Grid("xlsx", cells, pages, stream, [], [], title=workbook.properties.title or "", tolerance=0.5)
+
+
+def read(raw, filename):
+    name = filename.lower()
+    if name.endswith(".pdf"):
+        return read_pdf(raw)
+    if name.endswith(".xlsx"):
+        return read_xlsx(raw)
+    raise ValidationError("Upload the PDF export or the .xlsx sheet.")

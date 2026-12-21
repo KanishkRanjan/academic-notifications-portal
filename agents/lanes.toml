@@ -45,8 +45,16 @@ owns = [
 
 [lanes.academic]
 slot = 3
-summary = "Calendar, roster, batches, groups, minors, subjects, timetable"
+summary = "Calendar, roster, batches, groups, minors, subjects, timetable, document import"
 owns = [
+  "backend/portal/document_import/**",
+  "backend/portal/documents.py",
+  "backend/portal/document_api.py",
+  "backend/tests/test_documents.py",
+  "backend/tests/document_samples.py",
+  "frontend/components/document-import.tsx",
+  "frontend/components/my-schedule.tsx",
+  "frontend/lib/documents.ts",
   "backend/portal/academic.py",
   "backend/portal/academic_api.py",
   "backend/portal/roster.py",
@@ -106,8 +114,11 @@ owns = [
 
 [lanes.files-meet]
 slot = 6
-summary = "Uploads, S3, scanning, previews, Google Meet"
+summary = "Uploads, S3, scanning, previews, Google Meet, Google Calendar"
 owns = [
+  "backend/portal/google_calendar.py",
+  "backend/portal/management/commands/process_calendar_jobs.py",
+  "docs/CALENDAR.md",
   "backend/portal/files.py",
   "backend/portal/upload_scanning.py",
   "backend/portal/upload_storage.py",

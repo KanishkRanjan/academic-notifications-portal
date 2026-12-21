@@ -9,9 +9,12 @@ import type {
 export function PdfPreview({
   src,
   filename,
+  highlight = null,
 }: {
   src: string;
   filename: string;
+  /** A box in PDF points from the page's top-left, outlined over the page and scrolled into view. */
+  highlight?: { page: number; box: number[] } | null;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -21,6 +24,21 @@ export function PdfPreview({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [text, setText] = useState("");
+  const [scale, setScale] = useState(0);
+  const mark = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (
+      highlight &&
+      pdf &&
+      highlight.page >= 1 &&
+      highlight.page <= pdf.numPages
+    )
+      setPage(highlight.page);
+  }, [highlight, pdf]);
+  useEffect(() => {
+    if (highlight && scale && !loading)
+      mark.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [highlight, scale, loading]);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -83,6 +101,7 @@ export function PdfPreview({
           1800 / Math.max(1, natural.height),
         );
         const viewport = document.getViewport({ scale });
+        setScale(scale);
         const density = Math.min(window.devicePixelRatio || 1, 2);
         target.width = Math.ceil(viewport.width * density);
         target.height = Math.ceil(viewport.height * density);
@@ -157,11 +176,26 @@ export function PdfPreview({
           {error}
         </p>
       )}
-      <canvas
-        ref={canvas}
-        aria-label={`${filename}, page ${page}`}
-        role="img"
-      />
+      <div className="pdf-canvas-wrap">
+        <canvas
+          ref={canvas}
+          aria-label={`${filename}, page ${page}`}
+          role="img"
+        />
+        {highlight && highlight.page === page && scale > 0 && !loading && (
+          <div
+            ref={mark}
+            className="pdf-highlight"
+            aria-hidden="true"
+            style={{
+              left: highlight.box[0] * scale - 2,
+              top: highlight.box[1] * scale - 2,
+              width: (highlight.box[2] - highlight.box[0]) * scale + 4,
+              height: (highlight.box[3] - highlight.box[1]) * scale + 4,
+            }}
+          />
+        )}
+      </div>
       {text && (
         <details className="pdf-page-text">
           <summary>Readable text from this page</summary>

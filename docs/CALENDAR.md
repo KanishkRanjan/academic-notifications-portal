@@ -1,0 +1,44 @@
+# Google Calendar sync
+
+Published seating plans and timetables can be pushed to students' Google Calendars. Sync is **off** until it is configured. The portal works fully without it: students see their seat and classes on their class card and in the notice, and staff see "Calendar sync is off" in **Academic administration → Seating plans & timetables**.
+
+The connector has been tested with PostgreSQL against a fake Calendar API served through an in-process HTTP transport. A real Google Workspace, service account and Calendar API access have **not** been verified. Keep that distinction when demonstrating or deploying it.
+
+## What it does
+
+- **Classes.** Each lab group (sub-batch) gets one calendar owned by a Workspace account the college chooses. It is shared read-only with the group's current members and added to their calendar list. One event per session goes into that calendar, so a week costs one event per session and group, not one per student. When membership changes, the next sync of that calendar adds and removes readers.
+- **Exams.** Each matched student gets one event in their own primary calendar, with the room as the location, the seat in the description and a 60-minute reminder.
+- **New versions.** Publishing a replacement deletes the previous version's events and creates the new ones.
+- **Idempotency.** Every event carries the portal's id in `extendedProperties.private.portal`. Before creating an event, the connector looks for one with that id, so a create whose answer was lost is found on retry instead of repeated. Unchanged events are not rewritten.
+- **Retries.** Rate limits and 5xx answers are retried with exponential backoff (30 s, 60 s, 120 s …) up to six attempts; other errors fail the job. **Retry failed** in the status panel requeues failed work.
+- Students whose email is outside `GOOGLE_CALENDAR_DOMAIN` are skipped and counted as such.
+
+## Configure
+
+1. In a college-controlled Google Cloud project, enable the **Google Calendar API** and create a service account. Create a JSON key and store it outside the repository with permissions 600.
+2. In the Google Workspace Admin console, grant the service account's client ID **domain-wide delegation** for the scope `https://www.googleapis.com/auth/calendar`. Only a Workspace super administrator can do this.
+3. Choose a Workspace account to own the class calendars (for example a timetable office account). The service account acts as that account when creating calendars and sharing them, and as each student when adding the calendar to their list or writing an exam event.
+4. Set, in private environment configuration:
+
+   ```sh
+   GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=/secure/path/calendar-service-account.json
+   GOOGLE_CALENDAR_OWNER=timetable-office@college.example
+   GOOGLE_CALENDAR_DOMAIN=college.example
+   ```
+
+   All three are required; if any is missing or the key file does not exist, sync stays off and nothing is queued. Restart Django afterwards.
+5. Run the worker regularly with a scheduler or supervised process:
+
+   ```sh
+   ./scripts/manage process_calendar_jobs --limit 200
+   ```
+
+   It processes due jobs once and exits. Class calendars and their sharing are processed before events.
+
+The status panel is shown to holders of the college-wide `calendar.manage` permission. "Synced" means Google accepted the change; it does not show whether a student opened the calendar.
+
+## Limits
+
+- Documents published while sync was off are not back-filled. Republish a corrected version after configuring if needed.
+- Students can hide a shared calendar in Google. The portal notice and class card remain the authoritative copy.
+- Errors shown in the panel are Google's status code and reason only. Tokens, keys and request bodies are never logged.

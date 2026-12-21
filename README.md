@@ -121,6 +121,10 @@ Authorized staff use **Reports & controls** for version-specific recipient histo
 
 Use **Refresh reports** after a delivery worker runs. A retry queues a delivery; transport acceptance does not prove inbox arrival or reading. The worker skips obsolete reminder obligations. These management screens complete the management phase in [STATUS.md](docs/STATUS.md).
 
+## Seating plans and timetables
+
+Under **Academic administration → Seating plans & timetables**, a user with `documents.import` uploads an exam seating plan or weekly timetable as the sheet's PDF export, the original .xlsx, or both. Scanned pages are refused. The review screen shows every seat or session beside the source PDF with its cell outlined, the checks to settle, and the batch and sub-batch names to map. After the exam details or week are entered and every check is settled, **Publish and notify** sends each matched student their own room and seat, or updates the class cards of the batches concerned. Students see their seat and the week's classes on **Your class card**. Roll numbers not in the portal are never notified; add them through roster import. Uploading a corrected file as a replacement notifies only what changed. Optional Google Calendar sync is described in [Calendar sync](docs/CALENDAR.md); run `./scripts/manage process_calendar_jobs` when it is configured. It was tested against a fake Calendar API, not a real Google account.
+
 ## Email, uploads and meetings
 
 The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.

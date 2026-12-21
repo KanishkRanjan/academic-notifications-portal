@@ -37,6 +37,7 @@ const management = await schemas("management");
 const onboarding = await schemas("onboarding");
 const meetings = await schemas("meetings");
 const uploads = await schemas("uploads");
+const documents = await schemas("documents");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -66,7 +67,10 @@ async function request(route, schema, body) {
 let session = await request("session", client.sessionSchema);
 csrf = session.csrf;
 const posts = await request("public/posts", client.postSchema.array());
-const announcements = await request("public/announcements", client.postSchema.array());
+const announcements = await request(
+  "public/announcements",
+  client.postSchema.array(),
+);
 for (const notice of announcements.filter((entry) => entry.announcement_notice))
   await request(
     `public/posts/${notice.id}?revision=${notice.revision_id}&notice=1`,
@@ -129,7 +133,15 @@ if (roles.users[0] && roles.areas[0])
   );
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
+const imports = await request(
+  "documents",
+  documents.documentSummarySchema.array(),
+);
+for (const entry of imports)
+  await request("documents/" + entry.id, documents.documentDetailSchema);
+await request("calendar/status", documents.calendarStatusSchema);
+await request("my-schedule", documents.scheduleSchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, forms and polls.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, forms, polls, document imports and calendar status.",
 );
