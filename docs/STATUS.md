@@ -28,6 +28,8 @@ Subject/offering administration is available in Academic administration. Google 
 
 ## Verification evidence
 
+- Parallel agent lanes. `scripts/agent` and `agents/lanes.toml` were exercised against a sandbox bare remote on 21 December 2026: two simultaneous claims for one lane produced one winner, draft tasks and overlapping `touches` were refused, the path check rejected another lane's file and a duplicate migration number, and release refused the wrong agent. A lane worktree created its own database, bootstrapped, seeded and served Next.js on 3140 proxying Django on 8140. The GitHub Actions lane job has not run yet.
+
 - Shared categories. Chromium added a category from Policies, published an announcement and a reviewed policy using it, and verified both public filters at 1280 and 390 px. PostgreSQL covered optional categories, matching either selected category, approval integrity, and retained revision history and recipients. The suite ran 146 tests with two optional scanner tests skipped. TypeScript and the production build passed.
 
 - Workspace editors follow their content tabs. Chromium saved an announcement and a policy in their respective unpublished lists, including opening old editor links that requested a different type. The production build passed.
