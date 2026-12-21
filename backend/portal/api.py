@@ -854,12 +854,7 @@ def handle(request, route):
         access.revoke_assignment(request.user, assignment, data.get("reason"))
         return Response({"ok": True})
     if route == "assignments" and method == "POST":
-        values = {
-            **data,
-            "starts": moment(data.get("starts"), timezone.now()),
-            "ends": moment(data.get("ends")),
-        }
-        result = access.assign_role(request.user, values)
+        result = access.assign_role(request.user, data)
         return Response({"id": result.pk})
     if route == "permissions" and method == "GET":
         area_id, user_id = request.query_params.get("area", ""), request.query_params.get("user", "")

@@ -171,6 +171,7 @@ export const assignmentStatusSchema = z.enum([
 
 export const rolesSchema = z.object({
   is_owner: z.boolean(),
+  time_zone: z.string(),
   can_manage: z.boolean(),
   can_assign: z.boolean(),
   can_audit: z.boolean(),
@@ -233,6 +234,15 @@ export const impactSchema = z.object({
 
 export const explainSchema = z.object({
   permissions: z.array(z.string()),
+  not_counted: z.array(
+    z.object({
+      role: z.string(),
+      scope: z.string(),
+      status: z.enum(["scheduled", "ended"]),
+      starts: z.string(),
+      ends: z.string().nullable(),
+    }),
+  ),
   bypass: z.boolean(),
   person: z.string(),
   owner: z.boolean(),

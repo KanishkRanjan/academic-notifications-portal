@@ -1,7 +1,12 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from .models import Area, Assignment, Audit, Membership, Overwrite, PortalState, Role, Scope, GoogleIdentity
 
 ADMINISTRATOR = "administrator"
@@ -690,19 +695,20 @@ def assign_role(actor, data):
     require_management_target(actor, target, scope)
     if role.google_required:
         require_google_ready(target)
+    now = timezone.now()
     obj = Assignment(
         user=target,
         role=role,
         scope=scope,
-        starts=data["starts"],
-        ends=data.get("ends"),
+        starts=college_time(data.get("starts"), "starts", now),
+        ends=college_time(data.get("ends"), "ends"),
         assigned_by=actor,
         reason=reason,
     )
+    if obj.ends and obj.ends <= now:
+        raise ValidationError({"ends": "The end must be in the future."})
     if obj.ends and obj.ends <= obj.starts:
-        raise ValidationError("Assignment end must follow start.")
-    if obj.ends and obj.ends <= timezone.now():
-        raise ValidationError("Assignment end must be in the future.")
+        raise ValidationError({"ends": "The end must be after the start."})
     obj.full_clean()
     obj.save()
     audit(
@@ -843,6 +849,23 @@ def revoke_assignment(actor, assignment, reason):
             },
         )
     return assignment
+
+
+def college_time(value, field, default=None):
+    """Read a date and time; one without an offset is wall-clock time in the college timezone."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, datetime):
+        return value
+    try:
+        result = parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        result = None
+    if result is None:
+        raise ValidationError({field: "Enter a valid date and time."})
+    if timezone.is_naive(result):
+        result = timezone.make_aware(result, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    return result
 
 
 def assignment_status(assignment, now=None):

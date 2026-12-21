@@ -2980,6 +2980,9 @@ input.switch:focus-visible {
 .assignment-table td:last-child {
   min-width: 0;
 }
+.assignment-table td:last-child .button {
+  white-space: nowrap;
+}
 .activity-table td:last-child {
   min-width: 180px;
 }

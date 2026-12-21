@@ -1,5 +1,6 @@
 """Permission-filtered management read models and transactional controls."""
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -229,6 +230,7 @@ def role_overview(actor):
         "can_manage": can_manage,
         "can_assign": can_assign,
         "can_audit": access.has_global(actor, "audit.read"),
+        "time_zone": settings.ACADEMIC_TIME_ZONE,
         "catalogue": list(access.CATALOGUE),
         "delegatable": delegation.delegatable(),
         "roles": role_rows,
@@ -270,9 +272,27 @@ def explain(actor, target, area):
         access.has_global(actor, "roles.manage") or access.has_global(actor, "roles.assign")
     ):
         raise PermissionDenied("Inspecting someone else's permissions requires a role permission.")
+    from .models import Assignment
+
     result = access.resolve(target, area)
+    now = timezone.now()
+    waiting = [
+        {
+            "role": a.role.name,
+            "scope": a.scope.name,
+            "status": access.assignment_status(a, now),
+            "starts": a.starts.isoformat(),
+            "ends": a.ends.isoformat() if a.ends else None,
+        }
+        for a in Assignment.objects.filter(user=target, revoked_at=None)
+        .filter(Q(starts__gt=now) | Q(ends__lte=now))
+        .select_related("role", "scope__batch")
+        .order_by("starts", "pk")
+        if access.contains(a.scope, area.scope)
+    ]
     return {
         **result,
+        "not_counted": waiting,
         "person": target.get_full_name() or target.username,
         "area": {"id": area.pk, "name": area.name, "category": area.category.name, "scope": area.scope.name},
         "synced": area.synced,
