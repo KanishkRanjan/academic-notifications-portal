@@ -16,6 +16,7 @@ import { RosterManager } from "./roster";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
+import { DocumentImports } from "./document-import";
 
 const tabSchema = z.enum([
   "students",
@@ -25,6 +26,7 @@ const tabSchema = z.enum([
   "onboarding",
   "minors",
   "accounts",
+  "documents",
 ]);
 export function AcademicAdmin({
   session,
@@ -74,6 +76,11 @@ export function AcademicAdmin({
         label: "Transfers & promotions",
         allowed: can("roster.manage"),
       },
+      {
+        id: "documents",
+        label: "Seating plans & timetables",
+        allowed: can("documents.import"),
+      },
     ] satisfies {
       id: z.infer<typeof tabSchema>;
       label: string;
@@ -87,7 +94,9 @@ export function AcademicAdmin({
       ? "students"
       : can("academic.manage")
         ? "structure"
-        : "transfers",
+        : can("roster.manage")
+          ? "transfers"
+          : "documents",
   );
   const [data, setData] = useState<AcademicData | null>(null);
   const [error, setError] = useState("");
@@ -122,7 +131,10 @@ export function AcademicAdmin({
           selected={current}
           onSelect={(next) => setTab(next, ["onboarding", "progression"])}
         >
-          {error ? (
+          {current === "documents" ? (
+            // Needs no academic records, so it works for staff who only import documents.
+            <DocumentImports canCalendar={can("calendar.manage")} />
+          ) : error ? (
             <LoadError message={error} retry={() => void load()} />
           ) : !data ? (
             <div className="loading" role="status">

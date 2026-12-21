@@ -5,6 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 from portal.models import Outbox, DeliveryAttempt
 from portal.access import class_card_batch_id
+from portal.documents import personal_lines
 
 
 class Command(BaseCommand):
@@ -54,9 +55,14 @@ class Command(BaseCommand):
                 row.attempts += 1
                 try:
                     # No unique student tracking links. Provider delivery is not a read receipt.
-                    send_mail(
-                        revision.title, revision.body, None, [row.recipient.user.email], fail_silently=False
+                    # A seating plan or timetable adds the recipient's own seat or classes.
+                    own = (
+                        personal_lines(revision, row.recipient.user)
+                        if revision.item.kind in {"exam", "timetable"}
+                        else []
                     )
+                    body = revision.body + ("\n\n" + "\n".join(own) if own else "")
+                    send_mail(revision.title, body, None, [row.recipient.user.email], fail_silently=False)
                     row.status = "sent"
                     row.error = ""
                     delivered += 1

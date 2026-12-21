@@ -75,6 +75,7 @@ import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
 import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
+import { MySchedule } from "../components/my-schedule";
 import { PasswordDialog } from "../components/password";
 import type { WorkspaceStart } from "../lib/academic";
 import {
@@ -577,7 +578,8 @@ export default function Portal() {
           can("academic.manage") ||
           can("accounts.provision") ||
           can("accounts.recover") ||
-          can("roster.manage")) && (
+          can("roster.manage") ||
+          can("documents.import")) && (
           <>
             <div className="nav-label">MANAGE</div>
             {canManagePublishing && (
@@ -624,7 +626,8 @@ export default function Portal() {
             {(can("roster.manage") ||
               can("academic.manage") ||
               can("accounts.provision") ||
-              can("accounts.recover")) && (
+              can("accounts.recover") ||
+              can("documents.import")) && (
               <a
                 className="nav-item"
                 aria-current={view === "roster" && !detail ? "page" : undefined}
@@ -1038,6 +1041,7 @@ export default function Portal() {
                       <p>Published timetables for your current batch.</p>
                     </div>
                   </div>
+                  {session?.user?.category === "student" && <MySchedule />}
                   {classCards.kind === "loading" ? (
                     <p role="status">Loading your class card…</p>
                   ) : classCards.kind === "error" ? (
@@ -1692,6 +1696,13 @@ function PostDetail({
           <p className="detail-byline">
             Deadline {deadlineLabel(post.deadline)}
           </p>
+        )}
+        {post.personal.length > 0 && (
+          <div className="notice" role="note" aria-label="Just for you">
+            {post.personal.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
         )}
         <PostBody text={post.body} />
         {post.action_url && (

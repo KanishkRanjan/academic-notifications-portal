@@ -32,6 +32,8 @@ from . import (
     google_meet,
     student_signin,
     account_domains,
+    document_api,
+    documents,
 )
 from .models import (
     AnnouncementTopic,
@@ -154,6 +156,10 @@ def revision_data(revision, request, detail=False):
         else None,
         "announcement_notice": revision.announce and item.kind in publishing.NOTICE_KINDS,
         "state": revision.state,
+        # The recipient's own seat or classes, never shown to anyone else.
+        "personal": documents.personal_lines(revision, request.user)
+        if record and item.kind in {"exam", "timetable"}
+        else [],
     }
     if detail:
         current = publishing.operative(item)
@@ -1098,4 +1104,7 @@ def handle(request, route):
     ):
         conference = get_object_or_404(Conference, pk=parts[1])
         return Response(meetings.report(request.user, conference))
+    found = document_api.handle(request, route, parts, method, data)
+    if found is not None:
+        return found
     return Response({"detail": "Endpoint not found."}, status=404)

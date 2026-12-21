@@ -1,0 +1,756 @@
+"""Seating plan and timetable import: exact reading, checks, review, publication and access.
+
+All documents are synthetic (tests/document_samples.py). Real seating plans name real students and
+are never used as fixtures.
+"""
+
+import datetime
+import io
+import json
+
+from django.contrib.auth.models import User
+from django.core import mail
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+from reportlab.pdfgen import canvas
+
+from document_samples import seating_sheet, timetable_sheet
+from portal import academic, documents, google_calendar
+from portal.document_import import grid as grids, seating, timetable
+from portal.document_import.grid import Cell, Grid
+from portal.models import (
+    AdmissionCohort,
+    Area,
+    CalendarEvent,
+    CalendarShare,
+    Assignment,
+    Batch,
+    Category,
+    ClassSession,
+    LabelAlias,
+    LabGroup,
+    Membership,
+    Outbox,
+    Recipient,
+    Role,
+    Scope,
+    Seat,
+    Student,
+    StudyYear,
+    Upload,
+)
+from s3_test_support import mock_upload_bucket
+
+
+def seats_of(result):
+    return {s["roll"]: (s["name"], s["room"], s["position"]) for s in result["seats"]}
+
+
+def sessions_of(result):
+    return sorted(
+        (
+            s["day_label"],
+            s["start"],
+            s["end"],
+            s["subject"],
+            s["kind"],
+            s["rooms"],
+            [
+                f"{g['batch'].replace(' Batch', '')}/{g['group']}" if g["group"] else g["batch"]
+                for g in s["groups"]
+            ],
+        )
+        for s in result["sessions"]
+    )
+
+
+def codes(result, level=None):
+    return sorted(i["code"] for i in result["issues"] if level is None or i["level"] == level)
+
+
+class SeatingReadingTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.sheet, cls.expected = seating_sheet()
+        cls.want = {e["roll"]: (e["name"], e["room"], e["position"]) for e in cls.expected}
+
+    def test_pdf_and_sheet_give_every_seat_exactly(self):
+        for name, raw in (("plan.pdf", self.sheet.pdf()), ("plan.xlsx", self.sheet.xlsx())):
+            with self.subTest(name):
+                result = seating.parse(grids.read(raw, name))
+                self.assertEqual(seats_of(result), self.want)
+                self.assertEqual(codes(result, "blocking"), [])
+                self.assertEqual([r["name"] for r in result["rooms"]], ["901", "902", "904"])
+
+    def test_three_layouts_wrapped_rolls_and_page_continuation(self):
+        result = seating.parse(grids.read(self.sheet.pdf(), "plan.pdf"))
+        by_roll = {s["roll"]: s for s in result["seats"]}
+        wrapped = self.expected[2]  # written as "<name> E" then "25B07…" on the next line
+        self.assertEqual(by_roll[wrapped["roll"]]["name"], wrapped["name"])
+        self.assertEqual(
+            by_roll["E26B079002"[:0] + self.expected[1]["roll"]]["position"],
+            "Row 1 (Doorside) · Right · Bench 1",
+        )
+        self.assertIn(
+            "Column 1 (Doorside) · Seat 2", {s["position"] for s in result["seats"] if s["room"] == "902"}
+        )
+        self.assertIn("R3 · Seat 3", {s["position"] for s in result["seats"] if s["room"] == "904"})
+        self.assertEqual(result["rooms"][1]["pages"], [1, 2])
+        self.assertIn("room_continues", codes(result))
+        self.assertEqual(result["rooms"][0]["empty"], 1)
+        stray = [i for i in result["issues"] if i["code"] == "stray_text"]
+        self.assertEqual(len(stray), 1)
+        self.assertIn("903", stray[0]["message"])
+
+    def test_two_students_in_one_cell_block(self):
+        sheet, _ = seating_sheet()
+        block = next(b for b in sheet.blocks if "E25B07" in b.text)
+        block.text += "\nExtra Person E25B078888"
+        for name, raw in (("plan.pdf", sheet.pdf()), ("plan.xlsx", sheet.xlsx())):
+            with self.subTest(name):
+                self.assertIn("several_rolls", codes(seating.parse(grids.read(raw, name)), "blocking"))
+
+    def test_truncated_roll_blocks(self):
+        sheet, _ = seating_sheet()
+        block = next(b for b in sheet.blocks if "E25B07" in b.text)
+        block.text = block.text[:-3]
+        result = seating.parse(grids.read(sheet.xlsx(), "plan.xlsx"))
+        self.assertIn("missing_roll", codes(result, "blocking"))
+
+    def test_independent_count_catches_a_roll_not_placed_in_a_seat(self):
+        sheet, _ = seating_sheet()
+        g = grids.read(sheet.pdf(), "plan.pdf")
+        g.stream[0] += " E25B077777"  # a roll number the cell reading did not account for
+        self.assertIn("count_mismatch", codes(seating.parse(g), "blocking"))
+
+    def test_text_outside_cells_and_unlabelled_columns(self):
+        page = [
+            Cell(1, 0, 100, 0, 20, ["Room 1"]),
+            Cell(1, 0, 50, 20, 30, ["Seat"]),
+            Cell(1, 50, 100, 20, 30, ["A"]),
+        ]
+        page += [Cell(1, 0, 50, 30, 40, ["1"]), Cell(1, 50, 100, 30, 40, ["Kim E25B070001"])]
+        page += [Cell(1, 100, 150, 30, 40, ["Lee E25B070002"])]  # beyond the last heading
+        g = Grid(
+            "pdf",
+            page,
+            [{}],
+            ["Kim E25B070001 Lee E25B070002 E25B070003"],
+            [(1, "E25B070003", [0, 0, 1, 1])],
+            [],
+        )
+        found = codes(seating.parse(g), "blocking")
+        self.assertIn("unlabelled_column", found)
+        self.assertIn("loose_roll", found)
+
+    def test_scanned_pdf_is_refused(self):
+        out = io.BytesIO()
+        pdf = canvas.Canvas(out)
+        pdf.rect(10, 10, 100, 100, fill=1)
+        pdf.save()
+        with self.assertRaisesMessage(ValidationError, "no text layer"):
+            grids.read(out.getvalue(), "scan.pdf")
+
+    def test_files_that_are_not_what_they_claim_are_refused(self):
+        with self.assertRaises(ValidationError):
+            grids.read(b"not a pdf", "plan.pdf")
+        with self.assertRaises(ValidationError):
+            grids.read(b"PK\x03\x04broken", "plan.xlsx")
+        with self.assertRaises(ValidationError):
+            grids.read(b"%PDF-1.4", "plan.docx")
+
+
+class TimetableReadingTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.sheet, cls.expected = timetable_sheet()
+
+    def test_pdf_and_sheet_give_every_session_exactly(self):
+        for name, raw in (("tt.pdf", self.sheet.pdf(page=(842, 595))), ("tt.xlsx", self.sheet.xlsx())):
+            with self.subTest(name):
+                result = timetable.parse(grids.read(raw, name), "")
+                self.assertEqual(sessions_of(result), sorted(self.expected))
+                self.assertEqual(result["week_start"], "2026-11-02")
+                self.assertEqual(codes(result, "blocking"), [])
+                self.assertIn("time_typo", codes(result, "warning"))
+                self.assertIn("no_room", codes(result, "warning"))
+
+    def test_session_dates_follow_the_title_week(self):
+        result = timetable.parse(grids.read(self.sheet.xlsx(), "tt.xlsx"), "")
+        tuesday = [s for s in result["sessions"] if s["day_label"] == "Tue"]
+        self.assertTrue(tuesday and all(s["date"] == "2026-11-03" for s in tuesday))
+
+    def test_week_from_file_name_and_titles(self):
+        self.assertEqual(
+            timetable.week_from_text("", "Sem3 Timetable - 26-30 October 2026.pdf"),
+            datetime.date(2026, 10, 26),
+        )
+        self.assertEqual(timetable.week_from_text("2 Nov - 6 November 2026"), datetime.date(2026, 11, 2))
+        self.assertIsNone(timetable.week_from_text("Timetable", "week.pdf"))
+
+    def test_description_of_session_text(self):
+        d = timetable.describe("ADA Lab\n(Lambda:- 503)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        self.assertEqual(
+            (d["subject"], d["kind"], d["rooms"], d["named_group"]), ("ADA", "Lab", ["503"], "Lambda")
+        )
+        d = timetable.describe("AD Lab (Room no 504 & 503)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        self.assertEqual((d["rooms"], d["named_group"]), (["504", "503"], None))
+        d = timetable.describe("Entrepreneurship (Room no 502)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        self.assertEqual((d["subject"], d["kind"]), ("Entrepreneurship", "Class"))
+
+    def test_misaligned_blocks_and_missing_headings_block(self):
+        header = [Cell(1, 0, 10, 0, 5, ["Day"]), Cell(1, 10, 20, 0, 5, ["Batch"])]
+        header += [Cell(1, 20, 30, 0, 5, ["09:00-09:30"]), Cell(1, 30, 40, 0, 5, ["09:30-10:00"])]
+        body = [
+            Cell(1, 0, 10, 5, 10, ["Mon"]),
+            Cell(1, 10, 20, 5, 10, ["Gauss"]),
+            Cell(1, 25, 40, 5, 10, ["ALG Lec (Room no 601)"]),
+        ]
+        g = Grid("pdf", header + body, [{}], [""], [], [])
+        self.assertIn("misaligned_block", codes(timetable.parse(g), "blocking"))
+        g = Grid("pdf", header[2:], [{}], [""], [], [])
+        self.assertIn("missing_column", codes(timetable.parse(g), "blocking"))
+
+
+@override_settings(DEBUG=True, EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class DocumentFlowTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        cls.owner = User.objects.get(username="owner")
+        cls.publisher = User.objects.get(username="publisher")
+        cls.cohort = AdmissionCohort.objects.get(admission_year=2025)
+        year = StudyYear.objects.get(number=2)
+        period = Batch.objects.filter(year=year).first().period
+        cls.batches = {}
+        for name, groups in (("Gauss", ["Prime", "Square"]), ("Noether", ["Ring", "Field"])):
+            batch = Batch.objects.create(name=name, year=year, period=period)
+            academic.batch_areas(batch)
+            cls.batches[name] = (batch, {g: LabGroup.objects.create(batch=batch, name=g) for g in groups})
+        cls.exam_area = Area.objects.get(scope_id=1, category__name="Examinations")
+        cls.timetable_category = Category.objects.get(name="Timetable")
+
+    def setUp(self):
+        self.bucket = mock_upload_bucket()
+        self.bucket.__enter__()
+        self.addCleanup(self.bucket.__exit__, None, None, None)
+
+    # helpers ------------------------------------------------------------------------------------
+
+    def student(self, roll, name, batch="Gauss", group="Prime", active=True):
+        first, last = name.split(" ", 1)
+        user = User.objects.create_user(
+            username=f"s-{roll.lower()}",
+            first_name=first,
+            last_name=last,
+            email=f"{roll.lower()}@example.edu",
+            is_active=active,
+        )
+        student = Student.objects.create(user=user, registration=roll, admission_cohort=self.cohort)
+        b, groups = self.batches[batch]
+        Membership.objects.create(
+            student=student,
+            batch=b,
+            lab_group=groups[group],
+            starts=timezone.now() - datetime.timedelta(days=30),
+        )
+        return user
+
+    def upload(self, kind, files, title="End-semester exam", replaces=None):
+        uploads = [SimpleUploadedFile(name, raw) for name, raw in files]
+        document = documents.create(self.owner, kind, title, uploads, replaces)
+        self.assertEqual(document.status, "scanning")
+        Upload.objects.filter(document_file__document=document).update(scan="clean")
+        document = documents.refresh(document)
+        self.assertEqual(document.status, "review", document.error)
+        return document
+
+    def settle(self, document):
+        state = documents.review(document)
+        for item in state["issues"]:
+            if item["level"] in {"warning", "blocking"} and not item["resolution"]:
+                documents.resolve_issue(self.owner, document, item["id"], "Checked against the printed plan.")
+        document.refresh_from_db()
+        return documents.review(document)
+
+    def seating_ready(self, sheet=None, students=3):
+        sheet, expected = sheet or seating_sheet()
+        users = [self.student(e["roll"], e["name"]) for e in expected[:students]]
+        document = self.upload("seating", [("plan.pdf", sheet.pdf()), ("plan.xlsx", sheet.xlsx())])
+        documents.set_context(
+            self.owner,
+            document,
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+        )
+        document.refresh_from_db()
+        return document, expected, users
+
+    # seating ------------------------------------------------------------------------------------
+
+    def test_pdf_and_sheet_together_agree_and_differences_block(self):
+        document, _, _ = self.seating_ready()
+        self.assertEqual(document.result["compared_with"], "pdf")
+        self.assertNotIn("formats_differ", codes(document.result))
+        sheet, expected = seating_sheet()
+        changed, _ = seating_sheet()
+        block = next(b for b in changed.blocks if expected[5]["roll"] in b.text)
+        block.text = block.text.replace(expected[5]["roll"], "E25B078123")
+        other = self.upload("seating", [("plan.pdf", sheet.pdf()), ("plan.xlsx", changed.xlsx())])
+        self.assertIn("formats_differ", codes(other.result, "blocking"))
+
+    def test_publication_reaches_exactly_the_matched_students(self):
+        document, expected, users = self.seating_ready()
+        inactive = self.student(expected[3]["roll"], expected[3]["name"], active=False)
+        self.student("E25B070000", "Unrelated Student")
+        state = documents.review(document)
+        self.assertIn("not_in_portal", codes(state))
+        self.assertIn("inactive", codes(state))
+        with self.assertRaisesMessage(ValidationError, "Resolve every blocking issue"):
+            documents.publish(self.owner, document, state["fingerprint"])
+        state = self.settle(document)
+        with self.assertRaisesMessage(ValidationError, "changed after you reviewed"):
+            documents.publish(self.owner, document, "0" * 64)
+        documents.publish(self.owner, document, state["fingerprint"])
+        document.refresh_from_db()
+        self.assertEqual(document.status, "published")
+        revision = document.revisions.get()
+        notified = set(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True))
+        self.assertEqual(notified, {u.pk for u in users})
+        self.assertNotIn(inactive.pk, notified)
+        self.assertEqual(Seat.objects.filter(document=document).count(), 3)
+        self.assertNotIn(expected[0]["roll"], revision.body)  # the public notice names nobody
+        self.assertNotIn(expected[0]["name"], revision.body)
+        lines = documents.personal_lines(revision, users[0])
+        self.assertEqual(lines[0], f"Your seat: Room 901 · {expected[0]['position']}")
+        self.assertIn("09:30–12:30", lines[1])
+        self.assertEqual(documents.my_seats(users[1])[0]["position"], expected[1]["position"])
+        self.assertEqual(Outbox.objects.filter(recipient__revision=revision).count(), 3)
+        call_command("deliver_notifications", verbosity=0)
+        sent = {m.to[0]: m.body for m in mail.outbox}
+        self.assertIn(f"Your seat: Room 901 · {expected[0]['position']}", sent[users[0].email])
+        self.assertNotIn(expected[1]["position"], sent[users[0].email])
+
+    def test_corrections_are_audited_and_replace_static_issues(self):
+        sheet, expected = seating_sheet()
+        block = next(b for b in sheet.blocks if expected[0]["roll"] in b.text)
+        block.text = block.text.replace(expected[0]["roll"], expected[1]["roll"])  # a duplicated roll
+        document, _, _ = self.seating_ready((sheet, expected))
+        state = documents.review(document)
+        dupes = [i for i in state["issues"] if i["code"] == "duplicate_roll"]
+        self.assertEqual(len(dupes), 2)
+        key = next(r["key"] for r in state["rows"] if r["position"] == expected[0]["position"])
+        with self.assertRaises(ValidationError):
+            documents.edit_row(self.owner, document, key, {"roll": expected[0]["roll"]}, "")
+        documents.edit_row(
+            self.owner, document, key, {"roll": expected[0]["roll"]}, "Printed plan shows the right roll"
+        )
+        document.refresh_from_db()
+        state = documents.review(document)
+        self.assertNotIn("duplicate_roll", codes(state))
+        row = next(r for r in state["rows"] if r["key"] == key)
+        self.assertEqual((row["roll"], row["edited"]), (expected[0]["roll"], ["roll"]))
+        documents.exclude_row(self.owner, document, key, "Student sits the exam elsewhere")
+        document.refresh_from_db()
+        self.assertTrue(next(r for r in documents.review(document)["rows"] if r["key"] == key)["excluded"])
+        self.assertTrue(self.owner.audit_set.filter(action="document.edit").exists())
+
+    def test_new_version_notifies_only_moved_or_removed_students(self):
+        document, expected, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        moved, _ = seating_sheet()
+        a = next(b for b in moved.blocks if expected[0]["roll"] in b.text)
+        c = next(b for b in moved.blocks if expected[1]["roll"] in b.text)
+        a.text, c.text = c.text, a.text  # two students swap seats
+        document.refresh_from_db()
+        newer = self.upload("seating", [("plan.pdf", moved.pdf())], replaces=document)
+        documents.set_context(
+            self.owner,
+            newer,
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+        )
+        newer.refresh_from_db()
+        self.assertEqual(documents.plan(newer)["changed"], 2)
+        documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
+        newer.refresh_from_db()
+        revision = newer.revisions.get()
+        self.assertEqual(revision.item_id, document.revisions.get().item_id)
+        self.assertEqual(
+            set(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True)),
+            {users[0].pk, users[1].pk},
+        )
+        self.assertEqual(documents.my_seats(users[0])[0]["position"], expected[1]["position"])
+        self.assertEqual(len(documents.my_seats(users[0])), 1)  # the replaced plan no longer shows
+
+    def test_permissions_and_private_paths(self):
+        document, _, users = self.seating_ready()
+        with self.assertRaises(PermissionDenied):
+            documents.create(self.publisher, "seating", "x", [SimpleUploadedFile("a.pdf", b"%PDF-")])
+        publisher = Client()
+        publisher.force_login(self.publisher)
+        self.assertEqual(publisher.get("/api/documents").status_code, 403)
+        self.assertEqual(publisher.get(f"/api/documents/{document.pk}").status_code, 403)
+        source = document.result["upload"]
+        self.assertEqual(publisher.get(f"/api/documents/{document.pk}/source/{source}").status_code, 403)
+        self.assertEqual(publisher.get(f"/api/files/{source}").status_code, 403)
+        student = Client()
+        student.force_login(users[0])
+        self.assertEqual(student.get(f"/api/documents/{document.pk}").status_code, 403)
+        role = Role.objects.create(name="Exam office", rank=5, capabilities=["documents.import"])
+        Assignment.objects.create(
+            user=self.publisher,
+            role=role,
+            scope=Scope.objects.get(pk=1),
+            assigned_by=self.owner,
+            reason="Synthetic",
+        )
+        self.assertEqual(publisher.get(f"/api/documents/{document.pk}").status_code, 200)
+        response = publisher.get(f"/api/documents/{document.pk}/source/{source}")
+        self.assertEqual((response.status_code, response["Cache-Control"]), (200, "private, no-store"))
+        anonymous = Client()
+        self.assertIn(anonymous.get("/api/my-schedule").status_code, {401, 403})
+
+    def test_api_review_round_trip(self):
+        document, _, _ = self.seating_ready()
+        client = Client()
+        client.force_login(self.owner)
+        body = client.get(f"/api/documents/{document.pk}").json()
+        self.assertEqual(body["status"], "review")
+        self.assertEqual(len(body["rows"]), len(seating_sheet()[1]))
+        self.assertEqual(body["plan"]["students"], 3)
+        target = next(i for i in body["issues"] if i["level"] == "warning")
+        reply = client.post(
+            f"/api/documents/{document.pk}/resolve",
+            {"issue": target["id"], "reason": ""},
+            content_type="application/json",
+        )
+        self.assertEqual(reply.status_code, 200, reply.content)
+        self.assertTrue(next(i for i in reply.json()["issues"] if i["id"] == target["id"])["resolution"])
+        reply = client.post(
+            f"/api/documents/{document.pk}/publish",
+            {"fingerprint": body["fingerprint"]},
+            content_type="application/json",
+        )
+        self.assertEqual(reply.status_code, 400)
+
+    # timetable ----------------------------------------------------------------------------------
+
+    def timetable_ready(self, sheet=None):
+        sheet, _ = sheet or timetable_sheet()
+        document = self.upload("timetable", [("tt.xlsx", sheet.xlsx())], title="Sem 3 timetable")
+        documents.set_context(self.owner, document, {"category": self.timetable_category.pk})
+        document.refresh_from_db()
+        return document
+
+    def test_timetable_labels_map_by_name_and_alias(self):
+        document = self.timetable_ready()
+        mapping = documents.review(document)["mapping"]
+        self.assertEqual(mapping["batch"]["gauss batch"]["id"], self.batches["Gauss"][0].pk)
+        self.assertEqual(
+            mapping["group"]["noether batch/field"]["id"], self.batches["Noether"][1]["Field"].pk
+        )
+        renamed, _ = timetable_sheet()
+        for block in renamed.blocks:
+            if block.text == "Gauss Batch":
+                block.text = "G-Section"
+        other = self.timetable_ready((renamed, None))
+        self.assertIn("unmapped_batch_g section", codes(documents.review(other), "blocking"))
+        documents.map_label(self.owner, other, "batch", "g section", self.batches["Gauss"][0].pk)
+        other.refresh_from_db()
+        self.assertEqual(
+            documents.review(other)["mapping"]["batch"]["g section"]["id"], self.batches["Gauss"][0].pk
+        )
+        self.assertTrue(LabelAlias.objects.filter(kind="batch", label="g section").exists())
+
+    def test_timetable_publication_targets_lab_groups(self):
+        prime = self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        ring = self.student("E25B070102", "Ring Student", "Noether", "Ring")
+        document = self.timetable_ready()
+        state = self.settle(document)
+        documents.publish(self.owner, document, state["fingerprint"])
+        self.assertEqual(ClassSession.objects.filter(document=document).count(), 9)
+        self.assertEqual(document.revisions.count(), 2)
+        week = datetime.date(2026, 11, 2)
+        mine = documents.my_sessions(prime, week)["sessions"]
+        theirs = documents.my_sessions(ring, week)["sessions"]
+        self.assertIn("Stats", [s["subject"] for s in mine])
+        self.assertNotIn("Stats", [s["subject"] for s in theirs])
+        self.assertIn("GEO", [s["subject"] for s in theirs])
+        self.assertIn("Contest", [s["subject"] for s in mine])
+        self.assertIn("Contest", [s["subject"] for s in theirs])
+        local = lambda v: datetime.datetime.fromisoformat(v).astimezone(documents.zone()).strftime("%a %H:%M")  # noqa: E731
+        nt = next(s for s in theirs if s["subject"] == "Number Theory" and s["kind"] == "Tutorial")
+        self.assertEqual((local(nt["starts"]), local(nt["ends"])), ("Mon 12:00", "Mon 14:00"))
+        revision = document.revisions.filter(item__area__scope__batch=self.batches["Gauss"][0]).get()
+        self.assertTrue(Recipient.objects.filter(revision=revision, user=prime).exists())
+        self.assertFalse(Recipient.objects.filter(revision=revision, user=ring).exists())
+        self.assertTrue(any("Stats Lab" in line for line in documents.personal_lines(revision, prime)))
+
+    def test_timetable_new_version_notifies_only_changed_batches(self):
+        self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        document = self.timetable_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        changed, _ = timetable_sheet()
+        for block in changed.blocks:
+            if block.text.startswith("GEO Lab"):
+                block.text = "GEO Lab\n(Ring = 607)"  # a room change for Noether only
+        document.refresh_from_db()
+        newer = self.upload(
+            "timetable", [("tt.xlsx", changed.xlsx())], title="Sem 3 timetable", replaces=document
+        )
+        documents.set_context(self.owner, newer, {"category": self.timetable_category.pk})
+        newer.refresh_from_db()
+        self.assertEqual(documents.plan(newer)["notify_batches"], 1)
+        documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
+        self.assertEqual(
+            list(newer.revisions.values_list("item__area__scope__batch__name", flat=True)), ["Noether"]
+        )
+
+    def test_changing_the_documents_week_needs_acknowledging(self):
+        document = self.timetable_ready()
+        self.assertNotIn("week_changed", codes(documents.review(document)))
+        documents.set_context(self.owner, document, {"week_start": "2026-12-21"})
+        document.refresh_from_db()
+        first = next(i for i in documents.review(document)["issues"] if i["code"] == "week_changed")
+        self.assertEqual(first["level"], "warning")
+        self.assertIn("2026-11-02", first["message"])
+        documents.resolve_issue(self.owner, document, first["id"], "")
+        documents.set_context(self.owner, document, {"week_start": "2026-12-28"})
+        document.refresh_from_db()
+        again = next(i for i in documents.review(document)["issues"] if i["code"] == "week_changed")
+        self.assertIsNone(again["resolution"])  # a different week must be acknowledged again
+
+    def test_edits_that_double_book_a_group_block(self):
+        document = self.timetable_ready()
+        state = documents.review(document)
+        stats = next(r for r in state["rows"] if r["subject"] == "Stats")
+        documents.edit_row(self.owner, document, stats["key"], {"start": "09:00", "end": "10:00"}, "Moved")
+        document.refresh_from_db()
+        self.assertIn("double_booked", codes(documents.review(document), "blocking"))
+
+    def test_calendar_sync_reports_itself_off_without_configuration(self):
+        client = Client()
+        client.force_login(self.owner)
+        body = client.get("/api/calendar/status").json()
+        self.assertFalse(body["configured"])
+        self.assertIn("GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE", body["detail"])
+
+
+class FakeCalendar:
+    """Just enough of the Google Calendar API to check what the connector asks for."""
+
+    def __init__(self):
+        self.calendars, self.events, self.acl, self.lists, self.calls, self.fail = (
+            {},
+            {},
+            set(),
+            set(),
+            [],
+            [],
+        )
+        self.lose_next_create = False
+
+    def __call__(self, request):
+        import base64
+        import json as jsonlib
+
+        import httpx
+
+        if request.url.host == "oauth2.googleapis.com":
+            assertion = dict(x.split("=", 1) for x in request.content.decode().split("&"))["assertion"]
+            payload = assertion.split(".")[1]
+            claims = jsonlib.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            return httpx.Response(200, json={"access_token": "as:" + claims["sub"], "expires_in": 3600})
+        who = request.headers["Authorization"].removeprefix("Bearer as:")
+        path = request.url.path.removeprefix("/calendar/v3/")
+        self.calls.append((request.method, path, who))
+        if self.fail:
+            return httpx.Response(self.fail.pop(0), json={"error": {"errors": [{"reason": "backendError"}]}})
+        parts = path.split("/")
+        body = jsonlib.loads(request.content) if request.content else {}
+        if path == "calendars":
+            cid = f"cal{len(self.calendars) + 1}@group.calendar.google.com"
+            self.calendars[cid] = body
+            return httpx.Response(200, json={"id": cid})
+        if path == "users/me/calendarList":
+            self.lists.add((who, body["id"]))
+            return httpx.Response(200, json={"id": body["id"]})
+        calendar = who if parts[1] == "primary" else parts[1]
+        if parts[2] == "acl":
+            if request.method == "POST":
+                self.acl.add((calendar, body["scope"]["value"]))
+                return httpx.Response(200, json={"id": "user:" + body["scope"]["value"]})
+            self.acl.discard((calendar, parts[3].removeprefix("user:")))
+            return httpx.Response(204)
+        if len(parts) == 3 and request.method == "GET":
+            wanted = request.url.params["privateExtendedProperty"].split("=", 1)[1]
+            items = [
+                {"id": eid}
+                for (cal, eid), e in self.events.items()
+                if cal == calendar and e["extendedProperties"]["private"]["portal"] == wanted
+            ]
+            return httpx.Response(200, json={"items": items})
+        if len(parts) == 3:
+            eid = f"ev{len(self.events) + 1}"
+            self.events[(calendar, eid)] = body
+            if self.lose_next_create:  # Google made it but the answer never arrived
+                self.lose_next_create = False
+                return httpx.Response(503, json={"error": {"errors": [{"reason": "backendError"}]}})
+            return httpx.Response(200, json={"id": eid})
+        key = (calendar, parts[3])
+        if key not in self.events:
+            return httpx.Response(404, json={"error": {"errors": [{"reason": "notFound"}]}})
+        if request.method == "DELETE":
+            del self.events[key]
+            return httpx.Response(204)
+        self.events[key] = body
+        return httpx.Response(200, json={"id": parts[3]})
+
+
+class CalendarSyncTests(DocumentFlowTests):
+    """Runs the document flow's helpers with calendar sync configured against FakeCalendar."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        super().setUpClass()
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+        cls.keydir = tempfile.TemporaryDirectory()
+        cls.keyfile = f"{cls.keydir.name}/synthetic-service-account.json"
+        with open(cls.keyfile, "w") as out:
+            json.dump(
+                {
+                    "type": "service_account",
+                    "client_email": "sync@synthetic.iam.example",
+                    "private_key": pem.decode(),
+                    "private_key_id": "synthetic",
+                },
+                out,
+            )
+        cls.settings_override = override_settings(
+            GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=cls.keyfile,
+            GOOGLE_CALENDAR_OWNER="timetable@example.edu",
+            GOOGLE_CALENDAR_DOMAIN="example.edu",
+        )
+        cls.settings_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.settings_override.disable()
+        cls.keydir.cleanup()
+        super().tearDownClass()
+
+    def setUp(self):
+        import httpx
+
+        super().setUp()
+        self.google = FakeCalendar()
+        google_calendar.transport = httpx.MockTransport(self.google)
+        google_calendar._tokens.clear()
+        self.addCleanup(setattr, google_calendar, "transport", None)
+
+    def drain(self, limit=500):
+        done = 0
+        while done < limit and google_calendar.process_one():
+            done += 1
+        return done
+
+    # The inherited flow tests run here too, now with sync configured. These add the calendar checks.
+
+    def test_class_calendars_are_shared_once_and_events_are_not_duplicated(self):
+        prime = self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        ring = self.student("E25B070102", "Ring Student", "Noether", "Ring")
+        outsider = self.student("E25B070103", "Other Domain", "Noether", "Ring")
+        outsider.email = "other@example.invalid"
+        outsider.save()
+        document = self.timetable_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        groups = LabGroup.objects.filter(batch__in=[b for b, _ in self.batches.values()])
+        self.assertEqual(CalendarShare.objects.count(), groups.count())
+        self.google.lose_next_create = True
+        self.drain()
+        self.assertEqual(
+            CalendarEvent.objects.exclude(status="synced").count(), 1
+        )  # the lost create waits to retry
+        CalendarEvent.objects.update(next_attempt=timezone.now())
+        self.drain()
+        self.assertFalse(CalendarEvent.objects.exclude(status="synced").exists())
+        self.assertEqual(len(self.google.calendars), groups.count())
+        expected_events = sum(
+            len(set(s.lab_groups.all()) | set(LabGroup.objects.filter(batch__in=s.batches.all())))
+            for s in ClassSession.objects.filter(document=document)
+        )
+        self.assertEqual(len(self.google.events), expected_events)  # the lost create was found, not repeated
+        prime_cal = CalendarShare.objects.get(lab_group__name="Prime").calendar_id
+        ring_cal = CalendarShare.objects.get(lab_group__name="Ring").calendar_id
+        self.assertIn((prime_cal, prime.email), self.google.acl)
+        self.assertIn((prime.email, prime_cal), self.google.lists)
+        self.assertNotIn((prime_cal, ring.email), self.google.acl)
+        self.assertNotIn((ring_cal, outsider.email), self.google.acl)
+        stats = [
+            e
+            for (cal, _), e in self.google.events.items()
+            if cal == prime_cal and e["summary"] == "Stats Lab"
+        ]
+        self.assertEqual(stats[0]["location"], "Room 605, 606")
+        self.assertEqual(stats[0]["start"]["timeZone"], "Asia/Kolkata")
+        calls = len(self.google.calls)
+        CalendarEvent.objects.update(status="queued", next_attempt=timezone.now())
+        self.drain()
+        self.assertFalse([c for c in self.google.calls[calls:] if c[0] in {"POST", "PUT", "DELETE"}])
+
+    def test_exam_events_follow_new_versions_and_failures_are_reported(self):
+        document, expected, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        self.drain()
+        mine = [e for (cal, _), e in self.google.events.items() if cal == users[0].email]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["location"], "Room 901")
+        self.assertIn(expected[0]["position"], mine[0]["description"])
+        moved, _ = seating_sheet()
+        a = next(b for b in moved.blocks if expected[0]["roll"] in b.text)
+        c = next(b for b in moved.blocks if expected[1]["roll"] in b.text)
+        a.text, c.text = c.text, a.text
+        document.refresh_from_db()
+        newer = self.upload("seating", [("plan.pdf", moved.pdf())], replaces=document)
+        documents.set_context(
+            self.owner,
+            newer,
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+        )
+        newer.refresh_from_db()
+        documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
+        self.google.fail = [503, 403]
+        self.drain()
+        self.drain()
+        failed = CalendarEvent.objects.filter(status="failed")
+        self.assertEqual(failed.count(), 1)
+        self.assertEqual(google_calendar.status()["failures"], ["Google answered 403 (backendError)."])
+        self.assertEqual(google_calendar.retry_failed(), 1)
+        CalendarEvent.objects.update(next_attempt=timezone.now())
+        self.drain()
+        self.assertFalse(CalendarEvent.objects.exclude(status="synced").exists())
+        mine = [e for (cal, _), e in self.google.events.items() if cal == users[0].email]
+        self.assertEqual(len(mine), 1)  # the old version's event was deleted, the new one made
+        self.assertIn(expected[1]["position"], mine[0]["description"])
+        client = Client()
+        client.force_login(self.owner)
+        self.assertTrue(client.get("/api/calendar/status").json()["configured"])
+        publisher = Client()
+        publisher.force_login(self.publisher)
+        self.assertEqual(publisher.get("/api/calendar/status").status_code, 403)
+
+    def test_calendar_sync_reports_itself_off_without_configuration(self):
+        with override_settings(GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=""):
+            super().test_calendar_sync_reports_itself_off_without_configuration()

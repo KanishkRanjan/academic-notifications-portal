@@ -116,6 +116,10 @@ CSRF_COOKIE_SAMESITE = "Lax"
 
 # Academic date ranges follow the college calendar, independently of UTC storage.
 ACADEMIC_TIME_ZONE = os.environ.get("ACADEMIC_TIME_ZONE", "Asia/Kolkata")
+# Google Calendar sync (docs/CALENDAR.md). Off unless all three are set.
+GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE = os.environ.get("GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE", "")
+GOOGLE_CALENDAR_OWNER = os.environ.get("GOOGLE_CALENDAR_OWNER", "")
+GOOGLE_CALENDAR_DOMAIN = os.environ.get("GOOGLE_CALENDAR_DOMAIN", "")
 
 # Recovery links use configuration, never the incoming Host header.
 ACCOUNT_PUBLIC_ORIGIN = os.environ.get("ACCOUNT_PUBLIC_ORIGIN", "http://127.0.0.1:3100")

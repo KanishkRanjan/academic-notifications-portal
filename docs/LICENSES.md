@@ -15,6 +15,11 @@ The portal source is publicly visible. No open-source license has been selected 
 | caniuse-lite browser compatibility data | CC-BY-4.0 attribution obligations |
 | psycopg and binary wheel | LGPL-3.0 with upstream exceptions; retain LGPL texts and comply with redistribution obligations for the unmodified dynamic dependency |
 | Pillow, cryptography, HTTPX, Gunicorn, python-dotenv | Their installed notices are retained in the inventory bundle |
+| pdfplumber, pdfminer.six (seating plan and timetable reading) | MIT |
+| pypdfium2 (pulled in by pdfplumber) | BSD-3-Clause and Apache-2.0, with the bundled PDFium build's own dependency licenses retained in the inventory |
+| openpyxl (sheet reading) | MIT |
+| google-auth (Calendar service-account signing) | Apache-2.0 |
+| ReportLab (development only: builds synthetic test PDFs; not installed in production images) | BSD |
 
 Using the separate psycopg library does not automatically require publishing the application's source. It does require respecting the library's own license, notices, replacement rights and any applicable source offer when redistributing binaries. Do not describe the entire dependency tree as MIT or waive these conditions.
 

@@ -603,3 +603,112 @@ class MeetJob(models.Model):
     next_attempt = models.DateTimeField(default=timezone.now)
     started = models.DateTimeField(null=True)
     error = models.CharField(max_length=300, blank=True)
+
+
+class DocumentImport(models.Model):
+    """An uploaded exam seating plan or weekly timetable, read, reviewed and then published."""
+
+    KINDS = [("seating", "Exam seating plan"), ("timetable", "Weekly timetable")]
+    STATES = ["scanning", "review", "failed", "published", "discarded"]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=12, choices=KINDS)
+    title = models.CharField(max_length=200)
+    author = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="document_imports")
+    created = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=12, choices=[(x, x) for x in STATES], default="scanning")
+    error = models.CharField(max_length=300, blank=True)
+    parser_version = models.CharField(max_length=10, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    edits = models.JSONField(default=dict, blank=True)
+    excluded = models.JSONField(default=dict, blank=True)
+    resolved = models.JSONField(default=dict, blank=True)
+    context = models.JSONField(default=dict, blank=True)
+    replaces = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="replacements"
+    )
+    published_at = models.DateTimeField(null=True, blank=True)
+    published_by = models.ForeignKey(
+        USER, null=True, blank=True, on_delete=models.PROTECT, related_name="published_documents"
+    )
+    revisions = models.ManyToManyField(Revision, blank=True, related_name="documents")
+
+
+class DocumentFile(models.Model):
+    document = models.ForeignKey(DocumentImport, on_delete=models.PROTECT, related_name="files")
+    upload = models.OneToOneField(Upload, on_delete=models.PROTECT, related_name="document_file")
+
+
+class LabelAlias(models.Model):
+    """A label written in a document, mapped once to a portal record and reused on later imports."""
+
+    kind = models.CharField(max_length=10, choices=[(x, x) for x in ["batch", "group", "subject"]])
+    label = models.CharField(max_length=120)
+    batch = models.ForeignKey(Batch, null=True, blank=True, on_delete=models.CASCADE)
+    lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.CASCADE)
+    subject = models.ForeignKey(Subject, null=True, blank=True, on_delete=models.CASCADE)
+    updated_by = models.ForeignKey(USER, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["kind", "label"], name="unique_label_alias")]
+
+
+class Seat(models.Model):
+    document = models.ForeignKey(DocumentImport, on_delete=models.PROTECT, related_name="seats")
+    student = models.ForeignKey(Student, on_delete=models.PROTECT)
+    room = models.CharField(max_length=40)
+    position = models.CharField(max_length=200)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["document", "student"], name="unique_document_seat")]
+
+
+class ClassSession(models.Model):
+    document = models.ForeignKey(DocumentImport, on_delete=models.PROTECT, related_name="sessions")
+    key = models.CharField(max_length=20)
+    starts = models.DateTimeField()
+    ends = models.DateTimeField()
+    subject_label = models.CharField(max_length=120)
+    subject = models.ForeignKey(Subject, null=True, blank=True, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=20)
+    rooms = models.JSONField(default=list, blank=True)
+    batches = models.ManyToManyField(Batch, blank=True)
+    lab_groups = models.ManyToManyField(LabGroup, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(ends__gt=models.F("starts")), name="class_session_positive"),
+            models.UniqueConstraint(fields=["document", "key"], name="unique_document_session"),
+        ]
+
+
+class CalendarEvent(models.Model):
+    """One Google Calendar event the portal owns, kept in step with a seat or class session."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    calendar = models.CharField(max_length=200)
+    owner = models.ForeignKey(USER, null=True, blank=True, on_delete=models.CASCADE)
+    seat = models.ForeignKey(Seat, null=True, blank=True, on_delete=models.CASCADE)
+    session = models.ForeignKey(ClassSession, null=True, blank=True, on_delete=models.CASCADE)
+    lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.CASCADE)
+    google_id = models.CharField(max_length=200, blank=True)
+    fingerprint = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=12, default="queued")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    error = models.CharField(max_length=300, blank=True)
+    deleted = models.BooleanField(default=False)
+
+
+class CalendarShare(models.Model):
+    """A lab group's class calendar, and which members it is shared with."""
+
+    lab_group = models.OneToOneField(LabGroup, on_delete=models.CASCADE)
+    calendar_id = models.CharField(max_length=200, blank=True)
+    shared_with = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=12, default="queued")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    error = models.CharField(max_length=300, blank=True)

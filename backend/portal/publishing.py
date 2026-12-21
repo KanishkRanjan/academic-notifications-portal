@@ -216,7 +216,12 @@ def write_revision(actor, data, item=None):
 
 
 @transaction.atomic
-def transition(actor, revision, action):
+def transition(actor, revision, action, targets=None):
+    """Move a revision through review and publication.
+
+    `targets` maps user ids to batch ids. It replaces the area audience for publications that reach
+    named students only, such as an exam seating plan; the area still decides who may publish.
+    """
     lock_portal()
     revision = Revision.objects.select_for_update().select_related("item__area__category").get(pk=revision.pk)
     require_content(actor, action, revision.item.area, revision.item.kind)
@@ -261,7 +266,7 @@ def transition(actor, revision, action):
         revision.state, revision.published_at = "published", timezone.now()
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         revision.fingerprint = fingerprint(revision)
-        targets = audience(revision.item.area.scope)
+        targets = audience(revision.item.area.scope) if targets is None else targets
         for user_id, batch_id in targets.items():
             preference = Preference.objects.filter(
                 user_id=user_id, category=revision.item.area.category
