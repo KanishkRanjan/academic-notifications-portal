@@ -76,21 +76,57 @@ def matches(path: str, patterns: list[str]) -> bool:
     return False
 
 
+LIST_KEYS = ("depends_on", "touches")
+KEY_RE = re.compile(r"^[a-z][a-z_]*$")
+
+
 def parse_task(text: str, name: str) -> dict:
+    """Read a task's front matter. Lists may be inline ([a, b]) or one "- item" per line.
+
+    Anything else stops with the file and line, so a task is never silently misread.
+    """
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---" or "---" not in [s.strip() for s in lines[1:]]:
         raise SystemExit(f"{name}: missing front matter.")
     end = [s.strip() for s in lines[1:]].index("---") + 1
     meta: dict = {}
-    for line in lines[1:end]:
-        if not line.strip() or line.lstrip().startswith("#"):
+    open_list: tuple[str, int] | None = None
+
+    def close(key_line: tuple[str, int] | None) -> None:
+        if key_line and not meta[key_line[0]]:
+            raise SystemExit(
+                f"{name}:{key_line[1]}: {key_line[0]} has no items; write {key_line[0]}: [] for an empty list."
+            )
+
+    for number, line in enumerate(lines[1:end], start=2):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        key, _, value = line.partition(":")
-        value = value.strip()
+        if stripped == "-" or stripped.startswith("- "):
+            item = stripped[1:].strip().strip("\"'")
+            if open_list is None:
+                raise SystemExit(f"{name}:{number}: list item outside a list key: {stripped}")
+            if not item:
+                raise SystemExit(f"{name}:{number}: empty list item.")
+            meta[open_list[0]].append(item)
+            continue
+        close(open_list)
+        open_list = None
+        key, colon, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if line[:1].isspace() or not colon or not KEY_RE.match(key):
+            raise SystemExit(f"{name}:{number}: cannot read this front matter line: {stripped}")
+        if key in meta:
+            raise SystemExit(f"{name}:{number}: {key} appears twice.")
         if value.startswith("[") and value.endswith("]"):
-            meta[key.strip()] = [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+            meta[key] = [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+        elif key in LIST_KEYS and not value:
+            meta[key], open_list = [], (key, number)
+        elif key in LIST_KEYS:
+            raise SystemExit(f"{name}:{number}: {key} must be a list, such as {key}: [a, b].")
         else:
-            meta[key.strip()] = value.strip("\"'")
+            meta[key] = value.strip("\"'")
+    close(open_list)
     for key in ("id", "title", "lane", "status"):
         if not meta.get(key):
             raise SystemExit(f"{name}: front matter needs '{key}'.")
@@ -313,8 +349,15 @@ def cmd_release(args) -> None:
             print(f"Removed worktree {path}. The lane database is kept.")
 
 
+def uncommitted_files() -> list[str]:
+    """Staged, unstaged and untracked files, so a check before committing sees the real work."""
+    changed = git("diff", "--name-only", "--diff-filter=ACMRD", "HEAD").splitlines()
+    return changed + git("ls-files", "--others", "--exclude-standard").splitlines()
+
+
 def changed_files(base: str) -> list[str]:
-    return git("diff", "--name-only", "--diff-filter=ACMRD", f"{base}...HEAD").splitlines()
+    committed = git("diff", "--name-only", "--diff-filter=ACMRD", f"{base}...HEAD").splitlines()
+    return sorted(set(committed) | set(uncommitted_files()))
 
 
 def cmd_check(args) -> None:
@@ -351,6 +394,12 @@ def cmd_check(args) -> None:
     added = git(
         "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD", "--", "backend/portal/migrations"
     ).splitlines()
+    added += [
+        f
+        for f in git("ls-files", "--others", "--exclude-standard", "--", "backend/portal/migrations").splitlines()
+        + git("diff", "--name-only", "--cached", "--diff-filter=A", "--", "backend/portal/migrations").splitlines()
+        if f not in added
+    ]
     for name in added:
         number = Path(name).name[:4]
         if number in base_numbers:
