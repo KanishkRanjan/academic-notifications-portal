@@ -2,7 +2,7 @@
 
 import re
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from rest_framework import serializers
 
@@ -33,9 +33,9 @@ def allowed_email(email, category, state=None):
 
 @transaction.atomic
 def save(actor, data):
-    if not access.is_owner(actor):
-        raise PermissionDenied("Only the Super Admin can change allowed email domains.")
+    access.require_global(actor, "accounts.domains")
     state = access.lock_portal()
+    before = {"student_domains": state.student_domains, "management_domains": state.management_domains}
     for key in ("student_domains", "management_domains"):
         domains = sorted({item.casefold().strip() for item in data[key]})
         if any(
@@ -47,7 +47,21 @@ def save(actor, data):
             raise ValidationError("Enter exact email domains, such as adypu.edu.in.")
         setattr(state, key, domains)
     if not allowed_email(actor.email, "management", state):
-        raise ValidationError("Keep the Super Admin's email domain enabled.")
+        raise ValidationError("Keep your own email domain enabled for Management accounts.")
+    if state.owner and not allowed_email(state.owner.email, "management", state):
+        raise ValidationError("Keep the portal owner's email domain enabled for Management accounts.")
     state.save(update_fields=["student_domains", "management_domains"])
-    access.audit(actor, "accounts.domains", "portal", data["reason"])
+    access.audit(
+        actor,
+        "accounts.domains",
+        "portal",
+        data["reason"],
+        {
+            "before": before,
+            "after": {
+                "student_domains": state.student_domains,
+                "management_domains": state.management_domains,
+            },
+        },
+    )
     return state

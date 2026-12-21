@@ -52,7 +52,7 @@ export function AcademicAdmin({
       {
         id: "accounts",
         label: "Account access",
-        allowed: can("accounts.recover") || !!session.user?.super_admin,
+        allowed: can("accounts.recover") || can("accounts.domains"),
       },
       {
         id: "students",
@@ -135,7 +135,7 @@ export function AcademicAdmin({
           ) : current === "accounts" ? (
             <AccountAccess
               data={data}
-              canConfigure={!!session.user?.super_admin}
+              canConfigure={can("accounts.domains")}
               canRecover={can("accounts.recover")}
             />
           ) : current === "students" ? (

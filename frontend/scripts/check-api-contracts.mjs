@@ -116,9 +116,20 @@ for (const poll of controls.polls)
   await request("reports/poll/" + poll.id, management.pollReportSchema);
 for (const area of controls.areas)
   await request("management/areas/" + area.id, management.controlsSchema);
+const roles = await request("roles", management.rolesSchema);
+await request("audit", management.auditSchema);
+for (const role of roles.roles)
+  await request(`roles/${role.id}/impact`, management.impactSchema, {
+    capabilities: role.capabilities,
+  });
+if (roles.users[0] && roles.areas[0])
+  await request(
+    `permissions?area=${roles.areas[0].id}&user=${roles.users[0].id}`,
+    management.explainSchema,
+  );
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, onboarding, meetings, Google configuration, forms and polls.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, forms and polls.",
 );

@@ -58,7 +58,6 @@ from .models import (
     RosterOperation,
     Upload,
     Meeting,
-    Audit,
     Outbox,
 )
 
@@ -264,6 +263,7 @@ def handle(request, route):
             raise PermissionDenied("Your management roles require Google sign-in.")
     if route == "session" and method == "GET":
         user = request.user
+        resolver = access.Resolver(user)
         return Response(
             {
                 "csrf": get_token(request._request),
@@ -280,8 +280,8 @@ def handle(request, route):
                 if user.is_authenticated
                 else None,
                 "google_signin": student_signin.configured(),
-                "can_manage_announcement_topics": "announcement.topics.manage"
-                in access.resolve(user, scope=Scope())["permissions"],
+                "can_manage_announcement_topics": "categories.manage"
+                in resolver.resolve(scope=Scope())["permissions"],
                 "announcement_topics": [
                     {"id": topic, "label": label} for topic, label in announcement_topics(request).items()
                 ],
@@ -299,7 +299,7 @@ def handle(request, route):
                         "scope_path": a.scope.picker_path(),
                         "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
-                        "permissions": access.resolve(user, a)["permissions"],
+                        "permissions": resolver.resolve(a)["permissions"],
                     }
                     for a in Area.objects.select_related(
                         "scope__batch__year",
@@ -490,8 +490,7 @@ def handle(request, route):
         update_session_auth_hash(request, user)
         return Response({"ok": True})
     if route == "account-domains" and method in {"GET", "POST"}:
-        if not access.is_owner(request.user):
-            raise PermissionDenied("Only the Super Admin manages email domains.")
+        access.require_global(request.user, "accounts.domains")
         if method == "POST":
             parsed = account_domains.DomainSettingsInput(data=data)
             parsed.is_valid(raise_exception=True)
@@ -805,29 +804,7 @@ def handle(request, route):
         return Response({"ok": True})
     if route == "area-sync" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
-        # Removing category restrictions can otherwise grant the manager their own denied permissions.
-        if not access.resolve(request.user, area)["bypass"]:
-            raise PermissionDenied(
-                "Changing category synchronization requires college-wide Administrator capability."
-            )
-        if type(data.get("synced")) is not bool:
-            raise ValidationError("Choose synchronized or independent permissions.")
-        reason = text(data, "reason", 500)
-        with transaction.atomic():
-            access.lock_portal()
-            area = Area.objects.select_for_update().get(pk=area.pk)
-            if area.synced and not data["synced"]:
-                from .models import Overwrite
-
-                Overwrite.objects.filter(area=area).delete()
-                for overwrite in Overwrite.objects.filter(category=area.category, area=None):
-                    overwrite.pk = None
-                    overwrite.area = area
-                    overwrite.category = None
-                    overwrite.save()
-            area.synced = data["synced"]
-            area.save(update_fields=["synced"])
-            access.audit(request.user, "area.sync", area.pk, reason)
+        access.set_area_sync(request.user, area, data.get("synced"), data.get("reason"))
         return Response({"ok": True})
     if route == "recipient-exemption" and method == "POST":
         reason = text(data, "reason", 500)
@@ -844,38 +821,25 @@ def handle(request, route):
             request.user, get_object_or_404(Outbox, pk=number(data.get("outbox_id"))), reason
         )
         return Response({"ok": True})
-    if route == "roles":
-        access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
-        if method == "GET":
-            return Response(
-                {
-                    "roles": list(
-                        Role.objects.values("id", "name", "rank", "capabilities", "google_required")
-                    ),
-                    "capabilities": sorted(access.CAPABILITIES),
-                    "scopes": [
-                        {"id": scope.pk, "name": scope.name, "path": scope.picker_path()}
-                        for scope in Scope.objects.select_related(
-                            "batch__year", "batch__period", "year", "period"
-                        )
-                    ],
-                    "users": list(
-                        User.objects.filter(is_active=True, student__isnull=True).values(
-                            "id", "username", "first_name", "last_name"
-                        )
-                    ),
-                    "assignments": list(
-                        Assignment.objects.filter(revoked_at=None, user__student__isnull=True).values(
-                            "id", "user_id", "role_id", "scope_id", "starts", "ends"
-                        )
-                    ),
-                }
-            )
+    if route == "roles" and method == "GET":
+        return Response(management_views.role_overview(request.user))
+    if route == "roles" and method == "POST":
         role = access.save_role(request.user, data, data.get("id"))
         return Response({"id": role.pk})
+    if len(parts) == 3 and parts[0] == "roles" and parts[1].isdecimal() and method == "POST":
+        role = get_object_or_404(Role, pk=int(parts[1]), archived_at=None)
+        if parts[2] == "move":
+            access.move_role(request.user, role, data.get("direction"), data.get("reason"))
+            return Response({"ok": True})
+        if parts[2] == "delete":
+            access.delete_role(request.user, role, data.get("reason"))
+            return Response({"ok": True})
+        if parts[2] == "impact":
+            return Response(access.role_impact(request.user, role, data.get("capabilities")))
+        raise Http404
     if route == "assignments/revoke" and method == "POST":
         assignment = get_object_or_404(Assignment, pk=number(data.get("id")))
-        access.revoke_assignment(request.user, assignment, text(data, "reason", 500))
+        access.revoke_assignment(request.user, assignment, data.get("reason"))
         return Response({"ok": True})
     if route == "assignments" and method == "POST":
         values = {
@@ -886,12 +850,12 @@ def handle(request, route):
         result = access.assign_role(request.user, values)
         return Response({"id": result.pk})
     if route == "permissions" and method == "GET":
-        area = get_object_or_404(Area, pk=request.query_params.get("area"))
-        target = request.user
-        if request.query_params.get("user"):
-            access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
-            target = get_object_or_404(User, pk=request.query_params["user"])
-        return Response(access.resolve(target, area))
+        area_id, user_id = request.query_params.get("area", ""), request.query_params.get("user", "")
+        if not area_id.isdecimal() or (user_id and not user_id.isdecimal()):
+            raise ValidationError("Choose a person and an area.")
+        area = get_object_or_404(Area, pk=int(area_id))
+        target = get_object_or_404(User, pk=int(user_id)) if user_id else request.user
+        return Response(management_views.explain(request.user, target, area))
     if route == "overwrites" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
         result = access.set_overwrite(
@@ -1030,15 +994,7 @@ def handle(request, route):
             )
         return Response(reports)
     if route == "audit" and method == "GET":
-        if not access.is_owner(request.user):
-            raise PermissionDenied("Only the portal owner can inspect the global audit log.")
-        return Response(
-            list(
-                Audit.objects.order_by("-pk").values(
-                    "id", "actor__username", "action", "target", "reason", "at"
-                )[:200]
-            )
-        )
+        return Response(management_views.audit_log(request.user))
     if len(parts) == 3 and parts[0] == "export" and method == "GET":
         if parts[1] == "views":
             if not parts[2].isdecimal():

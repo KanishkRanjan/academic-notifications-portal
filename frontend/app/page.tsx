@@ -68,7 +68,8 @@ import {
 import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
-import { Workspace, AccessManager, Preferences } from "../components/manage";
+import { Workspace, Preferences } from "../components/manage";
+import { RolesManager } from "../components/roles";
 
 import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
@@ -607,7 +608,9 @@ export default function Portal() {
                 Reports & controls
               </a>
             )}
-            {can("roles.manage") && (
+            {(can("roles.manage") ||
+              can("roles.assign") ||
+              can("audit.read")) && (
               <a
                 className="nav-item"
                 aria-current={view === "access" && !detail ? "page" : undefined}
@@ -1185,7 +1188,7 @@ export default function Portal() {
                   }}
                 />
               )}
-              {view === "access" && session && <AccessManager />}
+              {view === "access" && session && <RolesManager />}
               {view === "roster" && session && (
                 <AcademicAdmin
                   session={session}

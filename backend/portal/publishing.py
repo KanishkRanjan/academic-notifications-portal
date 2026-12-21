@@ -124,7 +124,7 @@ def validate_links(links):
 
 @transaction.atomic
 def create_announcement_topic(actor, label):
-    require(actor, "announcement.topics.manage", scope=Scope())
+    require(actor, "categories.manage", scope=Scope())
     lock_portal()
     slug = slugify(label, allow_unicode=True)
     if not slug:

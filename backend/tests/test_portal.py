@@ -629,8 +629,19 @@ class PortalTests(TestCase):
                     "scope_id": 1,
                     "name": "Extra owner",
                     "rank": 1,
-                    "capabilities": ["administrator"],
+                    "capabilities": ["portal.owner"],
                     "reason": "Invalid capability",
+                },
+            )
+        with self.assertRaises(PermissionDenied):
+            access.save_role(
+                self.publisher,
+                {
+                    "scope_id": 1,
+                    "name": "Self-made administrator",
+                    "rank": 1,
+                    "capabilities": ["administrator"],
+                    "reason": "Only the owner may grant Administrator",
                 },
             )
         with self.assertRaises(PermissionDenied):
@@ -821,7 +832,9 @@ class PortalTests(TestCase):
         self.assertFalse(access.content_allowed(self.publisher, "write", self.area, "general"))
         self.assertTrue(Assignment.objects.filter(pk=assignment.pk).exists())
         response = self.client_for(self.owner).get("/api/roles").json()
-        self.assertNotIn(assignment.pk, [a["id"] for a in response["assignments"]])
+        history = {a["id"]: a for a in response["assignments"]}
+        self.assertEqual(history[assignment.pk]["status"], "removed")
+        self.assertEqual(response["roles"][0]["members"], 0)
 
     def test_form_titles_are_saved_per_version(self):
         version = FormVersion.objects.first()
