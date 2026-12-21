@@ -21,7 +21,10 @@ def exception_handler(exc, context):
 
         return Response({"detail": messages(exc.detail)}, status=400)
     if isinstance(exc, ValidationError):
-        return Response({"detail": exc.messages}, status=400)
+        body = {"detail": exc.messages}
+        if hasattr(exc, "error_dict"):
+            body["fields"] = exc.message_dict
+        return Response(body, status=400)
     if isinstance(exc, (PermissionDenied, Http404)):
         return Response(
             {"detail": str(exc) or "Not permitted."}, status=403 if isinstance(exc, PermissionDenied) else 404

@@ -149,11 +149,24 @@ export const pollSchema = z.object({
 });
 export type Poll = z.infer<typeof pollSchema>;
 let csrf = "";
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly fields: Record<string, string[]> = {},
+  ) {
+    super(message);
+  }
+}
 function apiError(raw: unknown, fallback: string) {
   const parsed = z
-    .object({ detail: z.union([z.string(), z.array(z.string())]) })
+    .object({
+      detail: z.union([z.string(), z.array(z.string())]),
+      fields: z.record(z.string(), z.array(z.string())).optional(),
+    })
     .safeParse(raw);
-  return new Error(parsed.success ? String(parsed.data.detail) : fallback);
+  return parsed.success
+    ? new ApiError(String(parsed.data.detail), parsed.data.fields)
+    : new ApiError(fallback);
 }
 
 export async function api<T>(

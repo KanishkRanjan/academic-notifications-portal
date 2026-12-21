@@ -381,3 +381,131 @@ class RoleTests(TestCase):
         migration.restore_capabilities(apps, editor)
         role.refresh_from_db()
         self.assertIn("announcement.topics.manage", role.capabilities)
+
+    def test_timed_assignments_use_college_time_and_grant_only_while_active(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        role = Role.objects.create(name="Exam cell", rank=1, capabilities=["content.write"])
+        person = User.objects.create_user(username="exam.cell", email="exam.cell@example.invalid")
+        local = (timezone.now() + timedelta(days=2)).astimezone(ZoneInfo("Asia/Kolkata"))
+        starts = local.replace(second=0, microsecond=0, tzinfo=None).isoformat(timespec="minutes")
+        response = self.post(
+            self.owner,
+            "assignments",
+            {
+                "user_id": person.pk,
+                "role_id": role.pk,
+                "scope_id": 1,
+                "starts": starts,
+                "reason": "Exam week",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        assignment = Assignment.objects.get(pk=response.json()["id"])
+        self.assertEqual(
+            assignment.starts, datetime.fromisoformat(starts).replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+        )
+        self.assertNotIn("content.write", access.resolve(person, self.area)["permissions"])
+        roles = self.client_for(self.owner).get("/api/roles").json()
+        self.assertEqual(roles["time_zone"], "Asia/Kolkata")
+        row = next(a for a in roles["assignments"] if a["id"] == assignment.pk)
+        self.assertEqual(row["status"], "scheduled")
+        checker = (
+            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+        )
+        self.assertNotIn("content.write", checker["permissions"])
+        self.assertEqual(
+            [(a["role"], a["status"]) for a in checker["not_counted"]], [("Exam cell", "scheduled")]
+        )
+
+        Assignment.objects.filter(pk=assignment.pk).update(starts=timezone.now() - timedelta(hours=1))
+        self.assertIn("content.write", access.resolve(person, self.area)["permissions"])
+        checker = (
+            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+        )
+        self.assertEqual(checker["not_counted"], [])
+
+        Assignment.objects.filter(pk=assignment.pk).update(ends=timezone.now() - timedelta(minutes=1))
+        self.assertNotIn("content.write", access.resolve(person, self.area)["permissions"])
+        row = next(
+            a
+            for a in self.client_for(self.owner).get("/api/roles").json()["assignments"]
+            if a["id"] == assignment.pk
+        )
+        self.assertEqual(row["status"], "ended")
+        checker = (
+            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+        )
+        self.assertEqual([a["status"] for a in checker["not_counted"]], ["ended"])
+
+    def test_invalid_assignment_ranges_return_field_errors(self):
+        role = Role.objects.create(name="Coordinator", rank=1, capabilities=["content.write"])
+        person = User.objects.create_user(username="coordinator", email="coordinator@example.invalid")
+        base = {"user_id": person.pk, "role_id": role.pk, "scope_id": 1, "reason": "Semester"}
+        future = timezone.now() + timedelta(days=5)
+        cases = [
+            (
+                {"starts": future.isoformat(), "ends": (future - timedelta(hours=1)).isoformat()},
+                "ends",
+                "after",
+            ),
+            ({"starts": future.isoformat(), "ends": future.isoformat()}, "ends", "after"),
+            ({"ends": (timezone.now() - timedelta(days=1)).isoformat()}, "ends", "future"),
+            ({"starts": "next Tuesday"}, "starts", "valid date"),
+            ({"ends": "2027-13-40T25:00"}, "ends", "valid date"),
+        ]
+        for values, field, words in cases:
+            with self.subTest(values=values):
+                response = self.post(self.owner, "assignments", {**base, **values})
+                self.assertEqual(response.status_code, 400)
+                body = response.json()
+                self.assertEqual(list(body["fields"]), [field])
+                self.assertIn(words, body["fields"][field][0])
+        self.assertFalse(Assignment.objects.filter(user=person).exists())
+
+    def test_scheduled_assignments_can_be_revoked_and_guards_still_apply(self):
+        role = Role.objects.create(name="Semester lead", rank=1, capabilities=["content.write"])
+        person = User.objects.create_user(username="semester.lead", email="lead@example.invalid")
+        starts = (timezone.now() + timedelta(days=7)).isoformat()
+        created = self.post(
+            self.owner,
+            "assignments",
+            {
+                "user_id": person.pk,
+                "role_id": role.pk,
+                "scope_id": 1,
+                "starts": starts,
+                "reason": "Next term",
+            },
+        )
+        self.assertEqual(created.status_code, 200)
+        revoked = self.post(
+            self.owner, "assignments/revoke", {"id": created.json()["id"], "reason": "Plans changed"}
+        )
+        self.assertEqual(revoked.status_code, 200)
+        assignment = Assignment.objects.get(pk=created.json()["id"])
+        self.assertIsNotNone(assignment.revoked_at)
+        self.assertEqual(access.assignment_status(assignment), "removed")
+        self.assertTrue(Audit.objects.filter(action="role.revoke", target=str(assignment.pk)).exists())
+
+        assigner, _ = self.person("assigner", ["roles.assign"], rank=5)
+        own = self.post(
+            assigner,
+            "assignments",
+            {"user_id": assigner.pk, "role_id": role.pk, "scope_id": 1, "starts": starts, "reason": "Self"},
+        )
+        self.assertEqual(own.status_code, 403)
+        higher = Role.objects.create(name="Above assigner", rank=50, capabilities=["content.write"])
+        above = self.post(
+            assigner,
+            "assignments",
+            {
+                "user_id": person.pk,
+                "role_id": higher.pk,
+                "scope_id": 1,
+                "starts": starts,
+                "reason": "Escalate",
+            },
+        )
+        self.assertEqual(above.status_code, 403)

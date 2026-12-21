@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { api, dateLabel, okSchema } from "../lib/api";
+import { ApiError, api, dateLabel, okSchema } from "../lib/api";
 import {
   auditSchema,
   explainSchema,
@@ -80,18 +80,23 @@ function sameDraft(a: Draft, b: Draft) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function isoOrNull(value: string) {
-  return value ? new Date(value).toISOString() : null;
-}
-
-function dateTimeLabel(value: string) {
+function dateTimeLabel(value: string, timeZone?: string) {
   return new Date(value).toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    timeZone,
   });
+}
+
+function zoneName(timeZone: string) {
+  return (
+    new Intl.DateTimeFormat("en-IN", { timeZone, timeZoneName: "short" })
+      .formatToParts(new Date())
+      .find((part) => part.type === "timeZoneName")?.value ?? timeZone
+  );
 }
 
 export function useCatalogue(catalogue: CatalogueEntry[]) {
@@ -805,8 +810,10 @@ function AssignDialog({
   const [ends, setEnds] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
   const assignable = data.roles.filter((r) => r.can_assign);
+  const zone = zoneName(data.time_zone);
   return (
     <Dialog heading="assign-role-heading" onDismiss={onClose}>
       <h2 id="assign-role-heading">Add a role to someone</h2>
@@ -814,19 +821,23 @@ function AssignDialog({
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          setError("");
+          setFieldErrors({});
           try {
             await api("assignments", z.object({ id: z.number() }), {
               user_id: user,
               role_id: roleId,
               scope_id: scope,
-              starts: isoOrNull(starts),
-              ends: isoOrNull(ends),
+              starts: starts || null,
+              ends: ends || null,
               reason,
             });
             await refresh();
             onClose();
           } catch (err) {
-            setError(errorText(err));
+            const fields = err instanceof ApiError ? err.fields : {};
+            setFieldErrors(fields);
+            if (!fields.starts && !fields.ends) setError(errorText(err));
           } finally {
             setBusy(false);
           }
@@ -863,22 +874,36 @@ function AssignDialog({
         />
         <div className="two-fields">
           <label className="field">
-            Starts
+            Starts ({zone})
             <input
               type="datetime-local"
               value={starts}
+              aria-invalid={Boolean(fieldErrors.starts)}
+              aria-describedby="assign-starts-note"
               onChange={(e) => setStarts(e.target.value)}
             />
-            <span className="muted small">Leave empty to start now.</span>
+            <span
+              id="assign-starts-note"
+              className={fieldErrors.starts ? "error small" : "muted small"}
+            >
+              {fieldErrors.starts?.join(" ") ?? "Leave empty to start now."}
+            </span>
           </label>
           <label className="field">
-            Ends
+            Ends ({zone})
             <input
               type="datetime-local"
               value={ends}
+              aria-invalid={Boolean(fieldErrors.ends)}
+              aria-describedby="assign-ends-note"
               onChange={(e) => setEnds(e.target.value)}
             />
-            <span className="muted small">Leave empty for no end.</span>
+            <span
+              id="assign-ends-note"
+              className={fieldErrors.ends ? "error small" : "muted small"}
+            >
+              {fieldErrors.ends?.join(" ") ?? "Leave empty for no end."}
+            </span>
           </label>
         </div>
         <label className="field">
@@ -1025,9 +1050,9 @@ function AssignmentTable({
                 <td>
                   {a.scope}
                   <div className="muted small nowrap">
-                    {dateLabel(a.starts)}
+                    {dateTimeLabel(a.starts, data.time_zone)}
                     {" – "}
-                    {a.ends ? dateLabel(a.ends) : "no end"}
+                    {a.ends ? dateTimeLabel(a.ends, data.time_zone) : "no end"}
                   </div>
                 </td>
                 <td>
@@ -1296,6 +1321,21 @@ function CheckerTab({ data }: { data: RolesData }) {
                 </li>
               ))}
             </ol>
+          )}
+          {result.not_counted.length > 0 && (
+            <div className="notice">
+              <strong>Not counted right now</strong>
+              <ul>
+                {result.not_counted.map((a) => (
+                  <li key={`${a.role}-${a.scope}-${a.starts}`}>
+                    {a.role} · {a.scope}:{" "}
+                    {a.status === "scheduled"
+                      ? `scheduled, starts ${dateTimeLabel(a.starts, data.time_zone)}`
+                      : `ended ${dateTimeLabel(a.ends ?? a.starts, data.time_zone)}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           <p className="muted small">
             {result.synced
