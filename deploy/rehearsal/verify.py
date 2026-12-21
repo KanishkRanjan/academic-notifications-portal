@@ -43,8 +43,8 @@ assert any(post["title"] == "Restore rehearsal" for post in json.loads(request("
 assert request(f"/api/files/{ids['public']}") == b"%PDF-1.4 public rehearsal"
 request(f"/api/files/{ids['private']}", expected=403)
 csrf = json.loads(request("/api/session"))["csrf"]
-request("/api/login", {"username": "student", "password": "rehearsal-student-only-password"}, csrf)
+request("/api/login", {"username": "owner", "password": "rehearsal-owner-only-password"}, csrf)
 assert any(cookie.name == "sessionid" and cookie.secure for cookie in cookies)
 assert request(f"/api/files/{ids['private']}") == b"%PDF-1.4 private rehearsal"
-assert any(form["receipt"] == ids["receipt"] for form in json.loads(request("/api/forms")))
-print("HTTPS, secure login, static assets, public/private upload bytes and form receipt verified.")
+assert ids["receipt"] in request(f"/api/export/form/{ids['version']}").decode()
+print("HTTPS, secure login, static assets, public/private upload bytes and form response verified.")
