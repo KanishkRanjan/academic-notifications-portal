@@ -9,9 +9,10 @@ from portal import files, forms, publishing
 from portal.models import Area, Form, FormVersion
 
 owner = User.objects.get(username="owner")
+# Students sign in with Google only, so the gateway login check uses a management account.
+owner.set_password("rehearsal-owner-only-password")
+owner.save(update_fields=["password"])
 student = User.objects.get(username="student")
-student.set_password("rehearsal-student-only-password")
-student.save(update_fields=["password"])
 area = Area.objects.get(name="General")
 post = publishing.write_revision(
     owner,
@@ -37,4 +38,13 @@ for upload in (public, private):
     upload.save(update_fields=["scan"])
 publishing.transition(owner, post, "publish")
 receipt = forms.submit(student, version, {"document": str(private.pk)})
-print(json.dumps({"public": str(public.pk), "private": str(private.pk), "receipt": str(receipt.pk)}))
+print(
+    json.dumps(
+        {
+            "public": str(public.pk),
+            "private": str(private.pk),
+            "receipt": str(receipt.pk),
+            "version": version.pk,
+        }
+    )
+)

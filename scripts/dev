@@ -12,16 +12,33 @@ os.chdir(root)
 if __import__("sys").platform == "darwin":
     if not str(root).startswith("/Volumes/Shared/") or not os.path.ismount("/Volumes/Shared"):
         raise SystemExit("Use mounted /Volumes/Shared for development.")
+settings = {}
+if (root / ".env").exists():
+    for line in (root / ".env").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not line.lstrip().startswith("#"):
+            settings[key.strip()] = value.strip()
+# Lane worktrees set their own ports in .env (scripts/agent env); the main checkout uses 8100/3100.
+backend = os.environ.get("PORTAL_BACKEND_PORT") or settings.get("PORTAL_BACKEND_PORT") or "8100"
+frontend = os.environ.get("PORTAL_FRONTEND_PORT") or settings.get("PORTAL_FRONTEND_PORT") or "3100"
+next_env = {**os.environ, "DJANGO_ORIGIN": f"http://127.0.0.1:{backend}"}
 processes = []
 try:
     processes.append(
         subprocess.Popen(
-            ["scripts/manage", "runserver", "127.0.0.1:8100", "--noreload"], start_new_session=True
+            ["scripts/manage", "runserver", f"127.0.0.1:{backend}", "--noreload"], start_new_session=True
         )
     )
-    processes.append(subprocess.Popen(["npm", "run", "dev"], cwd=root / "frontend", start_new_session=True))
+    processes.append(
+        subprocess.Popen(
+            ["node_modules/.bin/next", "dev", "--hostname", "127.0.0.1", "--port", frontend],
+            cwd=root / "frontend",
+            env=next_env,
+            start_new_session=True,
+        )
+    )
     processes.append(subprocess.Popen(["scripts/manage", "scan_uploads", "--watch"], start_new_session=True))
-    print("Campus: http://127.0.0.1:3100", flush=True)
+    print(f"Campus: http://127.0.0.1:{frontend}", flush=True)
     while all(p.poll() is None for p in processes):
         time.sleep(1)
 except KeyboardInterrupt:
