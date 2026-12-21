@@ -848,6 +848,131 @@ class PortalTests(TestCase):
         with self.assertRaises(ValidationError):
             forms.submit(self.student2, version, {"evidence": str(mine.pk)})
 
+    def scan_override_setup(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from portal.files import store
+        from portal.models import Assignment, Role
+
+        reader = User.objects.create_user(
+            username="alerts.reader",
+            email="alerts.reader@example.invalid",
+            first_name="Ari",
+            last_name="Reader",
+        )
+        alerts = Role.objects.create(name="Scan alerts", rank=1, capabilities=["files.scan.alerts"])
+        grant = Assignment.objects.create(
+            user=reader, role=alerts, scope=self.global_scope, assigned_by=self.owner, reason="Synthetic"
+        )
+        bystander = User.objects.create_user(username="no.alerts", email="no.alerts@example.invalid")
+        writers = Role.objects.create(name="Writers only", rank=1, capabilities=["content.write"])
+        Assignment.objects.create(
+            user=bystander, role=writers, scope=self.global_scope, assigned_by=self.owner, reason="Synthetic"
+        )
+        revision = publishing.write_revision(
+            self.owner,
+            {
+                "area": self.area,
+                "kind": "general",
+                "title": "Exam hall notice",
+                "body": "Read the attached plan.",
+                "summary": "Override test",
+            },
+        )
+        upload = store(
+            self.owner,
+            SimpleUploadedFile("hall-plan.pdf", b"%PDF-1.4 synthetic hall plan"),
+            revision=revision,
+            scan_override_reason="Scanner offline during the exam briefing",
+        )
+        return reader, grant, bystander, revision, upload
+
+    def test_scan_override_publication_queues_one_alert_per_holder(self):
+        from portal.models import ScanOverrideAlert
+
+        reader, _, bystander, revision, _ = self.scan_override_setup()
+        recipients_before = Recipient.objects.count()
+        publishing.transition(self.owner, revision, "publish")
+        alerts = ScanOverrideAlert.objects.filter(revision=revision)
+        holders = {a.user for a in alerts}
+        self.assertIn(reader, holders)
+        self.assertIn(self.owner, holders)
+        self.assertNotIn(bystander, holders)
+        self.assertNotIn(self.student, holders)
+        self.assertTrue(all(access.has_global(user, "files.scan.alerts") for user in holders))
+        self.assertTrue(all(a.published_by == self.owner for a in alerts))
+        self.assertFalse(Recipient.objects.filter(revision=revision, user__in=[reader, bystander]).exists())
+        self.assertGreater(Recipient.objects.count(), recipients_before)
+
+        count = alerts.count()
+        publishing.transition(self.owner, revision, "publish")
+        publishing.queue_scan_alerts(revision, self.owner)
+        self.assertEqual(ScanOverrideAlert.objects.filter(revision=revision).count(), count)
+
+        clean = self.create_revision(title="Ordinary notice")
+        publishing.transition(self.publisher, clean, "publish")
+        self.assertFalse(ScanOverrideAlert.objects.filter(revision=clean).exists())
+        entry = next(e for e in access.CATALOGUE if e["key"] == "files.scan.alerts")
+        self.assertTrue(entry["global_only"])
+        self.assertEqual(entry["label"], "Receive scan override alerts")
+
+    def test_scan_override_alert_email_names_the_decision_without_the_file(self):
+        from django.core import mail
+        from portal.models import ScanOverrideAlert
+
+        reader, _, _, revision, upload = self.scan_override_setup()
+        publishing.transition(self.owner, revision, "publish")
+        mail.outbox.clear()
+        call_command("deliver_notifications", verbosity=0)
+        message = next(m for m in mail.outbox if m.to == [reader.email])
+        self.assertEqual(message.subject, "Scan override published: Exam hall notice")
+        body = message.body
+        for expected in (
+            "hall-plan.pdf",
+            "Scanner offline during the exam briefing",
+            f"Published by: {self.owner.get_full_name() or self.owner.username} ({self.owner.username})",
+            f"Audience: {self.area.name} · {self.area.scope.name}",
+            f"/announcements?post={revision.item_id}",
+        ):
+            self.assertIn(expected, body)
+        self.assertEqual(message.attachments, [])
+        self.assertNotIn("/api/files", body)
+        self.assertNotIn(str(upload.pk), body)
+        self.assertNotIn("synthetic hall plan", body)
+        alert = ScanOverrideAlert.objects.get(revision=revision, user=reader)
+        self.assertEqual(alert.status, "sent")
+        self.assertIsNotNone(alert.sent_at)
+        self.assertFalse(
+            any(m.to == [self.student.email] and "Scan override" in m.subject for m in mail.outbox)
+        )
+
+    def test_scan_override_alert_skips_former_holders_and_retries_failures(self):
+        from unittest import mock
+        from django.core import mail
+        from portal.models import ScanOverrideAlert
+
+        reader, grant, _, revision, _ = self.scan_override_setup()
+        publishing.transition(self.owner, revision, "publish")
+        grant.revoked_at = timezone.now()
+        grant.save()
+        with mock.patch(
+            "portal.management.commands.deliver_notifications.send_mail", side_effect=OSError("down")
+        ):
+            call_command("deliver_notifications", verbosity=0)
+        skipped = ScanOverrideAlert.objects.get(revision=revision, user=reader)
+        self.assertEqual(skipped.status, "skipped")
+        self.assertIn("no longer holds", skipped.error)
+        failed = ScanOverrideAlert.objects.get(revision=revision, user=self.owner)
+        self.assertEqual((failed.status, failed.attempts), ("retry", 1))
+        self.assertGreater(failed.next_attempt, timezone.now())
+        self.assertIn("transport failed", failed.error)
+
+        ScanOverrideAlert.objects.filter(pk=failed.pk).update(next_attempt=timezone.now())
+        mail.outbox.clear()
+        call_command("deliver_notifications", verbosity=0)
+        failed.refresh_from_db()
+        self.assertEqual((failed.status, failed.attempts), ("sent", 2))
+        self.assertFalse(any(m.to == [reader.email] for m in mail.outbox))
+
     def test_category_rules_exemption_and_daily_reminders(self):
         c = self.client_for(self.owner)
         self.assertEqual(

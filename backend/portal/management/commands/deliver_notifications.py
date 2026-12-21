@@ -3,8 +3,9 @@ from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
-from portal.models import Outbox, DeliveryAttempt
-from portal.access import class_card_batch_id
+from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
+from portal.access import class_card_batch_id, has_global
+from portal.publishing import SCAN_ALERT, scan_alert_message
 from portal.documents import personal_lines
 
 
@@ -74,6 +75,48 @@ class Command(BaseCommand):
                     )
                 row.save()
                 DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
+        delivered += self.deliver_scan_alerts()
         self.stdout.write(
             f"{delivered} messages accepted by the configured transport. This does not confirm inbox arrival."
         )
+
+    def deliver_scan_alerts(self):
+        """Staff alerts for announcements published with an overridden attachment scan."""
+        delivered = 0
+        while True:
+            with transaction.atomic():
+                alert = (
+                    ScanOverrideAlert.objects.select_for_update(skip_locked=True)
+                    .filter(status__in=["queued", "retry"], next_attempt__lte=timezone.now())
+                    .select_related("user", "published_by", "revision__item__area__scope")
+                    .first()
+                )
+                if alert is None:
+                    return delivered
+                user = alert.user
+                skip = (
+                    "The account is inactive."
+                    if not user.is_active
+                    else "The account has no email address."
+                    if not user.email
+                    else "The person no longer holds Receive scan override alerts."
+                    if not has_global(user, SCAN_ALERT)
+                    else ""
+                )
+                if skip:
+                    alert.status, alert.error = "skipped", skip
+                    alert.save(update_fields=["status", "error"])
+                    continue
+                alert.attempts += 1
+                try:
+                    subject, body = scan_alert_message(alert)
+                    send_mail(subject, body, None, [user.email], fail_silently=False)
+                    alert.status, alert.error, alert.sent_at = "sent", "", timezone.now()
+                    delivered += 1
+                except Exception:
+                    alert.status = "failed" if alert.attempts >= 5 else "retry"
+                    alert.next_attempt = timezone.now() + timedelta(minutes=2**alert.attempts)
+                    alert.error = (
+                        "Email transport failed. Check provider logs without logging message contents."
+                    )
+                alert.save()
