@@ -3,12 +3,13 @@
 import { useId, useRef, useState, type RefObject } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { AcademicData } from "../lib/academic";
-import { areaLabel, type Session } from "../lib/api";
 
 export type PickerNode = {
   label: string;
   value?: string;
   summary?: string;
+  /** Muted text after the label, such as a student count. */
+  hint?: string;
   children?: PickerNode[];
 };
 
@@ -25,6 +26,8 @@ export function Picker({
   disabled = false,
   placeholder = "Choose…",
   triggerRef,
+  invalid = false,
+  describedBy,
 }: {
   label: string;
   nodes: PickerNode[];
@@ -34,6 +37,8 @@ export function Picker({
   disabled?: boolean;
   placeholder?: string;
   triggerRef?: RefObject<HTMLButtonElement | null>;
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   const id = useId();
   const defaultTrigger = useRef<HTMLButtonElement>(null);
@@ -48,6 +53,18 @@ export function Picker({
     .filter((node) => node.value && picked.has(node.value))
     .map((node) => node.summary ?? node.label)
     .join(", ");
+
+  /** Paths of every branch that contains a selected option, so opening shows the selection. */
+  function selectionPaths(items: PickerNode[], parent = ""): string[] {
+    return items.flatMap((node) => {
+      const path = parent + "/" + (node.value ?? node.label);
+      const children = node.children ?? [];
+      const inside = children
+        .flatMap(descendants)
+        .some((item) => item.value && picked.has(item.value));
+      return inside ? [path, ...selectionPaths(children, path)] : [];
+    });
+  }
 
   function close() {
     setOpen(false);
@@ -81,6 +98,8 @@ export function Picker({
     inherited = false,
     showAll = !search,
   ) {
+    // Leaves line up with siblings that have an expand button.
+    const aligned = items.some((item) => item.children?.length);
     return items.map((node) => {
       const path = parent + "/" + (node.value ?? node.label);
       const children = node.children ?? [];
@@ -90,6 +109,10 @@ export function Picker({
       if (!hasMatch) return null;
       const branchOpen = !!search || expanded.includes(path);
       const selected = !!node.value && picked.has(node.value);
+      const pickedInside = children
+        .flatMap(descendants)
+        .filter((item) => item.value && picked.has(item.value)).length;
+      const partly = !selected && !inherited && pickedInside > 0;
       return (
         <div key={path} className="picker-node">
           <div className="picker-row">
@@ -115,6 +138,9 @@ export function Picker({
                 )}
               </button>
             )}
+            {!children.length && aligned && (
+              <span className="picker-spacer" aria-hidden="true" />
+            )}
             {node.value ? (
               multiple ? (
                 <label className="picker-option">
@@ -122,9 +148,16 @@ export function Picker({
                     type="checkbox"
                     checked={selected || inherited}
                     disabled={inherited}
+                    aria-checked={partly ? "mixed" : selected || inherited}
+                    ref={(input) => {
+                      if (input) input.indeterminate = partly;
+                    }}
                     onChange={() => choose(node)}
                   />
-                  {node.label}
+                  <span className="picker-name">{node.label}</span>
+                  {node.hint && (
+                    <span className="picker-hint">{node.hint}</span>
+                  )}
                 </label>
               ) : (
                 <button
@@ -133,11 +166,17 @@ export function Picker({
                   aria-pressed={selected}
                   onClick={() => choose(node)}
                 >
-                  {node.label}
+                  <span className="picker-name">{node.label}</span>
+                  {node.hint && (
+                    <span className="picker-hint">{node.hint}</span>
+                  )}
                 </button>
               )
             ) : (
               <span className="picker-group-label">{node.label}</span>
+            )}
+            {!branchOpen && pickedInside > 0 && !selected && !inherited && (
+              <span className="picker-hint">{pickedInside} selected</span>
             )}
           </div>
           {branchOpen && children.length > 0 && (
@@ -175,9 +214,16 @@ export function Picker({
         aria-labelledby={`${id} ${id}-value`}
         aria-expanded={open && !disabled}
         aria-controls={id + "-options"}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         onClick={() => {
           if (open) close();
-          else setOpen(true);
+          else {
+            setExpanded((items) =>
+              Array.from(new Set([...items, ...selectionPaths(nodes)])),
+            );
+            setOpen(true);
+          }
         }}
       >
         <span id={id + "-value"}>{summary || placeholder}</span>
@@ -236,16 +282,6 @@ export function groupedOptions(
     level.push({ value: String(option.id), label: option.label });
   }
   return root;
-}
-
-export function areaOptions(areas: Session["areas"]) {
-  return groupedOptions(
-    areas.map((area) => ({
-      id: area.id,
-      label: areaLabel(area),
-      path: area.scope_path,
-    })),
-  );
 }
 
 export function academicOptions(

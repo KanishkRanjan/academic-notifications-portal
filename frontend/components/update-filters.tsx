@@ -106,7 +106,7 @@ export function UpdateFilters({
   const groupedAudience = kind === "general";
   const audienceKey = groupedAudience ? "audience" : "area";
   const audienceOptions = groupedAudience
-    ? Array.from(new Map(posts.map((post) => [post.scope_id, post.audience])))
+    ? Array.from(new Map(posts.map((post) => [post.scope_id, post.area_audience])))
     : areas
         .filter((area) => posts.some((post) => post.area_id === area.id))
         .map(

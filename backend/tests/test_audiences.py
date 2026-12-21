@@ -1,0 +1,298 @@
+"""Who receives content: one audience tree per kind, validated and resolved by Django."""
+
+import uuid
+from datetime import timedelta
+
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.test import Client, TestCase, override_settings
+from django.utils import timezone
+
+from portal import academic, audiences, publishing
+from portal.models import (
+    AdmissionCohort,
+    Area,
+    Assignment,
+    Batch,
+    ContentItem,
+    FormVersion,
+    LabGroup,
+    Meeting,
+    Membership,
+    Poll,
+    Recipient,
+    Role,
+    Scope,
+    Student,
+    Subject,
+)
+
+
+def keys(nodes):
+    found = []
+    for node in nodes:
+        if node["key"]:
+            found.append(node["key"])
+        found.extend(keys(node["children"]))
+    return found
+
+
+@override_settings(DEBUG=True)
+class AudienceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        cls.owner = User.objects.get(username="owner")
+        cls.publisher = User.objects.get(username="publisher")
+        cls.student = User.objects.get(username="student")
+        cls.student2 = User.objects.get(username="student2")
+        cls.batch_a = Membership.objects.get(student__user=cls.student).batch
+        cls.batch_b = Membership.objects.get(student__user=cls.student2).batch
+        cls.enigma = LabGroup.objects.create(batch=cls.batch_a, name="Enigma")
+        cls.lambda_lab = LabGroup.objects.create(batch=cls.batch_a, name="Lambda")
+        cohort = AdmissionCohort.objects.first()
+        cls.in_enigma, cls.in_lambda = [], []
+        for index, lab in enumerate([cls.enigma, cls.enigma, cls.lambda_lab]):
+            user = User.objects.create_user(
+                username=f"audience-student-{index}", email=f"a{index}@example.invalid"
+            )
+            student = Student.objects.create(user=user, registration=f"AUD-{index}", admission_cohort=cohort)
+            Membership.objects.create(
+                student=student, batch=cls.batch_a, lab_group=lab, starts=timezone.now() - timedelta(days=5)
+            )
+            (cls.in_enigma if lab == cls.enigma else cls.in_lambda).append(user)
+        period = cls.batch_a.period
+        cls.lab_offering = academic.create_offering(
+            cls.owner,
+            {
+                "subject": Subject.objects.create(code="AUD205", name="Audience Lab"),
+                "period": period,
+                "labs": [cls.enigma, cls.lambda_lab],
+            },
+        )
+        cls.batch_offering = academic.create_offering(
+            cls.owner,
+            {
+                "subject": Subject.objects.create(code="AUD201", name="Audience Structures"),
+                "period": period,
+                "batches": [cls.batch_a, cls.batch_b],
+            },
+        )
+
+    def post(self, user, route, data):
+        client = Client()
+        client.force_login(user)
+        return client.post(f"/api/{route}", data, content_type="application/json")
+
+    def get(self, user, route):
+        client = Client()
+        client.force_login(user)
+        return client.get(f"/api/{route}")
+
+    def news(self, **extra):
+        return {"kind": "general", "title": "Audience test", "body": "Body", "summary": "Test", **extra}
+
+    # Trees ---------------------------------------------------------------------------------------
+
+    def test_each_kind_offers_only_its_own_audiences(self):
+        subject = keys(audiences.tree(self.owner, "subject"))
+        self.assertIn(f"offering:{self.lab_offering.pk}", subject)
+        self.assertIn(f"offering:{self.lab_offering.pk}/lab:{self.enigma.pk}", subject)
+        self.assertIn(f"offering:{self.batch_offering.pk}/batch:{self.batch_b.pk}", subject)
+        self.assertTrue(all(k.startswith("offering:") for k in subject))
+
+        exam = keys(audiences.tree(self.owner, "exam"))
+        self.assertIn("college", exam)
+        self.assertIn(f"year:{self.batch_a.year_id}", exam)
+        self.assertIn(f"lab:{self.enigma.pk}", exam)
+        self.assertFalse(any(k.startswith("offering:") for k in exam))
+
+        form = keys(audiences.tree(self.owner, "form"))
+        self.assertIn("college", form)
+        self.assertIn(f"offering:{self.lab_offering.pk}", form)
+
+        timetable = audiences.tree(self.owner, "timetable")
+        self.assertEqual({k.split(":")[0] for k in keys(timetable)}, {"batch"})
+        self.assertIsNone(timetable[0]["key"])  # College-wide only groups the batches.
+
+        self.assertEqual(audiences.tree(self.student, "general"), [])
+
+    def test_counts_match_recipients(self):
+        tree = audiences.tree(self.owner, "subject")
+        lab = next(n for n in tree if n["key"] == f"offering:{self.lab_offering.pk}")
+        self.assertEqual(lab["count"], len(self.in_enigma) + len(self.in_lambda))
+        response = self.get(
+            self.owner,
+            f"audiences/count?kind=subject&key=offering:{self.lab_offering.pk}/lab:{self.enigma.pk}",
+        )
+        self.assertEqual(response.json(), {"count": len(self.in_enigma)})
+        self.assertEqual(self.get(self.student, "audiences/count?kind=general&key=college").status_code, 403)
+
+    def test_batch_writer_sees_and_uses_only_their_batch(self):
+        writer = User.objects.create_user(username="audience-batch-writer")
+        role = Role.objects.create(name="Audience batch writer", capabilities=["content.write"])
+        Assignment.objects.create(
+            user=writer,
+            role=role,
+            scope=Scope.objects.get(batch=self.batch_a),
+            assigned_by=self.owner,
+            reason="Test",
+        )
+        offered = keys(audiences.tree(writer, "general"))
+        self.assertEqual(
+            set(offered), {f"batch:{self.batch_a.pk}", f"lab:{self.enigma.pk}", f"lab:{self.lambda_lab.pk}"}
+        )
+        self.assertEqual(self.post(writer, "posts", self.news(audience=["college"])).status_code, 403)
+        self.assertEqual(
+            self.post(writer, "posts", self.news(audience=[f"batch:{self.batch_b.pk}"])).status_code, 403
+        )
+        response = self.post(
+            writer, "posts", self.news(audience=[f"lab:{self.enigma.pk}", f"lab:{self.lambda_lab.pk}"])
+        )
+        self.assertEqual(response.status_code, 201)
+        item = ContentItem.objects.get(pk=response.json()["id"])
+        self.assertEqual(item.area.scope.batch_id, self.batch_a.pk)  # Filed at the narrowest covering scope.
+
+    # Validation ----------------------------------------------------------------------------------
+
+    def test_audience_is_required_and_must_come_from_the_kind_tree(self):
+        for bad in (None, [], ["nowhere"], "college", [f"offering:{self.lab_offering.pk}"]):
+            with self.subTest(audience=bad):
+                response = self.post(self.publisher, "posts", self.news(audience=bad))
+                self.assertEqual(response.status_code, 400)
+        subject = {**self.news(audience=["college"]), "kind": "subject"}
+        self.assertEqual(self.post(self.publisher, "posts", subject).status_code, 400)
+        two = {
+            **self.news(audience=[f"batch:{self.batch_a.pk}", f"batch:{self.batch_b.pk}"]),
+            "kind": "timetable",
+        }
+        self.assertEqual(self.post(self.publisher, "posts", two).status_code, 400)
+        self.assertFalse(ContentItem.objects.filter(title="Audience test").exists())
+
+    def test_children_of_a_chosen_parent_are_collapsed(self):
+        chosen = audiences.plan(
+            self.owner,
+            "general",
+            [f"lab:{self.enigma.pk}", f"batch:{self.batch_a.pk}", f"year:{self.batch_a.year_id}"],
+        )
+        self.assertEqual(chosen.keys, [f"year:{self.batch_a.year_id}"])
+        self.assertEqual(
+            audiences.plan(self.owner, "general", ["college", f"batch:{self.batch_b.pk}"]).keys, ["college"]
+        )
+
+    def test_revision_keeps_its_post_audience(self):
+        response = self.post(self.publisher, "posts", self.news(audience=[f"batch:{self.batch_b.pk}"]))
+        item_id = response.json()["id"]
+        change = self.news(item_id=item_id, audience=["college"])
+        self.assertEqual(self.post(self.publisher, "posts", change).status_code, 400)
+        same = self.news(item_id=item_id)
+        self.assertEqual(self.post(self.publisher, "posts", same).status_code, 201)
+
+    # Recipients ----------------------------------------------------------------------------------
+
+    def test_subject_update_reaches_exactly_the_chosen_lab_group(self):
+        response = self.post(
+            self.publisher,
+            "posts",
+            {
+                **self.news(audience=[f"offering:{self.lab_offering.pk}/lab:{self.enigma.pk}"]),
+                "kind": "subject",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        revision = publishing.Revision.objects.get(pk=response.json()["revision_id"])
+        self.assertEqual(revision.item.area.scope.offering_id, self.lab_offering.pk)
+        publishing.transition(self.publisher, revision, "publish")
+        reached = set(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True))
+        self.assertEqual(reached, {u.pk for u in self.in_enigma})
+        self.assertIn("AUD205", revision.item.audience_label)
+
+    def test_several_batches_reach_each_student_once(self):
+        response = self.post(
+            self.publisher,
+            "posts",
+            {
+                **self.news(
+                    audience=[f"batch:{self.batch_a.pk}", f"batch:{self.batch_b.pk}", f"lab:{self.enigma.pk}"]
+                ),
+                "kind": "exam",
+            },
+        )
+        revision = publishing.Revision.objects.get(pk=response.json()["revision_id"])
+        publishing.transition(self.publisher, revision, "publish")
+        reached = list(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True))
+        expected = {self.student.pk, self.student2.pk, *(u.pk for u in self.in_enigma + self.in_lambda)}
+        self.assertEqual(sorted(reached), sorted(expected))
+        self.assertEqual(revision.item.area.category.name, "Examinations")
+
+    def test_forms_polls_and_meetings_choose_who_only(self):
+        lab_key = f"offering:{self.lab_offering.pk}/lab:{self.lambda_lab.pk}"
+        form = self.post(
+            self.owner,
+            "forms",
+            {
+                "title": "Audience form",
+                "audience": [lab_key],
+                "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+                "schema": {"fields": [{"id": "q", "type": "text", "label": "Question", "required": True}]},
+            },
+        )
+        self.assertEqual(form.status_code, 201, form.content)
+        version = FormVersion.objects.get(pk=form.json()["version_id"])
+        self.assertEqual(version.form.area.category.name, "General")
+        self.assertEqual(self.post(self.owner, f"forms/{version.pk}/publish", {}).status_code, 200)
+        self.assertEqual(set(version.audience.values_list("pk", flat=True)), {u.pk for u in self.in_lambda})
+
+        poll = self.post(
+            self.owner,
+            "polls",
+            {
+                "title": "Audience poll",
+                "audience": [f"batch:{self.batch_b.pk}"],
+                "mode": "identified",
+                "options": ["Yes", "No"],
+                "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+            },
+        )
+        self.assertEqual(poll.status_code, 201, poll.content)
+        self.assertEqual(list(Poll.objects.get(pk=poll.json()["id"]).audience.all()), [self.student2])
+
+        meeting = self.post(
+            self.owner,
+            "meetings",
+            {
+                "operation": str(uuid.uuid4()),
+                "title": "Audience meeting",
+                "audience": [f"lab:{self.enigma.pk}"],
+                "starts": (timezone.now() + timedelta(days=1)).isoformat(),
+                "mode": "link",
+                "join_uri": "https://meet.google.com/abc-defg-hij",
+            },
+        )
+        self.assertEqual(meeting.status_code, 200, meeting.content)
+        created = Meeting.objects.get(title="Audience meeting")
+        self.assertEqual(set(created.audience.values_list("pk", flat=True)), {u.pk for u in self.in_enigma})
+        self.assertEqual(
+            created.audience_label, f"Year {self.batch_a.year.number} · Batch {self.batch_a.name} · Enigma"
+        )
+        self.assertEqual(
+            self.post(
+                self.owner,
+                "polls",
+                {
+                    "title": "No audience",
+                    "mode": "identified",
+                    "options": ["A", "B"],
+                    "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+                },
+            ).status_code,
+            400,
+        )
+
+    def test_existing_records_keep_the_audience_of_their_area(self):
+        for item in ContentItem.objects.all():
+            self.assertEqual(item.audience_keys, [audiences.key_for_scope(item.area.scope)])
+        self.assertTrue(
+            Area.objects.filter(scope__year__isnull=False, category__name="Examinations").exists()
+        )
+        self.assertTrue(Batch.objects.exists())

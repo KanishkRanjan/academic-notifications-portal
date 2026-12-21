@@ -15,6 +15,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from . import (
+    audiences,
     access,
     publishing,
     roster,
@@ -137,7 +138,9 @@ def revision_data(revision, request, detail=False):
         "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,
-        "audience": item.area.scope.name,
+        "area_audience": item.area.scope.name,
+        "audience": item.audience_label,
+        "audience_keys": item.audience_keys,
         "category_id": item.area.category_id,
         "category": item.area.category.name,
         "author_id": revision.author_id,
@@ -209,7 +212,8 @@ def form_data(version, user):
         "number": version.number,
         "title": version.title or version.form.title,
         "area_id": version.form.area_id,
-        "audience": version.form.area.scope.name,
+        "audience": version.form.audience_label,
+        "audience_keys": version.form.audience_keys,
         "schema": version.schema,
         "published": version.published,
         "deadline": version.deadline.isoformat(),
@@ -227,7 +231,8 @@ def poll_data(poll, user):
         "id": poll.pk,
         "title": poll.title,
         "area_id": poll.area_id,
-        "audience": poll.area.scope.name,
+        "audience": poll.audience_label,
+        "audience_keys": poll.audience_keys,
         "options": poll.options,
         "mode": poll.mode,
         "deadline": poll.deadline.isoformat(),
@@ -301,11 +306,6 @@ def handle(request, route):
                         "name": a.name,
                         "scope": a.scope.name,
                         "scope_id": a.scope_id,
-                        "publishing_kind": publishing.audience_kind(a),
-                        "audience_year": a.scope.batch.year.number
-                        if a.scope.batch_id
-                        else (a.scope.year.number if a.scope.year_id else None),
-                        "audience_batch": a.scope.batch.name if a.scope.batch_id else None,
                         "scope_path": a.scope.picker_path(),
                         "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
@@ -642,11 +642,16 @@ def handle(request, route):
     if route == "announcement-topics" and method == "POST":
         topic = publishing.create_announcement_topic(request.user, text(data, "label", 60))
         return Response({"id": topic.slug, "label": topic.label}, status=201)
+    if route == "audiences" and method == "GET":
+        return Response(audiences.tree(request.user, request.query_params.get("kind", "")))
+    if route == "audiences/count" and method == "GET":
+        kind = request.query_params.get("kind", "")
+        if kind not in audiences.FAMILIES:
+            raise ValidationError({"kind": "Unknown audience kind."})
+        return Response({"count": audiences.count(request.user, kind, request.query_params.getlist("key"))})
     if route == "posts" and method == "POST":
-        area = get_object_or_404(Area, pk=number(data.get("area_id")))
         values = {
-            **data,
-            "area": area,
+            **{k: v for k, v in data.items() if k not in {"area", "area_id"}},
             "title": text(data, "title"),
             "body": text(data, "body", 50000),
             "summary": text(data, "summary", 500),
@@ -664,6 +669,8 @@ def handle(request, route):
             if type(values.get(field, False)) is not bool:
                 raise ValidationError("Flags must be boolean.")
         item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
+        if not item:
+            values["audience"] = data.get("audience")
         rev = publishing.write_revision(request.user, values, item)
         return Response({"id": rev.item_id, "revision_id": rev.pk}, status=201)
     if len(parts) == 3 and parts[0] == "revisions" and method == "POST":
@@ -699,15 +706,22 @@ def handle(request, route):
     if route == "forms" and method == "GET":
         return Response([form_data(v, request.user) for v in allowed_forms(request)])
     if route == "forms" and method == "POST":
-        area = area_for(request, data, "form.manage")
         schema = forms.validate_schema(data.get("schema"))
         with transaction.atomic():
             access.lock_portal()
-            form = (
-                get_object_or_404(Form, pk=number(data["form_id"]))
-                if data.get("form_id")
-                else Form.objects.create(title=text(data, "title"), area=area, author=request.user)
-            )
+            if data.get("form_id"):
+                form = get_object_or_404(Form, pk=number(data["form_id"]))
+                if data.get("audience") not in (None, form.audience_keys):
+                    raise ValidationError({"audience": "A new version keeps the form's audience."})
+            else:
+                chosen = audiences.plan(request.user, "form", data.get("audience"))
+                form = Form.objects.create(
+                    title=text(data, "title"),
+                    area=chosen.area,
+                    author=request.user,
+                    audience_keys=chosen.keys,
+                    audience_label=chosen.label,
+                )
             access.require(request.user, "form.manage", form.area)
             previous = form.versions.order_by("-number").first()
             version = FormVersion.objects.create(
@@ -730,7 +744,7 @@ def handle(request, route):
                 if not version.published:
                     if version.deadline <= timezone.now():
                         raise ValidationError("Choose a future deadline.")
-                    version.audience.set(publishing.audience(version.form.area.scope).keys())
+                    version.audience.set(audiences.recipients(version.form.audience_keys).keys())
                     version.published = True
                     version.save()
             return Response({"ok": True})
@@ -758,7 +772,7 @@ def handle(request, route):
             ]
         )
     if route == "polls" and method == "POST":
-        area = area_for(request, data, "poll.manage")
+        chosen = audiences.plan(request.user, "poll", data.get("audience"))
         options = data.get("options")
         if (
             data.get("mode") not in {"identified", "anonymous"}
@@ -775,15 +789,17 @@ def handle(request, route):
             access.lock_portal()
             poll = Poll.objects.create(
                 title=text(data, "title"),
-                area=area,
+                area=chosen.area,
                 author=request.user,
+                audience_keys=chosen.keys,
+                audience_label=chosen.label,
                 mode=data["mode"],
                 options=options,
                 deadline=deadline,
                 opened=True,
                 threshold=5,
             )
-            poll.audience.set(publishing.audience(area.scope).keys())
+            poll.audience.set(audiences.recipients(chosen.keys).keys())
         return Response({"id": poll.pk}, status=201)
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])

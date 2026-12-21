@@ -25,6 +25,14 @@ from portal.models import (
 )
 
 
+def audience(area_id):
+    """The audience keys of an area's scope, as the publishing API now expects."""
+    from portal.audiences import key_for_scope
+    from portal.models import Area
+
+    return [key_for_scope(Area.objects.get(pk=area_id).scope)]
+
+
 class ProviderFixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -200,7 +208,7 @@ class MeetConnectorTests(TestCase):
             {
                 "operation": str(operation or uuid.uuid4()),
                 "title": "Synthetic viva",
-                "area_id": self.area.pk,
+                "audience": audience(self.area.pk),
                 "starts": timezone.now().isoformat(),
                 "mode": mode,
                 "join_uri": "" if mode == "create" else "https://meet.google.com/abc-defg-hij",
@@ -309,7 +317,7 @@ class MeetConnectorTests(TestCase):
         values = {
             "operation": str(operation),
             "title": "Private viva",
-            "area_id": self.area.pk,
+            "audience": audience(self.area.pk),
             "starts": timezone.now().isoformat(),
             "mode": "link",
             "join_uri": "https://meet.google.com/abc-defg-hij",

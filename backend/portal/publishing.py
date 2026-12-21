@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
+from . import audiences
 from .access import audit, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
@@ -25,18 +26,6 @@ from .models import (
 
 
 NOTICE_KINDS = ("policy", "exam")
-AUDIENCE_CATEGORIES = {"General": "general", "Policies": "policy", "Examinations": "exam"}
-
-
-def audience_kind(area):
-    scope = area.scope
-    if scope.period_id or scope.offering_id:
-        return None
-    if scope.batch_id:
-        today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-        if not scope.batch.period.starts <= today <= scope.batch.period.ends:
-            return None
-    return AUDIENCE_CATEGORIES.get(area.category.name)
 
 
 def audience(scope, at=None):
@@ -140,11 +129,22 @@ def create_announcement_topic(actor, label):
 @transaction.atomic
 def write_revision(actor, data, item=None):
     lock_portal()
-    area = item.area if item else data["area"]
     kind = item.kind if item else data["kind"]
+    if item:
+        area, keys, label = item.area, item.audience_keys, item.audience_label
+        if data.get("audience") not in (None, item.audience_keys):
+            raise ValidationError(
+                "A revision cannot change the original post type or audience. Create a new post instead."
+            )
+    elif "audience" in data:
+        chosen = audiences.plan(actor, kind, data["audience"])
+        area, keys, label = chosen.area, chosen.keys, chosen.label
+    else:
+        # Internal publishers (document imports, the demo seed) address one fixed area.
+        area = data["area"]
+        keys = [audiences.key_for_scope(area.scope)]
+        label = data.get("audience_label") or audiences.label_for_scope(area.scope)
     require_content(actor, "write", area, kind)
-    if not item and kind in ("general", *NOTICE_KINDS) and audience_kind(area) != kind:
-        raise ValidationError("Choose an audience from this publishing section.")
     action_label = data.get("action_label", "")
     action_url = data.get("action_url", "")
     if not isinstance(action_label, str) or not isinstance(action_url, str):
@@ -159,7 +159,7 @@ def write_revision(actor, data, item=None):
         kind != "general"
         or reminder.kind != "general"
         or reminder.withdrawn
-        or reminder.area.scope_id != area.scope_id
+        or sorted(reminder.audience_keys) != sorted(keys)
         or not operative(reminder)
         or (item and item.pk == reminder.pk)
     ):
@@ -183,7 +183,9 @@ def write_revision(actor, data, item=None):
                 "A revision cannot change the original post type or audience. Create a new post instead."
             )
     else:
-        item = ContentItem.objects.create(title=data["title"], kind=data["kind"], area=area)
+        item = ContentItem.objects.create(
+            title=data["title"], kind=data["kind"], area=area, audience_keys=keys, audience_label=label
+        )
     links = data.get("links", [])
     validate_links(links)
     revision = Revision(
@@ -267,7 +269,7 @@ def transition(actor, revision, action, targets=None):
         revision.state, revision.published_at = "published", timezone.now()
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         revision.fingerprint = fingerprint(revision)
-        targets = audience(revision.item.area.scope) if targets is None else targets
+        targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets
         for user_id, batch_id in targets.items():
             preference = Preference.objects.filter(
                 user_id=user_id, category=revision.item.area.category

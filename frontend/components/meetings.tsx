@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { ExternalLink, CalendarDays, RefreshCw } from "lucide-react";
 import { api, okSchema, type Session } from "../lib/api";
-import { areaOptions, Picker, singleValue } from "./picker";
+import { AudiencePicker } from "./audience-picker";
 import {
   googleStatusSchema,
   meetingsSchema,
@@ -31,7 +31,7 @@ export function Meetings({ session }: { session: Session }) {
   const areas = session.areas.filter((a) =>
     a.permissions.includes("meeting.create"),
   );
-  const [area, setArea] = useState(areas[0]?.id ?? 0);
+  const [audience, setAudience] = useState<string[]>([]);
   const [operation, setOperation] = useState("");
   async function refresh() {
     const [items, status] = await Promise.all([
@@ -193,7 +193,9 @@ export function Meetings({ session }: { session: Session }) {
           <article className="panel response-card" key={m.id}>
             <span className="badge purple">{m.status}</span>
             <h3>{m.title}</h3>
-            <p>{new Date(m.starts).toLocaleString()}</p>
+            <p>
+              {new Date(m.starts).toLocaleString()} · {m.audience}
+            </p>
             {m.error && <p className="notice">{m.error}</p>}
             <div className="meeting-actions">
               <button
@@ -393,7 +395,7 @@ export function Meetings({ session }: { session: Session }) {
                 operation: id,
                 title,
                 starts: new Date(starts).toISOString(),
-                area_id: area,
+                audience,
                 mode,
                 join_uri: mode === "create" ? "" : uri,
               });
@@ -446,9 +448,9 @@ export function Meetings({ session }: { session: Session }) {
               >
                 Create a new Google space
               </option>
-              {session.areas
-                .find((a) => a.id === area)
-                ?.permissions.includes("meeting.manage") && (
+              {session.areas.some((a) =>
+                a.permissions.includes("meeting.manage"),
+              ) && (
                 <option
                   value="associate"
                   disabled={
@@ -498,13 +500,11 @@ export function Meetings({ session }: { session: Session }) {
               }}
             />
           </label>
-          <Picker
-            label="Audience"
-            nodes={areaOptions(areas)}
-            selected={singleValue(area)}
-            onChange={([id]) => {
-              setArea(Number(id));
-              setMode("link");
+          <AudiencePicker
+            kind="meeting"
+            value={audience}
+            onChange={(keys) => {
+              setAudience(keys);
               setOperation("");
             }}
           />

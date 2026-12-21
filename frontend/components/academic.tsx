@@ -268,7 +268,11 @@ function AcademicStructure({
     )?.id;
     const area = session.areas.find((a) => a.id === areaId);
     if (area && contentAllowed(area, "write", "timetable"))
-      compose({ type: "targeted", kind: "timetable", areaId: area.id });
+      compose({
+        type: "targeted",
+        kind: "timetable",
+        audience: `batch:${batch.id}`,
+      });
     else
       setMessage(
         "Enable publishing and check your timetable posting permission for this batch.",

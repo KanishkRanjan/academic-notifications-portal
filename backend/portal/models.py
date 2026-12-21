@@ -327,6 +327,8 @@ class ContentItem(models.Model):
     )
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
     withdrawn = models.BooleanField(default=False)
+    audience_keys = models.JSONField(default=list, blank=True)
+    audience_label = models.CharField(max_length=500, blank=True)
 
 
 class Revision(models.Model):
@@ -435,6 +437,8 @@ class Form(models.Model):
     title = models.CharField(max_length=200)
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
     author = models.ForeignKey(USER, on_delete=models.PROTECT)
+    audience_keys = models.JSONField(default=list, blank=True)
+    audience_label = models.CharField(max_length=500, blank=True)
 
 
 class FormVersion(models.Model):
@@ -493,6 +497,8 @@ class Poll(models.Model):
     title = models.CharField(max_length=200)
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
     author = models.ForeignKey(USER, on_delete=models.PROTECT)
+    audience_keys = models.JSONField(default=list, blank=True)
+    audience_label = models.CharField(max_length=500, blank=True)
     mode = models.CharField(
         max_length=12, choices=[("identified", "Identified"), ("anonymous", "Anonymous answers")]
     )
@@ -536,6 +542,8 @@ class Meeting(models.Model):
     title = models.CharField(max_length=200)
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
     organizer = models.ForeignKey(USER, on_delete=models.PROTECT)
+    audience_keys = models.JSONField(default=list, blank=True)
+    audience_label = models.CharField(max_length=500, blank=True)
     starts = models.DateTimeField()
     space = models.CharField(max_length=200, blank=True)
     join_uri = models.URLField(blank=True)

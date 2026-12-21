@@ -1,15 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import {
-  Plus,
-  Save,
-  Send,
-  Check,
-  Download,
-  Menu,
-  X,
-} from "lucide-react";
+import { Plus, Save, Send, Check, Download, Menu, X } from "lucide-react";
 import {
   api,
   announcementTopicSchema,
@@ -24,12 +16,8 @@ import {
   dateLabel,
 } from "../lib/api";
 
-import {
-  areaOptions,
-  Picker,
-  singleValue,
-  type PickerNode,
-} from "./picker";
+import { AudiencePicker } from "./audience-picker";
+import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
 import { UploadStatus } from "./uploads";
@@ -59,39 +47,6 @@ function workspaceType(kind: string): WorkspaceType {
   return workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
 }
 
-function publishingAudienceOptions(areas: Session["areas"]) {
-  const roots: PickerNode[] = [];
-  const years = new Map<number, PickerNode>();
-  const scopes = new Set<number>();
-  for (const area of areas) {
-    if (scopes.has(area.scope_id)) continue;
-    scopes.add(area.scope_id);
-    const value = String(area.id);
-    if (area.audience_year === null) {
-      roots.push({ value, label: "All students" });
-      continue;
-    }
-    const label = `Year ${area.audience_year}`;
-    const year = years.get(area.audience_year) ?? { label, children: [] };
-    years.set(area.audience_year, year);
-    if (area.audience_batch) {
-      year.children?.push({
-        value,
-        label: `Batch ${area.audience_batch}`,
-        summary: `${label} · Batch ${area.audience_batch}`,
-      });
-    } else {
-      year.value = value;
-    }
-  }
-  return [
-    ...roots,
-    ...Array.from(years)
-      .sort(([a], [b]) => a - b)
-      .map(([, year]) => year),
-  ];
-}
-
 function dateTimeInput(value: string | null | undefined) {
   if (!value) return "";
   const date = new Date(value);
@@ -109,19 +64,10 @@ export function Workspace({
   build: (form?: PortalForm) => void;
 }) {
   const kinds = ["general", "subject", "exam", "policy"];
-  const usesAudience = (kind: string) =>
-    kind === "general" || kind === "policy" || kind === "exam";
+  // Django decides who each kind may reach; here we only need to know a kind is writable at all.
   const areasFor = (kind: string) =>
-    session.areas.filter(
-      (area) =>
-        contentAllowed(area, "write", kind) &&
-        (kind !== "timetable" || area.batch_id !== null),
-    );
-  const newAreasFor = (kind: string) =>
-    areasFor(kind).filter(
-      (area) => !usesAudience(kind) || area.publishing_kind === kind,
-    );
-  const availableKinds = kinds.filter((kind) => newAreasFor(kind).length > 0);
+    session.areas.filter((area) => contentAllowed(area, "write", kind));
+  const availableKinds = kinds.filter((kind) => areasFor(kind).length > 0);
   const schema = workspaceSchema;
   const [workspace, setWorkspace] = useState<z.infer<typeof schema>>({
     drafts: [],
@@ -137,7 +83,7 @@ export function Workspace({
   const editId = routeId(params, "edit");
   const reminderId =
     category === "general" ? routeId(params, "reminder") : null;
-  const requestedArea = routeId(params, "area");
+  const requestedAudience = params.get("audience");
   const draftId = routeId(params, "draft");
   const editingPost = editId
     ? workspace.published.find(
@@ -161,7 +107,7 @@ export function Workspace({
   const [body, setBody] = useState("");
   const [summary, setSummary] = useState("");
   const kind = category;
-  const [area, setArea] = useState(0);
+  const [audience, setAudience] = useState<string[]>([]);
   const revisions = workspace.drafts.filter((post) => post.kind === category);
   const published = workspace.published.filter(
     (post) => post.kind === category,
@@ -242,7 +188,6 @@ export function Workspace({
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
     );
   const canWrite = availableKinds.includes(category);
-  const writableAreas = editingPost ? areasFor(kind) : newAreasFor(kind);
   const editorLabel = {
     general: "announcement",
     exam: "exam notice",
@@ -251,23 +196,13 @@ export function Workspace({
     forms: "form",
     timetable: "class card",
   }[category];
-  const initialAreas = writableAreas;
-  const editorArea =
-    editingPost?.area_id ??
-    reminder?.area_id ??
-    (initialAreas.some((item) => item.id === requestedArea)
-      ? requestedArea
-      : composeMode === "targeted"
-        ? null
-        : (initialAreas[0]?.id ?? null));
   const editorAllowed = Boolean(
-    editorArea &&
-    initialAreas.some((item) => item.id === editorArea) &&
-    (editId
-      ? editingPost
+    editId
+      ? editingPost && allowed(editingPost, "write")
       : composeMode === "targeted"
-        ? category === "subject" || category === "timetable"
-        : composeMode === "new" && canWrite && (!reminderId || reminder)),
+        ? (category === "subject" || category === "timetable") &&
+          areasFor(category).length > 0
+        : composeMode === "new" && canWrite && (!reminderId || reminder),
   );
 
   useEffect(() => {
@@ -276,7 +211,11 @@ export function Workspace({
       return;
     }
     if (!editorAllowed || editorKey === loadedEditor) return;
-    setArea(editorArea ?? 0);
+    // Nothing is chosen for the writer: an untouched draft must not reach the whole college.
+    setAudience(
+      reminder?.audience_keys ??
+        (requestedAudience ? requestedAudience.split(",") : []),
+    );
     setTitle(
       editingPost?.title ??
         (reminder ? `Reminder: ${reminder.title}`.slice(0, 200) : ""),
@@ -299,7 +238,7 @@ export function Workspace({
     setLoadedEditor(editorKey);
   }, [
     editorAllowed,
-    editorArea,
+    requestedAudience,
     editingPost,
     editorKey,
     loadedEditor,
@@ -388,7 +327,7 @@ export function Workspace({
                       compose: null,
                       edit: null,
                       type: null,
-                      area: null,
+                      audience: null,
                       reminder: null,
                     },
                     true,
@@ -399,7 +338,7 @@ export function Workspace({
                     compose: "new",
                     draft: null,
                     type: null,
-                    area: null,
+                    audience: null,
                     reminder: null,
                   });
               }}
@@ -605,8 +544,8 @@ export function Workspace({
           className="editor workspace-editor"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!area) {
-              setDraftError("Choose an audience before saving.");
+            if (!itemId && !audience.length) {
+              setDraftError("Choose who receives this before saving.");
               return;
             }
             if (saving) return;
@@ -623,7 +562,6 @@ export function Workspace({
                   summary,
                   kind,
                   topics: supportsContentCategories(kind) ? topics : [],
-                  area_id: area,
                   mandatory,
                   mandatory_reason: reason,
                   acknowledgement: ack,
@@ -635,7 +573,7 @@ export function Workspace({
                     ? new Date(effective).toISOString()
                     : new Date().toISOString(),
                   links: links.split("\n").filter(Boolean),
-                  ...(itemId ? { item_id: itemId } : {}),
+                  ...(itemId ? { item_id: itemId } : { audience }),
                 },
               );
               let savedMessage = "Draft saved.";
@@ -679,22 +617,15 @@ export function Workspace({
               previous version; attach new files to this draft when needed.
             </p>
           )}
-          <Picker
-            label="Audience"
-            nodes={
-              usesAudience(kind) && !editingPost
-                ? publishingAudienceOptions(writableAreas)
-                : areaOptions(writableAreas)
-            }
-            selected={singleValue(area)}
-            onChange={([id]) => {
-              setArea(Number(id));
-              if (composeMode === "new") updatePortalParams({ area: id }, true);
+          <AudiencePicker
+            kind={kind as AudienceKind}
+            value={audience}
+            onChange={(keys) => {
+              setAudience(keys);
+              if (composeMode === "new")
+                updatePortalParams({ audience: keys.join(",") || null }, true);
             }}
-            disabled={itemId !== null || !!reminder}
-            placeholder={
-              kind === "timetable" ? "Choose a batch" : "Choose an audience"
-            }
+            fixed={(editingPost ?? reminder)?.audience}
           />
           {supportsContentCategories(kind) && !!availableTopics.length && (
             <fieldset className="category-fields">
@@ -841,7 +772,7 @@ export function Workspace({
               )}
             </>
           )}
-          {usesAudience(kind) && title && summary && (
+          {supportsContentCategories(kind) && title && summary && (
             <details className="workspace-post-preview">
               <summary>Preview announcement</summary>
               <strong>{title}</strong>
@@ -887,7 +818,7 @@ export function Workspace({
           )}
           <button
             className="button primary"
-            disabled={saving || !writableAreas.some((a) => a.id === area)}
+            disabled={saving || (!itemId && !audience.length)}
           >
             <Save size={16} />
             {saving ? "Saving draft…" : "Save draft"}
@@ -949,26 +880,21 @@ export function Workspace({
                         Find in Announcements
                       </a>
                     )}
-                    {post.kind === "general" &&
-                      newAreasFor("general").some(
-                        (entry) => entry.id === post.area_id,
-                      ) && (
-                        <button
-                          type="button"
-                          className="button"
-                          onClick={() => {
-                            updatePortalLocation(
-                              `${workspacePath("general", "drafts")}?compose=new&reminder=${post.id}`,
-                            );
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                          }}
-                        >
-                          Create reminder
-                        </button>
-                      )}
-                    {areasFor(post.kind).some(
-                      (area) => area.id === post.area_id,
-                    ) && (
+                    {post.kind === "general" && allowed(post, "write") && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => {
+                          updatePortalLocation(
+                            `${workspacePath("general", "drafts")}?compose=new&reminder=${post.id}`,
+                          );
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      >
+                        Create reminder
+                      </button>
+                    )}
+                    {allowed(post, "write") && (
                       <button
                         className="button"
                         aria-label={`Create new version of ${post.title}`}
