@@ -8,9 +8,10 @@ from portal import forms, publishing
 from portal.models import Area, Form, FormVersion
 
 owner = User.objects.get(username="owner")
+# Students sign in with Google only, so the gateway login check uses a management account.
+owner.set_password("rehearsal-owner-only-password")
+owner.save(update_fields=["password"])
 student = User.objects.get(username="student")
-student.set_password("rehearsal-student-only-password")
-student.save(update_fields=["password"])
 area = Area.objects.get(name="General")
 post = publishing.write_revision(
     owner,
@@ -28,4 +29,4 @@ version = FormVersion.objects.create(
 version.audience.add(student)
 publishing.transition(owner, post, "publish")
 receipt = forms.submit(student, version, {"response": "Synthetic rehearsal response"})
-print(json.dumps({"receipt": str(receipt.pk)}))
+print(json.dumps({"receipt": str(receipt.pk), "version": version.pk}))

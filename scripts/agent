@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Lane and task coordination for parallel agents. See agents/README.md.
+
+Claims are branches named claims/<lane> on the shared remote. Each one points
+to a parentless commit whose message records the task, agent and time. Git
+refuses to create a branch that already exists without a force push, so the
+remote decides which of two simultaneous claims wins.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fnmatch
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+if sys.version_info < (3, 11):
+    raise SystemExit("scripts/agent needs Python 3.11 or newer.")
+
+ROOT = Path(__file__).resolve().parent.parent
+REMOTE = os.environ.get("AGENT_REMOTE", "origin")
+BASE = os.environ.get("AGENT_BASE", "main")
+WORKTREES = Path(os.environ.get("AGENT_WORKTREE_ROOT", "/Volumes/Shared/academic-portal-worktrees"))
+CLAIM_PREFIX = "claims/"
+TASK_RE = re.compile(r"^T-\d{3,}$")
+
+
+def git(*args: str, check: bool = True, cwd: Path = ROOT) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+    if check and result.returncode:
+        raise SystemExit(f"git {' '.join(args)} failed:\n{result.stderr.strip()}")
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def base_ref() -> str:
+    return f"{REMOTE}/{BASE}"
+
+
+def fetch() -> None:
+    git(
+        "fetch",
+        "--quiet",
+        "--prune",
+        REMOTE,
+        f"+refs/heads/{BASE}:refs/remotes/{REMOTE}/{BASE}",
+        f"+refs/heads/{CLAIM_PREFIX}*:refs/remotes/{REMOTE}/{CLAIM_PREFIX}*",
+    )
+
+
+def show(ref: str, path: str) -> str | None:
+    result = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, text=True, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def load_lanes(ref: str | None = None) -> tuple[dict, list[str]]:
+    text = show(ref, "agents/lanes.toml") if ref else (ROOT / "agents/lanes.toml").read_text()
+    if text is None:
+        raise SystemExit(f"agents/lanes.toml is missing from {ref}.")
+    data = tomllib.loads(text)
+    return data["lanes"], data.get("shared", {}).get("paths", [])
+
+
+def matches(path: str, patterns: list[str]) -> bool:
+    for pattern in patterns:
+        if pattern.endswith("/**"):
+            if path.startswith(pattern[:-2]):
+                return True
+        elif fnmatch.fnmatchcase(path, pattern):
+            return True
+    return False
+
+
+def parse_task(text: str, name: str) -> dict:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---" or "---" not in [s.strip() for s in lines[1:]]:
+        raise SystemExit(f"{name}: missing front matter.")
+    end = [s.strip() for s in lines[1:]].index("---") + 1
+    meta: dict = {}
+    for line in lines[1:end]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, _, value = line.partition(":")
+        value = value.strip()
+        if value.startswith("[") and value.endswith("]"):
+            meta[key.strip()] = [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+        else:
+            meta[key.strip()] = value.strip("\"'")
+    for key in ("id", "title", "lane", "status"):
+        if not meta.get(key):
+            raise SystemExit(f"{name}: front matter needs '{key}'.")
+    meta.setdefault("depends_on", [])
+    meta.setdefault("touches", [])
+    return meta
+
+
+def load_tasks(ref: str | None) -> dict[str, dict]:
+    tasks = {}
+    if ref:
+        names = git("ls-tree", "--name-only", f"{ref}:agents/tasks", check=False).splitlines()
+        sources = [(n, show(ref, f"agents/tasks/{n}")) for n in names]
+    else:
+        sources = [(p.name, p.read_text()) for p in sorted((ROOT / "agents/tasks").glob("*.md"))]
+    for name, text in sources:
+        if not name.endswith(".md") or not TASK_RE.match(name[:-3]) or text is None:
+            continue
+        task = parse_task(text, name)
+        if task["id"] != name[:-3]:
+            raise SystemExit(f"{name}: id must match the file name.")
+        tasks[task["id"]] = task
+    return tasks
+
+
+def claims() -> dict[str, dict]:
+    found = {}
+    out = git(
+        "for-each-ref", "--format=%(refname:strip=3)%00%(objectname)", f"refs/remotes/{REMOTE}/{CLAIM_PREFIX}"
+    )
+    for line in out.splitlines():
+        lane, sha = line.split("\0")
+        lane = lane[len(CLAIM_PREFIX) :]
+        try:
+            found[lane] = json.loads(git("log", "-1", "--format=%B", sha)) | {"sha": sha}
+        except json.JSONDecodeError:
+            found[lane] = {"task": "?", "agent": "?", "claimed_at": "?", "sha": sha}
+    return found
+
+
+def ports(slot: int) -> tuple[int, int]:
+    return 8100 + 10 * slot, 3100 + 10 * slot
+
+
+def footprint(lane: str, task: dict | None, lanes: dict, files: list[str]) -> set[str]:
+    patterns = list(lanes[lane]["owns"]) + list(task["touches"] if task else [])
+    hits = {f for f in files if matches(f, patterns)}
+    hits.update(p for p in (task["touches"] if task else []) if "*" not in p)
+    return hits
+
+
+def ready_state(task: dict, tasks: dict) -> str:
+    if task["status"] != "ready":
+        return task["status"]
+    waiting = [d for d in task["depends_on"] if tasks.get(d, {}).get("status") != "done"]
+    return f"blocked by {', '.join(waiting)}" if waiting else "ready"
+
+
+def age(stamp: str) -> str:
+    try:
+        delta = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)
+    except ValueError:
+        return "?"
+    hours = delta.total_seconds() / 3600
+    return f"{hours:.0f}h" if hours >= 1 else f"{delta.total_seconds() / 60:.0f}m"
+
+
+def cmd_lanes(args) -> None:
+    fetch()
+    lanes, shared = load_lanes(base_ref())
+    held = claims()
+    for name, lane in lanes.items():
+        backend, frontend = ports(lane["slot"])
+        claim = held.get(name)
+        state = (
+            f"claimed by {claim['agent']} for {claim['task']} ({age(claim['claimed_at'])})"
+            if claim
+            else "free"
+        )
+        print(f"{name:<12} {state:<46} :{backend}/:{frontend}  {lane['summary']}")
+    print(f"\nshared ({len(shared)} paths): any lane may edit, see agents/README.md")
+
+
+def cmd_tasks(args) -> None:
+    fetch()
+    tasks = load_tasks(base_ref())
+    held = {c["task"]: lane for lane, c in claims().items()}
+    for tid, task in sorted(tasks.items()):
+        state = ready_state(task, tasks)
+        if tid in held:
+            state = f"claimed ({held[tid]})"
+        elif state == "ready" and task["lane"] in {lane for lane in held.values()}:
+            state = "ready, lane busy"
+        if args.all or state != "done":
+            print(f"{tid:<7} {task['lane']:<12} {state:<22} {task['title']}")
+
+
+def cmd_claim(args) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", args.agent):
+        raise SystemExit("--agent must be 2-40 letters, digits, dot, dash or underscore.")
+    fetch()
+    lanes, shared = load_lanes(base_ref())
+    tasks = load_tasks(base_ref())
+    held = claims()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    if args.task == "groom":
+        lane, task = "groom", None
+        task_id = "groom-" + now.strftime("%Y%m%d-%H%M")
+        branch = f"groom/{now.strftime('%Y%m%d-%H%M')}"
+    else:
+        task = tasks.get(args.task)
+        if not task:
+            raise SystemExit(f"{args.task} is not on {base_ref()}. Run scripts/agent tasks.")
+        state = ready_state(task, tasks)
+        if state != "ready":
+            raise SystemExit(f"{args.task} is {state}; only ready tasks can be claimed.")
+        lane, task_id, branch = task["lane"], task["id"], f"task/{task['id']}"
+        if lane not in lanes:
+            raise SystemExit(f"{task_id} names unknown lane '{lane}'.")
+        if any(c["task"] == task_id for c in held.values()):
+            raise SystemExit(f"{task_id} is already claimed.")
+    if lane in held:
+        c = held[lane]
+        raise SystemExit(
+            f"Lane {lane} is held by {c['agent']} for {c['task']} since {c['claimed_at']}. Pick another lane."
+        )
+
+    files = git("ls-tree", "-r", "--name-only", base_ref()).splitlines()
+    mine = footprint(lane, task, lanes, files) - {f for f in files if matches(f, shared)}
+    for other, c in held.items():
+        theirs = footprint(other, tasks.get(c["task"]), lanes, files)
+        overlap = sorted(mine & theirs)
+        if overlap:
+            raise SystemExit(
+                f"{task_id} would touch files in use by lane {other} ({c['task']}): "
+                f"{', '.join(overlap[:5])}. Wait for that claim to be released."
+            )
+
+    path = WORKTREES / lane
+    if path.exists() and not args.no_worktree:
+        raise SystemExit(
+            f"{path} already exists. Remove the old lane worktree first (scripts/agent release)."
+        )
+    if git("ls-remote", "--heads", REMOTE, branch, check=False):
+        raise SystemExit(
+            f"Branch {branch} already exists on {REMOTE}. Groom a follow-up task instead of reusing it."
+        )
+
+    record = {
+        "task": task_id,
+        "lane": lane,
+        "agent": args.agent,
+        "branch": branch,
+        "claimed_at": now.isoformat(),
+    }
+    empty_tree = git("mktree")
+    sha = git("commit-tree", empty_tree, "-m", json.dumps(record))
+    pushed = subprocess.run(
+        ["git", "push", "--quiet", REMOTE, f"{sha}:refs/heads/{CLAIM_PREFIX}{lane}"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    if pushed.returncode:
+        raise SystemExit(
+            f"Claim for lane {lane} was rejected; another agent probably claimed it first.\n"
+            f"{next((ln for ln in pushed.stderr.splitlines() if 'rejected' in ln), pushed.stderr.strip())}"
+        )
+    fetch()
+    print(f"Claimed lane {lane} for {task_id} as {args.agent}.")
+    if args.no_worktree:
+        print(f"Create branch {branch} from {base_ref()} yourself.")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "-b", branch, str(path), base_ref())
+    backend, frontend = ports(lanes[lane]["slot"])
+    print(f"Worktree: {path} on {branch}")
+    print(f"Next: cd {path} && scripts/agent env && scripts/bootstrap")
+    print(
+        f"Runtime: database academic_portal_{lane.replace('-', '_')}, Django :{backend}, Next.js :{frontend}"
+    )
+
+
+def cmd_release(args) -> None:
+    fetch()
+    held = claims()
+    claim = held.get(args.lane)
+    if not claim:
+        raise SystemExit(f"Lane {args.lane} is not claimed.")
+    if claim["agent"] != args.agent and not args.override:
+        raise SystemExit(
+            f"Lane {args.lane} belongs to {claim['agent']}. Use --override only for an abandoned claim."
+        )
+    pushed = subprocess.run(
+        [
+            "git",
+            "push",
+            "--quiet",
+            f"--force-with-lease=refs/heads/{CLAIM_PREFIX}{args.lane}:{claim['sha']}",
+            REMOTE,
+            f":refs/heads/{CLAIM_PREFIX}{args.lane}",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    if pushed.returncode:
+        raise SystemExit(
+            f"Release failed; the claim changed. Run scripts/agent lanes.\n{pushed.stderr.strip()}"
+        )
+    fetch()
+    print(f"Released lane {args.lane} ({claim['task']}).")
+    path = WORKTREES / args.lane
+    if args.remove_worktree and path.exists():
+        dirty = git("status", "--porcelain", cwd=path, check=False)
+        if dirty:
+            print(f"Kept {path}: it has uncommitted changes.")
+        else:
+            git("worktree", "remove", "--force", str(path))
+            print(f"Removed worktree {path}. The lane database is kept.")
+
+
+def changed_files(base: str) -> list[str]:
+    return git("diff", "--name-only", "--diff-filter=ACMRD", f"{base}...HEAD").splitlines()
+
+
+def cmd_check(args) -> None:
+    branch = args.branch or os.environ.get("GITHUB_HEAD_REF") or git("rev-parse", "--abbrev-ref", "HEAD")
+    base = args.base or base_ref()
+    if not branch.startswith(("groom/", "task/")):
+        print(f"{branch} is not a lane branch (task/<id> or groom/<stamp>); lane check skipped.")
+        return
+    lanes, shared = load_lanes(base)
+    if branch.startswith("groom/"):
+        lane, own, task = "groom", set(), None
+    elif branch.startswith("task/"):
+        tid = branch.removeprefix("task/")
+        task = load_tasks(base).get(tid)
+        if not task:
+            raise SystemExit(f"{branch}: task {tid} is not on {base}. Groom it first.")
+        lane, own = task["lane"], {f"agents/tasks/{tid}.md"}
+    else:
+        print(f"{branch} is not a lane branch (task/<id> or groom/<stamp>); lane check skipped.")
+        return
+    allowed = list(lanes[lane]["owns"]) + shared + list(task["touches"] if task else [])
+    outside = [f for f in changed_files(base) if f not in own and not matches(f, allowed)]
+    problems = []
+    if outside:
+        owners = {
+            f: next((n for n, ln in lanes.items() if matches(f, ln["owns"])), "no lane") for f in outside
+        }
+        problems += [f"  {f} (owned by {owners[f]})" for f in outside]
+    base_numbers = {
+        n[:4]
+        for n in git("ls-tree", "--name-only", f"{base}:backend/portal/migrations").splitlines()
+        if n[:4].isdigit()
+    }
+    added = git(
+        "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD", "--", "backend/portal/migrations"
+    ).splitlines()
+    for name in added:
+        number = Path(name).name[:4]
+        if number in base_numbers:
+            problems.append(f"  {name}: {base} already has migration {number}; rebase and regenerate it")
+    if problems:
+        print(f"{branch} (lane {lane}) changes files outside its lane:" if outside else f"{branch}:")
+        print("\n".join(problems))
+        if outside:
+            print(
+                "Ask the groom lane to add them to the task's touches, or split the work into another lane's task."
+            )
+        raise SystemExit(1)
+    print(f"{branch}: all changes are within lane {lane} or shared paths.")
+
+
+def cmd_audit(args) -> None:
+    lanes, shared = load_lanes()
+    tracked = git("ls-files").splitlines()
+    owners: dict[str, list[str]] = {}
+    for f in tracked:
+        owners[f] = [n for n, ln in lanes.items() if matches(f, ln["owns"])]
+        if matches(f, shared):
+            owners[f].append("shared")
+    loose = [f for f, o in owners.items() if not o]
+    double = [f"{f} ({', '.join(o)})" for f, o in owners.items() if len(o) > 1]
+    for title, items in (("Not in any lane or shared:", loose), ("In more than one lane:", double)):
+        if items:
+            print(title)
+            print("\n".join(f"  {i}" for i in items))
+    tasks = load_tasks(None)
+    bad = [f"{t['id']}: unknown lane {t['lane']}" for t in tasks.values() if t["lane"] not in lanes]
+    bad += [
+        f"{t['id']}: unknown dependency {d}"
+        for t in tasks.values()
+        for d in t["depends_on"]
+        if d not in tasks
+    ]
+    bad += [
+        f"{t['id']}: status {t['status']}"
+        for t in tasks.values()
+        if t["status"] not in ("draft", "ready", "done")
+    ]
+    if bad:
+        print("Task problems:\n" + "\n".join(f"  {b}" for b in bad))
+    if double or bad:
+        raise SystemExit(1)
+    print(f"{len(tracked) - len(loose)}/{len(tracked)} tracked files mapped; {len(tasks)} tasks valid.")
+
+
+def cmd_env(args) -> None:
+    here = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd()))
+    main = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=here)).parent
+    if here == main:
+        raise SystemExit("Run this inside a lane worktree, not the main checkout.")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=here)
+    lanes, _ = load_lanes(None)
+    lane = (
+        "groom"
+        if branch.startswith("groom/")
+        else load_tasks(None).get(branch.removeprefix("task/"), {}).get("lane")
+    )
+    if lane not in lanes:
+        raise SystemExit(f"Cannot tell the lane of branch {branch}.")
+    target = here / ".env"
+    if target.exists() and not args.refresh:
+        raise SystemExit(f"{target} exists. Use --refresh to rewrite it from the main checkout's .env.")
+    source = main / ".env"
+    if not source.exists():
+        raise SystemExit(f"{source} is missing. Run scripts/bootstrap in the main checkout first.")
+    backend, frontend = ports(lanes[lane]["slot"])
+    db = f"academic_portal_{lane.replace('-', '_')}"
+    values = {}
+    lines = source.read_text().splitlines()
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and not line.lstrip().startswith("#"):
+            values[key.strip()] = value
+    url = re.sub(
+        r"^(postgres(?:ql)?://[^/]*)/[^?]*",
+        rf"\1/{db}",
+        values.get("DATABASE_URL", "postgresql://localhost:55482/x"),
+    )
+    overrides = {
+        "DATABASE_URL": url,
+        "CSRF_TRUSTED_ORIGINS": f"http://localhost:{frontend},http://127.0.0.1:{frontend}",
+        "ACCOUNT_PUBLIC_ORIGIN": f"http://127.0.0.1:{frontend}",
+        "PORTAL_BACKEND_PORT": str(backend),
+        "PORTAL_FRONTEND_PORT": str(frontend),
+    }
+    for key in ("MEET_REDIRECT_URI", "GOOGLE_SIGNIN_REDIRECT_URI"):
+        if values.get(key):
+            overrides[key] = re.sub(r":3100\b", f":{frontend}", values[key])
+    out, seen = [], set()
+    for line in lines:
+        key = line.partition("=")[0].strip()
+        if key in overrides and "=" in line and not line.lstrip().startswith("#"):
+            out.append(f"{key}={overrides[key]}")
+            seen.add(key)
+        else:
+            out.append(line)
+    out += [f"{k}={v}" for k, v in overrides.items() if k not in seen]
+    target.write_text("\n".join(out) + "\n")
+    target.chmod(0o600)
+    print(f"Wrote {target} for lane {lane}: database {db}, Django :{backend}, Next.js :{frontend}.")
+    python = main / ".venv/bin/python"
+    create = (
+        "import sys, psycopg\nfrom urllib.parse import urlparse\n"
+        "u = urlparse(sys.argv[1]); name = u.path.lstrip('/')\n"
+        "with psycopg.connect(host=u.hostname, port=u.port or 5432, user=u.username, password=u.password,"
+        " dbname='postgres', autocommit=True) as c:\n"
+        "    if c.execute('select 1 from pg_database where datname=%s', (name,)).fetchone():\n"
+        "        print('Database', name, 'already exists.')\n"
+        "    else:\n"
+        "        c.execute('create database \"%s\"' % name); print('Created database', name)\n"
+    )
+    result = subprocess.run([str(python), "-c", create, url], text=True, capture_output=True)
+    print(
+        result.stdout.strip()
+        or f"Could not create {db}: {result.stderr.strip().splitlines()[-1:]}. "
+        "Start PostgreSQL (docs/OPERATIONS.md) and rerun with --refresh."
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="scripts/agent", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("lanes", help="show lanes, holders and ports").set_defaults(run=cmd_lanes)
+    p = sub.add_parser("tasks", help="list open tasks on the remote main branch")
+    p.add_argument("--all", action="store_true", help="include done tasks")
+    p.set_defaults(run=cmd_tasks)
+    p = sub.add_parser("claim", help="claim a ready task (or 'groom') and create its worktree")
+    p.add_argument("task", help="task id such as T-001, or 'groom'")
+    p.add_argument("--agent", required=True, help="your agent name, shown to other agents")
+    p.add_argument("--no-worktree", action="store_true")
+    p.set_defaults(run=cmd_claim)
+    p = sub.add_parser("release", help="release a lane after its PR merges or is abandoned")
+    p.add_argument("lane")
+    p.add_argument("--agent", required=True)
+    p.add_argument("--override", action="store_true", help="release another agent's abandoned claim")
+    p.add_argument("--remove-worktree", action="store_true")
+    p.set_defaults(run=cmd_release)
+    p = sub.add_parser("check", help="verify a branch only changes its lane, shared paths and task touches")
+    p.add_argument("--base")
+    p.add_argument("--branch")
+    p.set_defaults(run=cmd_check)
+    sub.add_parser("audit", help="validate lanes.toml coverage and task files").set_defaults(run=cmd_audit)
+    p = sub.add_parser("env", help="write this lane worktree's .env and create its database")
+    p.add_argument("--refresh", action="store_true")
+    p.set_defaults(run=cmd_env)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

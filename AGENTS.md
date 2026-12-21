@@ -10,6 +10,10 @@ Keep secrets out of commits, logs, screenshots and fixtures. Use synthetic data 
 
 On this Mac keep all builds, caches and generated files on mounted /Volumes/Shared, never /Users/capnin/Documents/Codex. Verify the mount first. Do not force-push existing branches or alter unrelated repositories. The owner authorized publishing this source repository publicly on 5 December 2026. That does not authorize deploying the application or publishing credentials, student data, uploads, runtime files or backups. Do not contact anyone through Slack/email; product email testing must use a controlled test transport.
 
-Use direct development in this repository. Do not start software-factory jobs or subagents unless the user asks. Read docs/STATUS.md before work and update it with actual verification evidence. Use scripts/manage for Django and npm commands in frontend. Do not expose or commit .env or runtime files.
+Use direct development in this repository. Do not start software-factory jobs or subagents unless the user asks. Read docs/STATUS.md before work and update it with actual verification evidence, except in a lane worktree. Use scripts/manage for Django and npm commands in frontend. Do not expose or commit .env or runtime files.
 
 The portal is local development and demo software until the owner explicitly says it is in production. Implement requested replacements directly and remove superseded routes, screens, data models, and compatibility layers. A disposable demo database may be reset or reseeded when needed. Skip backups for routine demo changes unless the owner requests one. Keep production rollout planning separate until the owner changes this status.
+
+## Parallel agents
+
+When several agents work at once, follow agents/README.md. Claim a groomed task in agents/tasks with `scripts/agent claim`, work only in that task's lane worktree on its own database and ports, and stay inside the lane's paths, shared paths and the task's `touches`. Record evidence in the task file, not STATUS.md; the groom lane folds it in. Run `scripts/agent check` before opening a PR, and release the lane after the PR merges. Never take a lane another agent holds or edit a file another active claim owns.

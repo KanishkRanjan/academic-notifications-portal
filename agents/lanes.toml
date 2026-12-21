@@ -1,0 +1,184 @@
+# Lanes for parallel agents. See agents/README.md.
+#
+# One agent works in a lane at a time. A lane owns paths; only that lane's
+# task branches may change them. Paths under [shared] may be changed by any
+# lane, with the merge rules in agents/README.md. A task may name extra paths
+# in `touches`; `scripts/agent claim` refuses it while another active claim
+# owns or touches the same files.
+#
+# `slot` gives the lane its own local runtime: database
+# academic_portal_<lane>, Django on 8100 + 10*slot and Next.js on
+# 3100 + 10*slot. The main checkout keeps slot 0 (8100/3100).
+
+[lanes.groom]
+slot = 1
+summary = "Groom tasks, keep STATUS/specification/agent rules current"
+owns = [
+  "agents/**",
+  ".agents/**",
+  "AGENTS.md",
+  "backend/AGENTS.md",
+  "frontend/AGENTS.md",
+  "README.md",
+  "docs/STATUS.md",
+  "docs/SPECIFICATION.md",
+  "docs/DEMO.md",
+  "docs/reference/**",
+]
+
+[lanes.publishing]
+slot = 2
+summary = "Announcements, policies, categories, topics, offline library"
+owns = [
+  "backend/portal/publishing.py",
+  "backend/portal/offline_policies.py",
+  "backend/tests/test_offline_policies.py",
+  "frontend/components/post-body.tsx",
+  "frontend/components/update-filters.tsx",
+  "frontend/components/policy-categories.tsx",
+  "frontend/components/offline-policies.tsx",
+  "frontend/lib/content-navigation.ts",
+  "frontend/lib/offline-policies.ts",
+  "frontend/public/offline-policies.*",
+  "frontend/public/sw.js",
+]
+
+[lanes.academic]
+slot = 3
+summary = "Calendar, roster, batches, groups, minors, subjects, timetable"
+owns = [
+  "backend/portal/academic.py",
+  "backend/portal/academic_api.py",
+  "backend/portal/roster.py",
+  "backend/portal/roster_upload.py",
+  "backend/portal/student_groups.py",
+  "backend/portal/management/commands/bootstrap_college.py",
+  "backend/tests/test_academic.py",
+  "backend/tests/test_roster_corrections.py",
+  "backend/tests/test_student_groups.py",
+  "frontend/components/academic.tsx",
+  "frontend/components/roster.tsx",
+  "frontend/components/student-groups.tsx",
+  "frontend/lib/academic.ts",
+  "frontend/public/student-groups-roster.csv",
+]
+
+[lanes.access]
+slot = 4
+summary = "Permissions, roles, accounts, sign-in, onboarding, recovery"
+owns = [
+  "backend/portal/access.py",
+  "backend/portal/account_domains.py",
+  "backend/portal/account_recovery.py",
+  "backend/portal/onboarding.py",
+  "backend/portal/student_signin.py",
+  "backend/portal/management_views.py",
+  "backend/portal/middleware.py",
+  "backend/portal/management/commands/deliver_account_mail.py",
+  "backend/portal/management/commands/prune_auth_limits.py",
+  "backend/tests/test_management.py",
+  "backend/tests/test_onboarding.py",
+  "backend/tests/test_roles.py",
+  "backend/tests/test_student_signin.py",
+  "frontend/components/management-controls.tsx",
+  "frontend/components/roles.tsx",
+  "frontend/components/onboarding.tsx",
+  "frontend/components/password.tsx",
+  "frontend/components/recovery.tsx",
+  "frontend/lib/management.ts",
+  "frontend/lib/onboarding.ts",
+]
+
+[lanes.engagement]
+slot = 5
+summary = "Forms, polls, notifications, reminders, reports, analytics"
+owns = [
+  "backend/portal/forms.py",
+  "backend/portal/polls.py",
+  "backend/portal/view_analytics.py",
+  "backend/portal/management/commands/deliver_notifications.py",
+  "backend/portal/management/commands/queue_reminders.py",
+  "backend/tests/test_view_analytics.py",
+  "frontend/components/forms.tsx",
+  "frontend/components/interaction.tsx",
+  "frontend/components/reporting.tsx",
+]
+
+[lanes.files-meet]
+slot = 6
+summary = "Uploads, S3, scanning, previews, Google Meet"
+owns = [
+  "backend/portal/files.py",
+  "backend/portal/upload_scanning.py",
+  "backend/portal/upload_storage.py",
+  "backend/portal/google_meet.py",
+  "backend/portal/meetings.py",
+  "backend/portal/management/commands/scan_uploads.py",
+  "backend/portal/management/commands/process_meet_jobs.py",
+  "backend/tests/test_upload_scanning.py",
+  "backend/tests/test_meet_connector.py",
+  "backend/tests/s3_test_support.py",
+  "frontend/components/uploads.tsx",
+  "frontend/components/pdf-preview.tsx",
+  "frontend/components/meetings.tsx",
+  "frontend/lib/uploads.ts",
+  "frontend/lib/meetings.ts",
+  "frontend/scripts/copy-pdf-assets.mjs",
+  "scripts/clamav-scan",
+  "docs/UPLOADS.md",
+  "docs/MEET.md",
+]
+
+[lanes.platform]
+slot = 7
+summary = "CI, deploy, scripts, dependencies, settings, licenses, performance"
+owns = [
+  ".github/**",
+  "deploy/**",
+  ".dockerignore",
+  "scripts/agent",
+  "scripts/bootstrap",
+  "scripts/check",
+  "scripts/dev",
+  "scripts/manage",
+  "scripts/license_inventory.py",
+  "backend/manage.py",
+  "backend/portal/__init__.py",
+  "pyproject.toml",
+  "uv.lock",
+  ".env.example",
+  ".gitignore",
+  "backend/config/**",
+  "frontend/package.json",
+  "frontend/package-lock.json",
+  "frontend/next.config.ts",
+  "frontend/tsconfig.json",
+  "frontend/scripts/check-api-contracts.mjs",
+  "docs/OPERATIONS.md",
+  "docs/LICENSES.md",
+  "docs/licenses/**",
+]
+
+# Any lane may edit these. Keep edits small and local to your feature, rebase
+# on origin/main before opening and before merging the PR, and follow the
+# migration rule in agents/README.md.
+[shared]
+paths = [
+  "backend/portal/models.py",
+  "backend/portal/api.py",
+  "backend/portal/api_errors.py",
+  "backend/portal/admin.py",
+  "backend/portal/logging.py",
+  "backend/portal/migrations/**",
+  "backend/portal/management/commands/seed_demo.py",
+  "backend/tests/test_portal.py",
+  "backend/tests/test_concurrency.py",
+  "frontend/app/**",
+  "frontend/public/campus-*.png",
+  "frontend/public/*.svg",
+  "frontend/components/manage.tsx",
+  "frontend/components/picker.tsx",
+  "frontend/lib/api.ts",
+  "frontend/lib/portal-location.ts",
+  "docs/ARCHITECTURE.md",
+]
