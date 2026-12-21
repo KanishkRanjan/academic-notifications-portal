@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 .venv/bin/ruff check backend
 .venv/bin/ruff format --check backend
+python3 -m unittest scripts/test_agent.py
 scripts/manage makemigrations --check --dry-run
 scripts/manage check
 scripts/manage test backend/tests --verbosity 1
