@@ -2,6 +2,7 @@ import math
 from datetime import date
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from .access import lock_portal
 from .models import Submission, SubmissionRevision, Upload, FormVersion
@@ -81,7 +82,11 @@ def validate_answers(version, data, user):
             valid = (
                 isinstance(value, str)
                 and Upload.objects.filter(
-                    pk=value, owner=user, form_version=version, scan="clean", submission=None
+                    Q(submission=None) | Q(submission__user=user, submission__version=version),
+                    pk=value,
+                    owner=user,
+                    form_version=version,
+                    scan="clean",
                 ).exists()
             )
         if kind == "upload" and valid:
@@ -111,7 +116,7 @@ def submit(user, version, data):
     validate_answers(version, data, user)
     previous = Submission.objects.filter(version=version, user=user).first()
     if previous and not version.editable:
-        raise ValidationError("A response has already been recorded.")
+        raise ValidationError("A response has already been recorded. This form does not allow changes.")
     submission = previous or Submission.objects.create(version=version, user=user)
     SubmissionRevision.objects.create(submission=submission, data=data)
     for field in version.schema["fields"]:

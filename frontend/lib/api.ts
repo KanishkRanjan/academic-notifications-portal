@@ -130,6 +130,9 @@ export const formSchema = z.object({
   editable: z.boolean(),
   submitted: z.boolean(),
   receipt: z.string().nullable(),
+  answers: z.record(z.string(), z.unknown()).nullable(),
+  submitted_at: z.string().nullable(),
+  updated_at: z.string().nullable(),
 });
 export type PortalForm = z.infer<typeof formSchema>;
 export const pollSchema = z.object({
