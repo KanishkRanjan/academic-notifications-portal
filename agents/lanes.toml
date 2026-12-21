@@ -147,7 +147,7 @@ owns = [
   ".github/**",
   "deploy/**",
   ".dockerignore",
-  "scripts/agent",
+  "scripts/agent", "scripts/test_agent.py",
   "scripts/bootstrap",
   "scripts/check",
   "scripts/dev",
