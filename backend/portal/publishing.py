@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
-from .access import audit, lock_portal, require, require_content
+from .access import audit, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
     Approval,
@@ -19,6 +19,7 @@ from .models import (
     Preference,
     Recipient,
     Revision,
+    ScanOverrideAlert,
     Scope,
 )
 
@@ -280,9 +281,71 @@ def transition(actor, revision, action, targets=None):
             if mandatory_delivery or preference is None or preference.email:
                 Outbox.objects.create(recipient=recipient)
         publish_files(revision)
+        if revision.item.kind == "general":
+            queue_scan_alerts(revision, actor)
     revision.save()
     audit(actor, f"revision.{action}", revision.pk)
     return revision
+
+
+SCAN_ALERT = "files.scan.alerts"
+
+
+def overridden_attachments(revision):
+    return (
+        revision.attachments.filter(scan="bypassed", removed_at=None).select_related("owner").order_by("pk")
+    )
+
+
+def queue_scan_alerts(revision, actor):
+    """Queue one alert per holder of files.scan.alerts when an announcement goes out unscanned."""
+    if not overridden_attachments(revision).exists():
+        return
+    from django.contrib.auth.models import User
+
+    for user in User.objects.filter(is_active=True, student__isnull=True).order_by("pk"):
+        if has_global(user, SCAN_ALERT):
+            ScanOverrideAlert.objects.get_or_create(
+                revision=revision, user=user, defaults={"published_by": actor}
+            )
+
+
+def scan_alert_message(alert):
+    """Subject and body for a scan override alert. Names files and reasons; never includes file bytes or links."""
+    from .models import Audit
+
+    revision, item = alert.revision, alert.revision.item
+    zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
+
+    def person(user):
+        return f"{user.get_full_name() or user.username} ({user.username})"
+
+    def when(moment):
+        return timezone.localtime(moment, zone).strftime("%d %b %Y, %H:%M %Z")
+
+    lines = [
+        "An announcement was published with an attachment that skipped the malware scan.",
+        "",
+        f"Announcement: {revision.title}",
+        f"Published by: {person(alert.published_by)} on {when(revision.published_at)}",
+        f"Audience: {item.area.name} · {item.area.scope.name}",
+        f"Link: {settings.ACCOUNT_PUBLIC_ORIGIN.rstrip('/')}/announcements?post={item.pk}",
+    ]
+    if revision.effective_at and revision.effective_at > revision.published_at:
+        lines.append(f"Visible from: {when(revision.effective_at)}")
+    lines += ["", "Attachments published without a completed scan:"]
+    for upload in overridden_attachments(revision):
+        record = (
+            Audit.objects.filter(action="upload.scan_bypassed", target=str(upload.pk)).order_by("pk").first()
+        )
+        lines.append(f"- {upload.filename}, uploaded by {person(upload.owner)}")
+        lines.append(f"  Reason recorded: {record.reason if record else 'not recorded'}")
+    lines += [
+        "",
+        "The file is not attached to this message. Open the announcement in the portal to review it.",
+        "You receive this because one of your roles includes Receive scan override alerts.",
+    ]
+    return f"Scan override published: {revision.title}", "\n".join(lines)
 
 
 @transaction.atomic

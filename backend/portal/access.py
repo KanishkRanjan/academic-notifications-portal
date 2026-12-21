@@ -107,6 +107,13 @@ CATALOGUE = (
         danger=True,
     ),
     _entry(
+        "files.scan.alerts",
+        "Files",
+        "Receive scan override alerts",
+        "Get an email when an announcement is published with an attachment that skipped the malware scan.",
+        global_only=True,
+    ),
+    _entry(
         "meeting.create", "Meetings", "Create meetings", "Add meeting links and create Google Meet spaces."
     ),
     _entry("meeting.manage", "Meetings", "Manage meetings", "Edit meetings and link existing spaces."),

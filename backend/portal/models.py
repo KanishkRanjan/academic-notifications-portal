@@ -414,6 +414,23 @@ class DeliveryAttempt(models.Model):
     detail = models.CharField(max_length=200, blank=True)
 
 
+class ScanOverrideAlert(models.Model):
+    """Staff email sent when an announcement is published with an attachment that skipped scanning."""
+
+    revision = models.ForeignKey(Revision, related_name="scan_alerts", on_delete=models.PROTECT)
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    published_by = models.ForeignKey(USER, related_name="+", on_delete=models.PROTECT)
+    queued_at = models.DateTimeField(default=timezone.now)
+    status = models.CharField(max_length=12, default="queued")
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt = models.DateTimeField(default=timezone.now)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["revision", "user"], name="one_scan_alert")]
+
+
 class Form(models.Model):
     title = models.CharField(max_length=200)
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
