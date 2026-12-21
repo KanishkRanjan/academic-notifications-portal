@@ -29,6 +29,7 @@ from portal.models import (
     Submission,
 )
 from portal import publishing, access, forms, polls, roster
+from s3_test_support import mock_upload_bucket
 
 
 @override_settings(DEBUG=True)
@@ -40,9 +41,8 @@ class PortalTests(TestCase):
     def setUp(self):
         self.storage = tempfile.TemporaryDirectory()
         self.addCleanup(self.storage.cleanup)
-        self.storage_override = override_settings(
-            PRIVATE_STORAGE=self.storage.name, EMAIL_FILE_PATH=self.storage.name
-        )
+        self.enterContext(mock_upload_bucket())
+        self.storage_override = override_settings(EMAIL_FILE_PATH=self.storage.name)
         self.storage_override.enable()
         self.addCleanup(self.storage_override.disable)
         self.owner = User.objects.get(username="owner")
@@ -82,6 +82,174 @@ class PortalTests(TestCase):
         self.assertNotIn("recipients", policy)
         self.assertEqual(c.get("/api/roster").status_code, 403)
         self.assertEqual(c.get("/api/forms").status_code, 403)
+
+    def test_noticeboard_projects_published_exam_and_policy_without_duplicate_delivery(self):
+        guest = self.client_for()
+        writer = self.client_for(self.publisher)
+        exam_area = Area.objects.get(name="Examinations", scope=self.global_scope)
+        try_create = {
+            "kind": "general",
+            "area_id": exam_area.pk,
+            "title": "Wrong destination",
+            "body": "Details",
+            "summary": "Update",
+        }
+        self.assertEqual(
+            writer.post("/api/posts", try_create, content_type="application/json").status_code, 400
+        )
+        exam = self.create_revision(
+            area=exam_area,
+            kind="exam",
+            title="Exam moved",
+            summary="Exam is now on Friday",
+            topics=["activities"],
+        )
+        policy = publishing.write_revision(
+            self.publisher,
+            {
+                "title": "Future policy",
+                "body": "New policy contents",
+                "summary": "New deadline applies",
+                "effective_at": timezone.now() + timedelta(days=2),
+            },
+            self.policy,
+        )
+        initial_ids = {entry["revision_id"] for entry in guest.get("/api/public/announcements").json()}
+        self.assertTrue({exam.pk, policy.pk}.isdisjoint(initial_ids))
+        publishing.transition(self.publisher, policy, "review")
+        publishing.transition(self.owner, policy, "approve")
+        for revision in (exam, policy):
+            publishing.transition(self.publisher, revision, "publish")
+        deliveries = Outbox.objects.filter(recipient__revision__in=[exam, policy]).count()
+        for revision in (exam, policy):
+            publishing.transition(self.publisher, revision, "publish")
+        self.assertEqual(Outbox.objects.filter(recipient__revision__in=[exam, policy]).count(), deliveries)
+        self.assertGreater(deliveries, 0)
+        entries = [
+            entry
+            for entry in guest.get("/api/public/announcements").json()
+            if entry["announcement_notice"] and entry["revision_id"] not in initial_ids
+        ]
+        self.assertEqual({entry["revision_id"] for entry in entries}, {exam.pk, policy.pk})
+        self.assertEqual(len(entries), 2)
+        exam_notice = next(entry for entry in entries if entry["kind"] == "exam")
+        self.assertEqual(exam_notice["body"], exam.summary)
+        self.assertEqual(exam_notice["scope_id"], exam_area.scope_id)
+        self.assertEqual([topic["id"] for topic in exam_notice["topics"]], ["activities"])
+        source = guest.get(f"/api/public/posts/{policy.item_id}?revision={policy.pk}&notice=1")
+        self.assertTrue(source.json()["upcoming"])
+        self.assertEqual(source.json()["title"], "Future policy")
+        self.assertEqual(guest.get(f"/api/public/posts/{policy.item_id}").json()["revision_id"], self.rev.pk)
+        self.assertEqual(
+            guest.get(f"/api/public/posts/{policy.item_id}?revision={policy.pk}").status_code, 404
+        )
+
+    def test_announcement_actions_and_reminders_keep_the_original_audience(self):
+        staff = self.client_for(self.publisher)
+        original = self.create_revision(
+            title="Apply for the committee",
+            action_label="Open application form",
+            action_url="https://example.com/application",
+            deadline=timezone.now() + timedelta(days=1),
+        )
+        publishing.transition(self.publisher, original, "publish")
+        payload = {
+            "area_id": self.area.pk,
+            "kind": "general",
+            "title": "Applications close tomorrow",
+            "body": "Read the guide.",
+            "summary": "Last call",
+            "action_label": original.action_label,
+            "action_url": original.action_url,
+            "reminder_of": original.item_id,
+        }
+        self.assertEqual(
+            staff.post(
+                "/api/posts",
+                {**payload, "action_url": "javascript:alert(1)"},
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        batch = Batch.objects.get(period__name="2026–27", year__number=2, name="A")
+        scoped = Area.objects.create(
+            name="General", scope=Scope.objects.get(batch=batch), category=self.area.category
+        )
+        self.assertEqual(
+            staff.post(
+                "/api/posts", {**payload, "area_id": scoped.pk}, content_type="application/json"
+            ).status_code,
+            400,
+        )
+        created = staff.post("/api/posts", payload, content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        revision_id = created.json()["revision_id"]
+        self.assertEqual(
+            staff.post(
+                f"/api/revisions/{revision_id}/publish", {}, content_type="application/json"
+            ).status_code,
+            200,
+        )
+        entry = next(
+            item
+            for item in self.client_for().get("/api/public/announcements").json()
+            if item["revision_id"] == revision_id
+        )
+        self.assertEqual(entry["reminder_of"], original.item_id)
+        self.assertEqual(entry["action_label"], original.action_label)
+        self.assertEqual(entry["action_url"], original.action_url)
+
+    def test_year_and_batch_announcements_use_scoped_permissions_and_recipients(self):
+        batch = Membership.objects.get(student__user=self.student).batch
+        batch_scope = Scope.objects.get(batch=batch)
+        year_scope = Scope.objects.create(name="Year 2", year=batch.year)
+        year_area = Area.objects.create(name="General", scope=year_scope, category=self.area.category)
+        batch_area = Area.objects.create(name="General", scope=batch_scope, category=self.area.category)
+        staff = User.objects.create_user(username="announcement-batch-writer")
+        role = Role.objects.create(
+            name="Batch announcement publisher",
+            capabilities=["content.general.write", "content.general.publish"],
+        )
+        Assignment.objects.create(
+            user=staff, role=role, scope=batch_scope, assigned_by=self.owner, reason="Test"
+        )
+        client = self.client_for(staff)
+        payload = {"kind": "general", "title": "Year or batch notice", "body": "Details", "summary": "Update"}
+        self.assertEqual(
+            client.post(
+                "/api/posts", {**payload, "area_id": year_area.pk}, content_type="application/json"
+            ).status_code,
+            403,
+        )
+        response = client.post(
+            "/api/posts", {**payload, "area_id": batch_area.pk}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 201)
+        batch_revision = Revision.objects.get(pk=response.json()["revision_id"])
+        publishing.transition(staff, batch_revision, "publish")
+        self.assertEqual(set(batch_revision.recipients.values_list("user_id", flat=True)), {self.student.pk})
+        year_revision = self.create_revision(area=year_area)
+        publishing.transition(self.publisher, year_revision, "publish")
+        self.assertEqual(
+            set(year_revision.recipients.values_list("user_id", flat=True)),
+            {self.student.pk, self.student2.pk},
+        )
+
+    def test_duplicate_links_are_shown_once_without_reordering(self):
+        first = "https://example.com"
+        second = "https://example.com/guide"
+        submitted = [first, second, first]
+        draft = self.create_revision(links=submitted)
+        self.assertEqual(draft.links, [first, second])
+
+        Revision.objects.filter(pk=draft.pk).update(links=submitted)
+        workspace = self.client_for(self.publisher).get("/api/workspace").json()
+        preview = next(entry for entry in workspace["drafts"] if entry["revision_id"] == draft.pk)
+        self.assertEqual(preview["links"], [first, second])
+
+        publishing.transition(self.publisher, draft, "publish")
+        post = self.client_for().get(f"/api/public/posts/{draft.item_id}").json()
+        self.assertEqual(post["links"], [first, second])
 
     def test_announcement_topics_filter_only_the_current_published_revision(self):
         first = self.create_revision(title="Club internship workshop", topics=["clubs", "internships"])
@@ -461,8 +629,19 @@ class PortalTests(TestCase):
                     "scope_id": 1,
                     "name": "Extra owner",
                     "rank": 1,
-                    "capabilities": ["administrator"],
+                    "capabilities": ["portal.owner"],
                     "reason": "Invalid capability",
+                },
+            )
+        with self.assertRaises(PermissionDenied):
+            access.save_role(
+                self.publisher,
+                {
+                    "scope_id": 1,
+                    "name": "Self-made administrator",
+                    "rank": 1,
+                    "capabilities": ["administrator"],
+                    "reason": "Only the owner may grant Administrator",
                 },
             )
         with self.assertRaises(PermissionDenied):
@@ -653,7 +832,9 @@ class PortalTests(TestCase):
         self.assertFalse(access.content_allowed(self.publisher, "write", self.area, "general"))
         self.assertTrue(Assignment.objects.filter(pk=assignment.pk).exists())
         response = self.client_for(self.owner).get("/api/roles").json()
-        self.assertNotIn(assignment.pk, [a["id"] for a in response["assignments"]])
+        history = {a["id"]: a for a in response["assignments"]}
+        self.assertEqual(history[assignment.pk]["status"], "removed")
+        self.assertEqual(response["roles"][0]["members"], 0)
 
     def test_form_titles_are_saved_per_version(self):
         version = FormVersion.objects.first()

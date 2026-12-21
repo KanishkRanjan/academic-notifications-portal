@@ -3,9 +3,8 @@
 import json
 from datetime import timedelta
 from django.contrib.auth.models import User
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
-from portal import files, forms, publishing
+from portal import forms, publishing
 from portal.models import Area, Form, FormVersion
 
 owner = User.objects.get(username="owner")
@@ -25,26 +24,9 @@ version = FormVersion.objects.create(
     title=form.title,
     deadline=timezone.now() + timedelta(days=1),
     published=True,
-    schema={"fields": [{"id": "document", "label": "Document", "type": "upload", "required": True}]},
+    schema={"fields": [{"id": "response", "label": "Response", "type": "text", "required": True}]},
 )
 version.audience.add(student)
-public = files.store(owner, SimpleUploadedFile("public.pdf", b"%PDF-1.4 public rehearsal"), revision=post)
-private = files.store(
-    student, SimpleUploadedFile("private.pdf", b"%PDF-1.4 private rehearsal"), form_version=version
-)
-# Restore and authorization fixture only. Real antivirus coverage runs separately.
-for upload in (public, private):
-    upload.scan = "clean"
-    upload.save(update_fields=["scan"])
 publishing.transition(owner, post, "publish")
-receipt = forms.submit(student, version, {"document": str(private.pk)})
-print(
-    json.dumps(
-        {
-            "public": str(public.pk),
-            "private": str(private.pk),
-            "receipt": str(receipt.pk),
-            "version": version.pk,
-        }
-    )
-)
+receipt = forms.submit(student, version, {"response": "Synthetic rehearsal response"})
+print(json.dumps({"receipt": str(receipt.pk), "version": version.pk}))

@@ -1,0 +1,383 @@
+"""Discord-style roles: permission catalogue, owner-only Administrator, delegated controls and the faster resolver."""
+
+from datetime import timedelta
+from importlib import import_module
+
+from django.apps import apps
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.db import connection
+from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from portal import access
+from portal.models import Area, Assignment, Audit, Overwrite, Role, Scope
+
+
+def reference_resolve(user, area):
+    """The resolver as written before batching: one query set per call. Used to prove equal results."""
+    if not user.is_active or access.is_student(user):
+        return set()
+    assignments = list(access.active_assignments(user))
+    if access.is_owner(user) or access.is_administrator(assignments):
+        return set(access.CAPABILITIES)
+    assignments = [a for a in assignments if access.contains(a.scope, area.scope)]
+    permissions = set()
+    for assignment in assignments:
+        allowed = set(assignment.role.capabilities)
+        permissions |= allowed if access.global_scope(assignment.scope) else allowed - access.GLOBAL_ONLY
+    now = timezone.now()
+    query = (
+        Overwrite.objects.filter(category=area.category, area=None)
+        if area.synced
+        else Overwrite.objects.filter(area=area, category=None)
+    )
+    overwrites = [
+        o for o in query if (o.expires is None or o.expires > now) and access.contains(o.scope, area.scope)
+    ]
+    role_ids = {a.role_id for a in assignments}
+    for group in (
+        [o for o in overwrites if o.role_id is None and o.member_id is None],
+        [o for o in overwrites if o.role_id in role_ids],
+        [o for o in overwrites if o.member_id == user.pk],
+    ):
+        denies = set().union(*(set(o.denies) for o in group)) - access.GLOBAL_ONLY
+        allows = set().union(*(set(o.allows) for o in group)) - access.GLOBAL_ONLY
+        permissions = (permissions - denies) | allows
+    return permissions
+
+
+@override_settings(DEBUG=True)
+class RoleTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+
+    def setUp(self):
+        self.owner = User.objects.get(username="owner")
+        self.publisher = User.objects.get(username="publisher")
+        self.college = Scope.objects.get(pk=1)
+        self.area = Area.objects.select_related("scope", "category").filter(scope=self.college).first()
+        self.batch_scope = Scope.objects.filter(batch__isnull=False).first()
+
+    def person(self, username, capabilities, scope=None, rank=1):
+        user = User.objects.create_user(username=username, email=f"{username}@example.invalid")
+        role = Role.objects.create(name=f"{username} role", rank=rank, capabilities=capabilities)
+        Assignment.objects.create(
+            user=user, role=role, scope=scope or self.college, assigned_by=self.owner, reason="Synthetic"
+        )
+        return user, role
+
+    def client_for(self, user):
+        client = Client()
+        client.force_login(user)
+        return client
+
+    def post(self, user, route, data):
+        return self.client_for(user).post("/api/" + route, data, content_type="application/json")
+
+    def test_catalogue_covers_every_checked_permission_with_labels(self):
+        keys = [entry["key"] for entry in access.CATALOGUE]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertTrue(all(entry["label"] and entry["description"] for entry in access.CATALOGUE))
+        for key in ("categories.manage", "audit.read", "accounts.domains", "overwrites.sync"):
+            self.assertIn(key, access.GLOBAL_ONLY)
+        self.assertNotIn("announcement.topics.manage", access.CAPABILITIES)
+        self.assertEqual(access.OWNER_ONLY, {"administrator"})
+
+    def test_batched_resolver_matches_reference_for_every_area(self):
+        manager, role = self.person("area.manager", ["content.write", "content.publish", "poll.manage"])
+        scoped, _ = self.person("batch.manager", ["content.write", "roles.manage"], self.batch_scope)
+        category = self.area.category
+        Overwrite.objects.create(category=category, scope=self.college, denies=["content.publish"])
+        Overwrite.objects.create(category=category, scope=self.college, role=role, allows=["content.publish"])
+        Overwrite.objects.create(
+            category=category, scope=self.college, member=manager, denies=["poll.manage"]
+        )
+        Overwrite.objects.create(
+            category=category,
+            scope=self.college,
+            member=manager,
+            allows=["form.manage"],
+            expires=timezone.now() - timedelta(days=1),
+        )
+        independent = Area.objects.create(
+            name="Independent", scope=self.batch_scope, category=category, synced=False
+        )
+        Overwrite.objects.create(
+            area=independent, scope=independent.scope, role=role, denies=["content.write"]
+        )
+        areas = list(Area.objects.select_related("scope__batch", "category"))
+        for user in (manager, scoped, self.publisher, self.owner, User.objects.get(username="student")):
+            batched = access.resolve_areas(user, areas)
+            for area in areas:
+                self.assertEqual(
+                    set(batched[area.pk]["permissions"]), reference_resolve(user, area), (user, area)
+                )
+
+    def test_role_save_cost_does_not_grow_with_every_area(self):
+        manager, _ = self.person("rank.manager", sorted(access.CAPABILITIES - access.OWNER_ONLY), rank=50)
+        low = Role.objects.create(name="Low", rank=5, capabilities=["content.write"])
+        for index in range(5):
+            holder = User.objects.create_user(username=f"holder{index}", email=f"h{index}@example.invalid")
+            Assignment.objects.create(
+                user=holder, role=low, scope=self.college, assigned_by=self.owner, reason="Synthetic"
+            )
+        data = {
+            "name": "Low",
+            "rank": 5,
+            "capabilities": ["content.write", "content.publish"],
+            "reason": "Grow",
+        }
+        with CaptureQueriesContext(connection) as queries:
+            access.save_role(manager, data, low.pk)
+        self.assertLess(len(queries), 60, "Role save should share one resolver across areas and holders")
+
+    def test_new_college_wide_permissions_unlock_only_their_feature(self):
+        auditor, _ = self.person("auditor", ["audit.read"])
+        batch_auditor, _ = self.person("batch.auditor", ["audit.read", "accounts.domains"], self.batch_scope)
+        self.assertEqual(self.client_for(auditor).get("/api/audit").status_code, 200)
+        self.assertEqual(self.client_for(auditor).get("/api/account-domains").status_code, 403)
+        self.assertEqual(self.client_for(batch_auditor).get("/api/audit").status_code, 403)
+        self.assertEqual(self.client_for(batch_auditor).get("/api/account-domains").status_code, 403)
+
+        domains, _ = self.person("domains.manager", ["accounts.domains"])
+        current = self.client_for(domains).get("/api/account-domains").json()
+        response = self.post(
+            domains,
+            "account-domains",
+            {**current, "management_domains": ["newtonschool.co"], "reason": "Drop owner's domain"},
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.post(
+            domains,
+            "account-domains",
+            {**current, "student_domains": ["example.edu", "example.invalid"], "reason": "Narrow students"},
+        )
+        self.assertEqual(response.status_code, 200)
+        entry = Audit.objects.filter(action="accounts.domains").latest("pk")
+        self.assertIn("adypu.edu.in", entry.details["before"]["student_domains"])
+
+    def test_baseline_and_sync_permissions_replace_owner_only_checks(self):
+        manager, _ = self.person("override.manager", ["overwrites.manage", "content.write"])
+        baseline = {"area_id": self.area.pk, "allows": [], "denies": ["content.write"], "reason": "Baseline"}
+        self.assertEqual(self.post(manager, "overwrites", baseline).status_code, 403)
+        sync = {"area_id": self.area.pk, "synced": False, "reason": "Independent"}
+        self.assertEqual(self.post(manager, "area-sync", sync).status_code, 403)
+
+        trusted, _ = self.person(
+            "baseline.manager",
+            ["overwrites.manage", "overwrites.baseline", "overwrites.sync", "content.write"],
+        )
+        self.assertEqual(self.post(trusted, "overwrites", baseline).status_code, 200)
+        self.assertEqual(self.post(trusted, "area-sync", sync).status_code, 200)
+        self.area.refresh_from_db()
+        self.assertFalse(self.area.synced)
+
+    def test_sync_change_cannot_widen_the_managers_own_permissions(self):
+        manager, _ = self.person("sync.manager", ["overwrites.manage", "overwrites.sync", "content.write"])
+        self.area.synced = False
+        self.area.save()
+        Overwrite.objects.create(
+            area=self.area, scope=self.area.scope, member=manager, denies=["content.write"]
+        )
+        self.assertFalse(access.content_allowed(manager, "write", self.area, "general"))
+        response = self.post(
+            manager, "area-sync", {"area_id": self.area.pk, "synced": True, "reason": "Escape"}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.area.refresh_from_db()
+        self.assertFalse(self.area.synced)
+
+    def test_administrator_bypasses_overrides_but_only_college_wide_and_only_from_the_owner(self):
+        admin_role = access.save_role(
+            self.owner,
+            {
+                "name": "Administrators",
+                "rank": 90,
+                "capabilities": ["administrator"],
+                "reason": "Owner grants",
+            },
+        )
+        admin = User.objects.create_user(username="college.admin", email="admin@example.invalid")
+        access.assign_role(
+            self.owner,
+            {
+                "scope_id": 1,
+                "role_id": admin_role.pk,
+                "user_id": admin.pk,
+                "starts": timezone.now(),
+                "reason": "Admin",
+            },
+        )
+        Overwrite.objects.create(
+            category=self.area.category, scope=self.college, member=admin, denies=["content.write"]
+        )
+        result = access.resolve(admin, self.area)
+        self.assertTrue(result["bypass"])
+        self.assertEqual(result["stages"][0]["reason"], "administrator")
+        self.assertTrue(access.has_global(admin, "audit.read"))
+
+        batch_admin = User.objects.create_user(username="batch.admin", email="batch@example.invalid")
+        Assignment.objects.create(
+            user=batch_admin, role=admin_role, scope=self.batch_scope, assigned_by=self.owner, reason="Scoped"
+        )
+        self.assertFalse(access.resolve(batch_admin, self.area)["bypass"])
+        self.assertEqual(access.resolve(batch_admin, scope=self.batch_scope)["permissions"], [])
+
+        target = User.objects.create_user(username="next.admin", email="next@example.invalid")
+        with self.assertRaises(PermissionDenied):
+            access.assign_role(
+                admin,
+                {
+                    "scope_id": 1,
+                    "role_id": admin_role.pk,
+                    "user_id": target.pk,
+                    "starts": timezone.now(),
+                    "reason": "x",
+                },
+            )
+        with self.assertRaises(PermissionDenied):
+            access.save_role(
+                admin,
+                {"name": "Second admins", "rank": 1, "capabilities": ["administrator"], "reason": "Escalate"},
+            )
+        overwrite = {"area_id": self.area.pk, "allows": ["administrator"], "denies": [], "reason": "No"}
+        self.assertEqual(self.post(self.owner, "overwrites", overwrite).status_code, 400)
+
+    def test_role_delete_requires_no_holders_and_archives_history(self):
+        empty = access.save_role(
+            self.owner, {"name": "Unused", "rank": 2, "capabilities": ["content.write"], "reason": "Try"}
+        )
+        Overwrite.objects.create(
+            category=self.area.category, scope=self.college, role=empty, allows=["poll.manage"]
+        )
+        self.assertEqual(
+            self.post(self.owner, f"roles/{empty.pk}/delete", {"reason": "Unused"}).status_code, 200
+        )
+        self.assertFalse(Role.objects.filter(pk=empty.pk).exists())
+        self.assertFalse(Overwrite.objects.filter(role_id=empty.pk).exists())
+
+        held = Role.objects.get(name="Publishing team")
+        response = self.post(self.owner, f"roles/{held.pk}/delete", {"reason": "Still held"})
+        self.assertEqual(response.status_code, 400)
+        for assignment in Assignment.objects.filter(role=held, revoked_at=None):
+            access.revoke_assignment(self.owner, assignment, "Retire role")
+        self.assertEqual(
+            self.post(self.owner, f"roles/{held.pk}/delete", {"reason": "Retire"}).status_code, 200
+        )
+        held.refresh_from_db()
+        self.assertIsNotNone(held.archived_at)
+        roles = self.client_for(self.owner).get("/api/roles").json()
+        self.assertNotIn(held.pk, [r["id"] for r in roles["roles"]])
+        self.assertIn("Publishing team", [a["role"] for a in roles["assignments"]])
+
+    def test_move_swaps_neighbours_within_the_managers_rank(self):
+        manager, _ = self.person("order.manager", ["roles.manage", "content.write"], rank=20)
+        upper = Role.objects.create(name="Upper", rank=10, capabilities=["content.write"])
+        lower = Role.objects.create(name="Lower", rank=8, capabilities=["content.write"])
+        Role.objects.filter(name="Publishing team").update(rank=3)
+        self.assertEqual(
+            self.post(
+                manager, f"roles/{lower.pk}/move", {"direction": "up", "reason": "Reorder"}
+            ).status_code,
+            200,
+        )
+        upper.refresh_from_db()
+        lower.refresh_from_db()
+        self.assertEqual((lower.rank, upper.rank), (10, 8))
+        own = Role.objects.get(name="order.manager role")
+        self.assertEqual(
+            self.post(
+                manager, f"roles/{lower.pk}/move", {"direction": "up", "reason": "Above me"}
+            ).status_code,
+            403,
+        )
+        own.refresh_from_db()
+        self.assertEqual(own.rank, 20)
+
+    def test_impact_preview_and_audit_record_before_and_after(self):
+        role = Role.objects.get(name="Publishing team")
+        preview = self.post(
+            self.owner, f"roles/{role.pk}/impact", {"capabilities": ["content.write", "audit.read"]}
+        ).json()
+        self.assertIn("audit.read", preview["added"])
+        self.assertIn("content.publish", preview["removed"])
+        self.assertIn(self.publisher.get_full_name() or self.publisher.username, preview["people"])
+        self.assertEqual(
+            preview["assignments"], Assignment.objects.filter(role=role, revoked_at=None).count()
+        )
+        access.save_role(
+            self.owner,
+            {"name": role.name, "rank": role.rank, "capabilities": ["content.write"], "reason": "Narrow"},
+            role.pk,
+        )
+        entry = Audit.objects.filter(action="role.save").latest("pk")
+        self.assertIn("content.publish", entry.details["before"]["capabilities"])
+        self.assertEqual(entry.details["after"]["capabilities"], ["content.write"])
+        self.assertEqual(entry.reason, "Narrow")
+
+    def test_reasons_are_required(self):
+        role = Role.objects.get(name="Publishing team")
+        target = User.objects.create_user(username="new.staff", email="new.staff@example.invalid")
+        response = self.post(
+            self.owner,
+            "assignments",
+            {"scope_id": 1, "role_id": role.pk, "user_id": target.pk, "reason": " "},
+        )
+        self.assertEqual(response.status_code, 400)
+        with self.assertRaises(ValidationError):
+            access.save_role(self.owner, {"name": "No reason", "rank": 1, "capabilities": []})
+
+    def test_assigner_without_role_editing_sees_the_screen_with_locks(self):
+        assigner, own_role = self.person(
+            "assigner", ["roles.assign", "content.write", "content.publish"], rank=5
+        )
+        data = self.client_for(assigner).get("/api/roles").json()
+        self.assertTrue(data["can_assign"])
+        self.assertFalse(data["can_manage"])
+        rows = {r["name"]: r for r in data["roles"]}
+        self.assertFalse(rows[own_role.name]["can_assign"])
+        self.assertTrue(all(not r["can_edit"] for r in data["roles"]))
+        self.assertNotIn("administrator", data["delegatable"])
+        student = User.objects.get(username="student")
+        self.assertEqual(self.client_for(student).get("/api/roles").status_code, 403)
+
+    def test_checker_explains_stages_for_another_person(self):
+        response = self.client_for(self.owner).get(
+            f"/api/permissions?area={self.area.pk}&user={self.publisher.pk}"
+        )
+        data = response.json()
+        self.assertEqual(data["area"]["id"], self.area.pk)
+        self.assertEqual([s["stage"] for s in data["stages"]], ["base", "baseline", "roles", "member"])
+        self.assertIn("Publishing team", data["stages"][0]["roles"])
+        outsider, _ = self.person("outsider", ["content.write"])
+        denied = self.client_for(outsider).get(
+            f"/api/permissions?area={self.area.pk}&user={self.publisher.pk}"
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_rename_migration_moves_roles_and_overwrites(self):
+        migration = import_module("portal.migrations.0022_role_catalogue")
+        role = Role.objects.create(
+            name="Old names", capabilities=["announcement.topics.manage", "content.write"]
+        )
+        overwrite = Overwrite.objects.create(
+            category=self.area.category, scope=self.college, role=role, denies=["announcement.topics.manage"]
+        )
+
+        class Editor:
+            pass
+
+        editor = Editor()
+        editor.connection = connection
+        migration.rename_capabilities(apps, editor)
+        role.refresh_from_db()
+        overwrite.refresh_from_db()
+        self.assertEqual(role.capabilities, ["categories.manage", "content.write"])
+        self.assertEqual(overwrite.denies, ["categories.manage"])
+        migration.restore_capabilities(apps, editor)
+        role.refresh_from_db()
+        self.assertIn("announcement.topics.manage", role.capabilities)

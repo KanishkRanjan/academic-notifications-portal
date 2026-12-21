@@ -58,7 +58,6 @@ from .models import (
     RosterOperation,
     Upload,
     Meeting,
-    Audit,
     Outbox,
 )
 
@@ -133,6 +132,7 @@ def revision_data(revision, request, detail=False):
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
+        "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,
         "audience": item.area.scope.name,
@@ -147,14 +147,21 @@ def revision_data(revision, request, detail=False):
         "acknowledged": bool(record and record.acknowledged_at),
         "eligible": bool(record),
         "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "action_label": revision.action_label,
+        "action_url": revision.action_url,
+        "reminder_of": revision.reminder_of_id
+        if revision.reminder_of_id and not revision.reminder_of.withdrawn
+        else None,
+        "announcement_notice": revision.announce and item.kind in publishing.NOTICE_KINDS,
         "state": revision.state,
     }
     if detail:
         current = publishing.operative(item)
         result.update(
-            links=revision.links,
+            links=list(dict.fromkeys(revision.links)),
             current_revision=current.pk if current else None,
             historical=not current or current.pk != revision.pk,
+            upcoming=revision.state == "published" and revision.effective_at > timezone.now(),
             history=[
                 {
                     "id": r.pk,
@@ -256,6 +263,7 @@ def handle(request, route):
             raise PermissionDenied("Your management roles require Google sign-in.")
     if route == "session" and method == "GET":
         user = request.user
+        resolver = access.Resolver(user)
         return Response(
             {
                 "csrf": get_token(request._request),
@@ -272,8 +280,8 @@ def handle(request, route):
                 if user.is_authenticated
                 else None,
                 "google_signin": student_signin.configured(),
-                "can_manage_announcement_topics": "announcement.topics.manage"
-                in access.resolve(user, scope=Scope())["permissions"],
+                "can_manage_announcement_topics": "categories.manage"
+                in resolver.resolve(scope=Scope())["permissions"],
                 "announcement_topics": [
                     {"id": topic, "label": label} for topic, label in announcement_topics(request).items()
                 ],
@@ -282,10 +290,16 @@ def handle(request, route):
                         "id": a.pk,
                         "name": a.name,
                         "scope": a.scope.name,
+                        "scope_id": a.scope_id,
+                        "publishing_kind": publishing.audience_kind(a),
+                        "audience_year": a.scope.batch.year.number
+                        if a.scope.batch_id
+                        else (a.scope.year.number if a.scope.year_id else None),
+                        "audience_batch": a.scope.batch.name if a.scope.batch_id else None,
                         "scope_path": a.scope.picker_path(),
                         "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
-                        "permissions": access.resolve(user, a)["permissions"],
+                        "permissions": resolver.resolve(a)["permissions"],
                     }
                     for a in Area.objects.select_related(
                         "scope__batch__year",
@@ -384,6 +398,24 @@ def handle(request, route):
         signed_in(request)
         logout(request)
         return Response({"ok": True})
+    if route == "public/announcements" and method == "GET":
+        notices = Revision.objects.filter(
+            item__withdrawn=False,
+            state="published",
+            announce=True,
+            item__kind__in=publishing.NOTICE_KINDS,
+        ).select_related("item__area__scope", "item__area__category", "author", "reminder_of")
+        entries = []
+        for revision in notices:
+            entry = revision_data(revision, request)
+            entry["body"] = revision.summary
+            entry["deadline"] = None
+            entries.append(entry)
+        for item in current_items().filter(kind="general"):
+            revision = publishing.operative(item)
+            if revision:
+                entries.append(revision_data(revision, request))
+        return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
     if route == "public/posts" and method == "GET":
         results = []
         query = request.query_params.get("q", "").lower()
@@ -409,8 +441,11 @@ def handle(request, route):
                 raise Http404
             signed_in(request)
         rev_id = request.query_params.get("revision")
+        visible = Q(effective_at__lte=timezone.now())
+        if request.query_params.get("notice") == "1" and item.kind in publishing.NOTICE_KINDS:
+            visible |= Q(announce=True)
         rev = (
-            get_object_or_404(item.revisions, state="published", effective_at__lte=timezone.now(), pk=rev_id)
+            get_object_or_404(item.revisions.filter(visible), state="published", pk=rev_id)
             if rev_id
             else publishing.operative(item)
         )
@@ -455,8 +490,7 @@ def handle(request, route):
         update_session_auth_hash(request, user)
         return Response({"ok": True})
     if route == "account-domains" and method in {"GET", "POST"}:
-        if not access.is_owner(request.user):
-            raise PermissionDenied("Only the Super Admin manages email domains.")
+        access.require_global(request.user, "accounts.domains")
         if method == "POST":
             parsed = account_domains.DomainSettingsInput(data=data)
             parsed.is_valid(raise_exception=True)
@@ -542,12 +576,17 @@ def handle(request, route):
             for v in FormVersion.objects.select_related("form__area__scope")
             if "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
         ]
-        published = [
-            revision_data(r, request, True)
-            for item in current_items()
-            if (r := publishing.operative(item))
-            and access.content_allowed(request.user, "write", item.area, item.kind)
-        ]
+        published = []
+        for item in current_items():
+            if not access.content_allowed(request.user, "write", item.area, item.kind):
+                continue
+            if current := publishing.operative(item):
+                published.append(revision_data(current, request, True))
+            if item.kind in publishing.NOTICE_KINDS:
+                for revision in item.revisions.filter(
+                    announce=True, state="published", effective_at__gt=timezone.now()
+                ):
+                    published.append(revision_data(revision, request, True))
         return Response({"drafts": revisions, "forms": versions, "published": published})
     if route == "class-cards" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
@@ -603,6 +642,11 @@ def handle(request, route):
             "summary": text(data, "summary", 500),
             "effective_at": moment(data.get("effective_at"), timezone.now()),
             "deadline": moment(data.get("deadline")),
+            "reminder_of": get_object_or_404(
+                current_items().filter(kind="general"), pk=number(data["reminder_of"])
+            )
+            if data.get("reminder_of") is not None
+            else None,
         }
         if values.get("kind") not in {"general", "subject", "exam", "policy", "timetable"}:
             raise ValidationError("Invalid content type.")
@@ -630,11 +674,14 @@ def handle(request, route):
                 revision__state="published",
                 revision__effective_at__lte=timezone.now(),
             ).update(opened_at=timezone.now())
-        elif action == "upload":
+        elif action in {"upload", "upload-without-scan"}:
             access.require_content(request.user, "write", rev.item.area, rev.item.kind)
             if rev.state != "draft":
                 raise ValidationError("Only draft attachments may change.")
-            upload = files.store(request.user, request.FILES["file"], revision=rev)
+            reason = text(data, "reason", 500) if action == "upload-without-scan" else None
+            upload = files.store(
+                request.user, request.FILES["file"], revision=rev, scan_override_reason=reason
+            )
             return Response({"id": str(upload.pk), "scan": upload.scan})
         else:
             raise ValidationError("Unknown revision action.")
@@ -757,29 +804,7 @@ def handle(request, route):
         return Response({"ok": True})
     if route == "area-sync" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
-        # Removing category restrictions can otherwise grant the manager their own denied permissions.
-        if not access.resolve(request.user, area)["bypass"]:
-            raise PermissionDenied(
-                "Changing category synchronization requires college-wide Administrator capability."
-            )
-        if type(data.get("synced")) is not bool:
-            raise ValidationError("Choose synchronized or independent permissions.")
-        reason = text(data, "reason", 500)
-        with transaction.atomic():
-            access.lock_portal()
-            area = Area.objects.select_for_update().get(pk=area.pk)
-            if area.synced and not data["synced"]:
-                from .models import Overwrite
-
-                Overwrite.objects.filter(area=area).delete()
-                for overwrite in Overwrite.objects.filter(category=area.category, area=None):
-                    overwrite.pk = None
-                    overwrite.area = area
-                    overwrite.category = None
-                    overwrite.save()
-            area.synced = data["synced"]
-            area.save(update_fields=["synced"])
-            access.audit(request.user, "area.sync", area.pk, reason)
+        access.set_area_sync(request.user, area, data.get("synced"), data.get("reason"))
         return Response({"ok": True})
     if route == "recipient-exemption" and method == "POST":
         reason = text(data, "reason", 500)
@@ -796,38 +821,25 @@ def handle(request, route):
             request.user, get_object_or_404(Outbox, pk=number(data.get("outbox_id"))), reason
         )
         return Response({"ok": True})
-    if route == "roles":
-        access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
-        if method == "GET":
-            return Response(
-                {
-                    "roles": list(
-                        Role.objects.values("id", "name", "rank", "capabilities", "google_required")
-                    ),
-                    "capabilities": sorted(access.CAPABILITIES),
-                    "scopes": [
-                        {"id": scope.pk, "name": scope.name, "path": scope.picker_path()}
-                        for scope in Scope.objects.select_related(
-                            "batch__year", "batch__period", "year", "period"
-                        )
-                    ],
-                    "users": list(
-                        User.objects.filter(is_active=True, student__isnull=True).values(
-                            "id", "username", "first_name", "last_name"
-                        )
-                    ),
-                    "assignments": list(
-                        Assignment.objects.filter(revoked_at=None, user__student__isnull=True).values(
-                            "id", "user_id", "role_id", "scope_id", "starts", "ends"
-                        )
-                    ),
-                }
-            )
+    if route == "roles" and method == "GET":
+        return Response(management_views.role_overview(request.user))
+    if route == "roles" and method == "POST":
         role = access.save_role(request.user, data, data.get("id"))
         return Response({"id": role.pk})
+    if len(parts) == 3 and parts[0] == "roles" and parts[1].isdecimal() and method == "POST":
+        role = get_object_or_404(Role, pk=int(parts[1]), archived_at=None)
+        if parts[2] == "move":
+            access.move_role(request.user, role, data.get("direction"), data.get("reason"))
+            return Response({"ok": True})
+        if parts[2] == "delete":
+            access.delete_role(request.user, role, data.get("reason"))
+            return Response({"ok": True})
+        if parts[2] == "impact":
+            return Response(access.role_impact(request.user, role, data.get("capabilities")))
+        raise Http404
     if route == "assignments/revoke" and method == "POST":
         assignment = get_object_or_404(Assignment, pk=number(data.get("id")))
-        access.revoke_assignment(request.user, assignment, text(data, "reason", 500))
+        access.revoke_assignment(request.user, assignment, data.get("reason"))
         return Response({"ok": True})
     if route == "assignments" and method == "POST":
         values = {
@@ -838,12 +850,12 @@ def handle(request, route):
         result = access.assign_role(request.user, values)
         return Response({"id": result.pk})
     if route == "permissions" and method == "GET":
-        area = get_object_or_404(Area, pk=request.query_params.get("area"))
-        target = request.user
-        if request.query_params.get("user"):
-            access.require(request.user, "roles.manage", scope=Scope.objects.get(pk=1))
-            target = get_object_or_404(User, pk=request.query_params["user"])
-        return Response(access.resolve(target, area))
+        area_id, user_id = request.query_params.get("area", ""), request.query_params.get("user", "")
+        if not area_id.isdecimal() or (user_id and not user_id.isdecimal()):
+            raise ValidationError("Choose a person and an area.")
+        area = get_object_or_404(Area, pk=int(area_id))
+        target = get_object_or_404(User, pk=int(user_id)) if user_id else request.user
+        return Response(management_views.explain(request.user, target, area))
     if route == "overwrites" and method == "POST":
         area = area_for(request, data, "overwrites.manage")
         result = access.set_overwrite(
@@ -982,15 +994,7 @@ def handle(request, route):
             )
         return Response(reports)
     if route == "audit" and method == "GET":
-        if not access.is_owner(request.user):
-            raise PermissionDenied("Only the portal owner can inspect the global audit log.")
-        return Response(
-            list(
-                Audit.objects.order_by("-pk").values(
-                    "id", "actor__username", "action", "target", "reason", "at"
-                )[:200]
-            )
-        )
+        return Response(management_views.audit_log(request.user))
     if len(parts) == 3 and parts[0] == "export" and method == "GET":
         if parts[1] == "views":
             if not parts[2].isdecimal():

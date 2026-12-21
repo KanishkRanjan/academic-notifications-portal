@@ -680,6 +680,20 @@
   },
   {
     "ecosystem": "python",
+    "name": "boto3",
+    "version": "1.44.22",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "botocore",
+    "version": "1.44.22",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "certifi",
     "version": "2026.11.20",
     "license": "MPL-2.0",
@@ -690,6 +704,13 @@
     "name": "cffi",
     "version": "2.1.1",
     "license": "MIT-0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "charset-normalizer",
+    "version": "3.5.3",
+    "license": "MIT",
     "installed": true
   },
   {
@@ -778,6 +799,27 @@
   },
   {
     "ecosystem": "python",
+    "name": "jmespath",
+    "version": "1.1.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "MarkupSafe",
+    "version": "3.0.4",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "moto",
+    "version": "5.2.7",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "openpyxl",
     "version": "3.1.5",
     "license": "MIT",
@@ -816,6 +858,13 @@
     "name": "psycopg-binary",
     "version": "3.3.9",
     "license": "LGPL-3.0-only",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "py-partiql-parser",
+    "version": "0.6.3",
+    "license": "MIT",
     "installed": true
   },
   {
@@ -862,6 +911,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "python-dateutil",
+    "version": "2.9.0.post0",
+    "license": "Dual License",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "python-dotenv",
     "version": "1.2.4",
     "license": "BSD-3-Clause",
@@ -869,8 +925,43 @@
   },
   {
     "ecosystem": "python",
+    "name": "PyYAML",
+    "version": "6.0.4",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "requests",
+    "version": "2.34.2",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "responses",
+    "version": "0.26.3",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "ruff",
     "version": "0.17.6",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "s3transfer",
+    "version": "0.19.3",
+    "license": "Apache License 2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "six",
+    "version": "1.17.0",
     "license": "MIT",
     "installed": true
   },
@@ -886,6 +977,27 @@
     "name": "typing_extensions",
     "version": "4.16.0",
     "license": "PSF-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "urllib3",
+    "version": "2.8.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "Werkzeug",
+    "version": "3.1.9",
+    "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "xmltodict",
+    "version": "1.1.1",
+    "license": "MIT",
     "installed": true
   }
 ]

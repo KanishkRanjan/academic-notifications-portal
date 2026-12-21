@@ -12,10 +12,8 @@ x-app: &app
     CSRF_TRUSTED_ORIGINS: ${PORTAL_ORIGIN:-https://localhost:8443}
     ACCOUNT_PUBLIC_ORIGIN: ${PORTAL_ORIGIN:-https://localhost:8443}
     SECURE_SSL_REDIRECT: '1'
-    PRIVATE_STORAGE: /app/.runtime/private
   volumes:
-    - ${PORTAL_DATA_ROOT:?Set an absolute data path}/private:/app/.runtime/private
-    - ${PORTAL_DATA_ROOT}/static:/app/.runtime/static
+    - ${PORTAL_DATA_ROOT:?Set an absolute data path}/static:/app/.runtime/static
     - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
 
 services:
@@ -62,11 +60,10 @@ services:
     environment:
       DEBUG: '0'
       DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
-      PRIVATE_STORAGE: /app/.runtime/private
       UPLOAD_SCAN_COMMAND: /app/scripts/clamav-scan
       CLAMAV_TMPDIR: /app/.runtime/tmp
+      TMPDIR: /app/.runtime/tmp
     volumes:
-      - ${PORTAL_DATA_ROOT}/private:/app/.runtime/private:ro
       - signatures:/var/lib/clamav:ro
     command: [python, backend/manage.py, scan_uploads, --watch]
     depends_on:

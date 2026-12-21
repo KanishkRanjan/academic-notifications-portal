@@ -132,6 +132,7 @@ export const controlsSchema = z.object({
   can_sync: z.boolean(),
   can_baseline: z.boolean(),
   capabilities: z.array(z.string()),
+  catalogue: z.array(z.lazy(() => catalogueEntrySchema)),
   roles: z.array(z.object({ id: z.number(), name: z.string() })),
   users: z.array(
     z.object({ id: z.number(), name: z.string(), username: z.string() }),
@@ -149,3 +150,120 @@ export const controlsSchema = z.object({
     }),
   ),
 });
+
+export const catalogueEntrySchema = z.object({
+  key: z.string(),
+  group: z.string(),
+  label: z.string(),
+  description: z.string(),
+  global_only: z.boolean(),
+  owner_only: z.boolean(),
+  danger: z.boolean(),
+});
+export type CatalogueEntry = z.infer<typeof catalogueEntrySchema>;
+
+export const assignmentStatusSchema = z.enum([
+  "scheduled",
+  "active",
+  "ended",
+  "removed",
+]);
+
+export const rolesSchema = z.object({
+  is_owner: z.boolean(),
+  can_manage: z.boolean(),
+  can_assign: z.boolean(),
+  can_audit: z.boolean(),
+  catalogue: z.array(catalogueEntrySchema),
+  delegatable: z.array(z.string()),
+  roles: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      description: z.string(),
+      rank: z.number(),
+      capabilities: z.array(z.string()),
+      google_required: z.boolean(),
+      members: z.number(),
+      can_edit: z.boolean(),
+      can_assign: z.boolean(),
+      locked_reason: z.string(),
+    }),
+  ),
+  scopes: z.array(
+    z.object({ id: z.number(), name: z.string(), path: z.array(z.string()) }),
+  ),
+  users: z.array(
+    z.object({ id: z.number(), name: z.string(), username: z.string() }),
+  ),
+  areas: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      category: z.string(),
+      scope: z.string(),
+    }),
+  ),
+  assignments: z.array(
+    z.object({
+      id: z.number(),
+      user_id: z.number(),
+      role_id: z.number(),
+      role: z.string(),
+      scope_id: z.number(),
+      scope: z.string(),
+      starts: z.string(),
+      ends: z.string().nullable(),
+      status: assignmentStatusSchema,
+      assigned_by: z.string(),
+      reason: z.string(),
+      revoked_at: z.string().nullable(),
+    }),
+  ),
+});
+export type RolesData = z.infer<typeof rolesSchema>;
+
+export const impactSchema = z.object({
+  added: z.array(z.string()),
+  removed: z.array(z.string()),
+  people: z.array(z.string()),
+  scopes: z.array(z.string()),
+  assignments: z.number(),
+});
+
+export const explainSchema = z.object({
+  permissions: z.array(z.string()),
+  bypass: z.boolean(),
+  person: z.string(),
+  owner: z.boolean(),
+  synced: z.boolean(),
+  area: z.object({
+    id: z.number(),
+    name: z.string(),
+    category: z.string(),
+    scope: z.string(),
+  }),
+  stages: z.array(
+    z.object({
+      stage: z.string(),
+      reason: z.string().optional(),
+      source: z.string().optional(),
+      roles: z.array(z.string()).optional(),
+      allows: z.array(z.string()).optional(),
+      denies: z.array(z.string()).optional(),
+      permissions: z.array(z.string()).optional(),
+    }),
+  ),
+});
+
+export const auditSchema = z.array(
+  z.object({
+    id: z.number(),
+    actor: z.string(),
+    action: z.string(),
+    target: z.string(),
+    reason: z.string(),
+    details: z.record(z.string(), z.unknown()),
+    at: z.string(),
+  }),
+);

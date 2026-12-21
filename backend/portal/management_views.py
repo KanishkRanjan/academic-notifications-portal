@@ -3,6 +3,7 @@
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from . import access, publishing
 from .models import Area, Category, Role, Scope, Overwrite, Recipient, Outbox, Poll
@@ -15,7 +16,7 @@ def overview(actor):
             "scope__batch__year", "scope__batch__period", "scope__year", "scope__period", "category"
         )
     )
-    area_permissions = {a.pk: set(access.resolve(actor, a)["permissions"]) for a in all_areas}
+    area_permissions = {pk: set(r["permissions"]) for pk, r in access.resolve_areas(actor, all_areas).items()}
     areas = [a for a in all_areas if "overwrites.manage" in area_permissions[a.pk]]
     deliveries = []
     for row in Outbox.objects.select_related("recipient__user", "recipient__revision__item__area").order_by(
@@ -95,7 +96,7 @@ def area_controls(actor, area):
         else Overwrite.objects.filter(area=area, category=None)
     )
     candidates = set(publishing.audience(area.scope))
-    if access.is_owner(actor):
+    if permissions["bypass"]:
         users = User.objects.filter(is_active=True)
     else:
         users = User.objects.filter(is_active=True, pk__in=candidates | {actor.pk})
@@ -104,10 +105,11 @@ def area_controls(actor, area):
         "synced": area.synced,
         "category": area.category.name,
         "scope_id": area.scope_id,
-        "can_sync": permissions["bypass"],
-        "can_baseline": access.is_owner(actor),
+        "can_sync": "overwrites.sync" in access.resolve(actor, scope=Scope())["permissions"],
+        "can_baseline": "overwrites.baseline" in access.resolve(actor, scope=Scope())["permissions"],
         "capabilities": sorted(access.CAPABILITIES - access.GLOBAL_ONLY),
-        "roles": list(Role.objects.values("id", "name")),
+        "catalogue": [entry for entry in access.CATALOGUE if not entry["global_only"]],
+        "roles": list(Role.objects.filter(archived_at=None).order_by("-rank", "name").values("id", "name")),
         "users": [
             {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username} for u in users
         ],
@@ -181,3 +183,116 @@ def person_report(actor, user_id):
     if not records:
         raise PermissionDenied("No authorized recipient records for this account.")
     return records
+
+
+def role_overview(actor):
+    """Everything the Permissions screen needs, filtered to what this actor may do."""
+    can_manage = access.has_global(actor, "roles.manage")
+    can_assign = access.has_global(actor, "roles.assign")
+    if not (can_manage or can_assign):
+        raise PermissionDenied("Managing or assigning roles requires a college-wide permission.")
+    from .models import Assignment
+
+    delegation = access.Delegation(actor)
+    college = access.college_scope()
+    now = timezone.now()
+    roles = list(Role.objects.filter(archived_at=None).order_by("-rank", "name", "pk"))
+    members = {}
+    current = Assignment.objects.filter(revoked_at=None).filter(Q(ends__isnull=True) | Q(ends__gt=now))
+    for role_id in current.values_list("role_id", flat=True):
+        members[role_id] = members.get(role_id, 0) + 1
+    role_rows = []
+    for role in roles:
+        problem = delegation.problem(role, college)
+        role_rows.append(
+            {
+                "id": role.pk,
+                "name": role.name,
+                "description": role.description,
+                "rank": role.rank,
+                "capabilities": sorted(role.capabilities),
+                "google_required": role.google_required,
+                "members": members.get(role.pk, 0),
+                "can_edit": can_manage and problem is None,
+                "can_assign": can_assign and problem is None,
+                "locked_reason": problem or "",
+            }
+        )
+    management = User.objects.filter(student__isnull=True)
+    assignments = (
+        Assignment.objects.filter(user__in=management)
+        .select_related("user", "role", "scope", "assigned_by")
+        .order_by("-starts", "-pk")
+    )
+    return {
+        "is_owner": access.is_owner(actor),
+        "can_manage": can_manage,
+        "can_assign": can_assign,
+        "can_audit": access.has_global(actor, "audit.read"),
+        "catalogue": list(access.CATALOGUE),
+        "delegatable": delegation.delegatable(),
+        "roles": role_rows,
+        "scopes": [
+            {"id": scope.pk, "name": scope.name, "path": scope.picker_path()}
+            for scope in Scope.objects.select_related("batch__year", "batch__period", "year", "period")
+        ],
+        "users": [
+            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
+            for u in management.filter(is_active=True).order_by("first_name", "last_name", "username")
+        ],
+        "areas": [
+            {"id": a.pk, "name": a.name, "category": a.category.name, "scope": a.scope.name}
+            for a in Area.objects.select_related("category", "scope").order_by("category__name", "name")
+        ],
+        "assignments": [
+            {
+                "id": a.pk,
+                "user_id": a.user_id,
+                "role_id": a.role_id,
+                "role": a.role.name,
+                "scope_id": a.scope_id,
+                "scope": a.scope.name,
+                "starts": a.starts.isoformat(),
+                "ends": a.ends.isoformat() if a.ends else None,
+                "status": access.assignment_status(a, now),
+                "assigned_by": a.assigned_by.get_full_name() or a.assigned_by.username,
+                "reason": a.reason,
+                "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+            }
+            for a in assignments
+        ],
+    }
+
+
+def explain(actor, target, area):
+    """Stage-by-stage permission decision for one person in one area."""
+    if target.pk != actor.pk and not (
+        access.has_global(actor, "roles.manage") or access.has_global(actor, "roles.assign")
+    ):
+        raise PermissionDenied("Inspecting someone else's permissions requires a role permission.")
+    result = access.resolve(target, area)
+    return {
+        **result,
+        "person": target.get_full_name() or target.username,
+        "area": {"id": area.pk, "name": area.name, "category": area.category.name, "scope": area.scope.name},
+        "synced": area.synced,
+        "owner": access.is_owner(target),
+    }
+
+
+def audit_log(actor):
+    access.require_global(actor, "audit.read")
+    from .models import Audit
+
+    return [
+        {
+            "id": entry.pk,
+            "actor": (entry.actor.get_full_name() or entry.actor.username) if entry.actor else "System",
+            "action": entry.action,
+            "target": entry.target,
+            "reason": entry.reason,
+            "details": entry.details,
+            "at": entry.at.isoformat(),
+        }
+        for entry in Audit.objects.select_related("actor").order_by("-pk")[:300]
+    ]

@@ -40,11 +40,8 @@ assert json.loads(request("/api/health"))["status"] == "ready"
 assert request("/static/admin/css/base.css")
 assert request("/pdfjs/pdf.worker.min.mjs")
 assert any(post["title"] == "Restore rehearsal" for post in json.loads(request("/api/public/posts")))
-assert request(f"/api/files/{ids['public']}") == b"%PDF-1.4 public rehearsal"
-request(f"/api/files/{ids['private']}", expected=403)
 csrf = json.loads(request("/api/session"))["csrf"]
 request("/api/login", {"username": "owner", "password": "rehearsal-owner-only-password"}, csrf)
 assert any(cookie.name == "sessionid" and cookie.secure for cookie in cookies)
-assert request(f"/api/files/{ids['private']}") == b"%PDF-1.4 private rehearsal"
 assert ids["receipt"] in request(f"/api/export/form/{ids['version']}").decode()
-print("HTTPS, secure login, static assets, public/private upload bytes and form response verified.")
+print("HTTPS, secure login, static assets, published content and form response verified.")

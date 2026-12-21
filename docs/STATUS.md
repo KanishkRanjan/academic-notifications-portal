@@ -15,20 +15,48 @@ Updated 9 December 2026. This is the first direct implementation after disabling
 | Academic identity | College calendar with automatic current-period selection and historical records, study years, batches, admission cohort and effective-dated memberships; roster preview/confirm, transfers, promotion/repeat/leave/defer/withdraw/graduate outcomes |
 | Student group setup | One batch and lab setup with Excel and CSV preview, balanced allocation or file assignments, and explicit redistribution. Separate minor allocations begin at Year 2. |
 | Account access | Student and Management categories; Google-only Student sign-in with an active imported roster record; configurable domain lists; multi-batch CSV preview and confirm; scoped one-use account recovery |
-| Permissions | Management-only custom role bundles; multiple scoped assignments; type-specific content capabilities; role editing/revocation; rank/delegation guards; scoped overwrite resolver and effective-permissions inspector |
+| Permissions | Discord-style custom role bundles over one labelled permission catalogue; multiple scoped assignments; type-specific content capabilities; owner-granted Administrator; grantable audit log, category sync, signed-in baseline and email-domain permissions; role list with rank order, members, impact preview, reasons, delete/archive; assignment history; stage-by-stage permission checker; rank/delegation guards and scoped overwrite resolver |
 | Forms | Visual field creator, properties, reorder/remove, preview, version save/load/publish; typed restricted schema; targeted login-required responses, deadlines, receipts and CSV export; replaced versions reject new responses |
 | Polls | Identified and anonymous-answer modes, audience snapshots, duplicate protection, tracked participation, threshold-protected aggregates and separate staff reports |
 | Files | Private UUID storage, queued scans, real ClamAV integration, retries, integrity checks, guarded downloads, inline images and local PDF.js previews |
 | Meetings | Protected links, organizer OAuth, encrypted token refresh, queued space creation/association, exact-conference imports and private duration reports; real Google access unverified |
 | Operations | Locked dependencies, migrations, synthetic seed, verification commands, agent instructions, local backup/restore instructions, license inventory and notices |
 
-Category rules, scope overrides and synchronization, recipient exemptions/restoration, per-person reports, delivery retries and poll reporting now have management screens. Timed role assignments and editable form responses still lack full configuration controls in the UI. Core role editing, scoped assignment and revocation are available.
+Category rules, scope overrides and synchronization, recipient exemptions/restoration, per-person reports, delivery retries and poll reporting now have management screens. Role assignments can be given a start and end in Permissions, and the assignment history shows scheduled, active, ended and removed states; college-timezone entry, field-level date errors and browser evidence for scheduled assignments remain (task T-001). Editable form responses still lack configuration controls in the UI.
 
 Subject/offering administration is available in Academic administration. Google connector workflows are implemented and exercised locally; real Google account access remains unverified.
 
 ## Verification evidence
 
+- Roles and permissions, 21 December 2026. Migration `0022_role_catalogue` was applied to the demo; it adds role descriptions, role archiving and audit details, and renames `announcement.topics.manage` to `categories.manage` in roles and overrides. Audit log, category sync, signed-in baseline overrides and email domains now each have a college-wide permission instead of being owner-only. The new owner-granted Administrator permission bypasses overrides only on a college-wide assignment and cannot be carried by an override. The Django data inspector stays owner-only. PostgreSQL ran 166 tests on this change alone with two optional ClamAV tests skipped; ruff, migration drift, Django checks, TypeScript and the production build also passed on it. The browser and live-contract checks below ran on a working tree that also held the Policy Library category work. The new `test_roles.py` checks that the batched resolver matches the previous algorithm for every seeded area, and covers each new permission at college and batch scope, Administrator grant rules, delete/archive, reorder, impact preview, required reasons and the rename migration. On the demo data, saving a role with one holder fell from 647 queries (0.9 s) to 15 queries (15 ms), and a delegation check from 213 to 5. The in-app browser at 1280 and 390 px exercised, as the owner, a role permission change with impact preview and reason, role creation, reorder, and assignment through the dialog. As a synthetic delegated manager without Administrator it showed the locked own role, the delegation lock on a role with permissions the manager lacks, only delegatable toggles on a new role, the permission checker and the activity log. A student received HTTP 403 from `/api/roles` and `/api/audit` and saw no Permissions link. Ruff, migration drift, Django checks, TypeScript, the production build and live HTTP contracts (now including roles, audit, impact and the checker) passed. The test roles were removed afterwards; the archived "Role manager" role and an inactive synthetic `demo.rolemanager` account remain in the demo database.
+
 - Parallel agent lanes. `scripts/agent` and `agents/lanes.toml` were exercised against a sandbox bare remote on 21 December 2026: two simultaneous claims for one lane produced one winner, draft tasks and overlapping `touches` were refused, the path check rejected another lane's file and a duplicate migration number, and release refused the wrong agent. A lane worktree created its own database, bootstrapped, seeded and served Next.js on 3140 proxying Django on 8140. The GitHub Actions lane job has not run yet.
+
+- Announcement date headings. Chrome verified at 1280 and 390 px that the date heading stays visible without a divider underneath.
+
+- Announcement scan overrides. PostgreSQL ran 152 tests with two optional scanner tests skipped. Chrome exercised the override dialog, permission-based visibility, upload to simulated S3, publication, the public warning and byte-preserving download. The API tests cover missing permission or reason, scoped authorization, the audit entry and continued scan requirements for policies and forms.
+
+- S3-only uploads. Django and the scanner use a private bucket and verify SHA-256 when reading uploaded bytes. PostgreSQL ran 150 tests with Moto simulating S3, including the real ClamAV cases. Chrome verified that an unconfigured bucket produces a clear attachment error and keeps the saved draft. TypeScript, production build, live HTTP contracts and Compose configuration validation passed. A live AWS bucket and the Compose deployment rehearsal remain unverified.
+
+- Announcement metadata and actions. Chrome at 1280 and 390 px verified the required notice above the title, three category tags below the byline, the separate form text link at the bottom, and navigation from the row. TypeScript passed.
+
+- Duplicate announcement links. A PostgreSQL regression test reproduced the duplicate on draft save and passed after filtering repeated URLs at save and display. Chrome verified a real draft preview showed each link once in its original order and emitted no duplicate-key warning. Ruff checks passed.
+
+- Workspace attachment picker. Chrome at 1280 and 390 px verified the styled file button, keyboard focus and filename selection.
+
+- Announcement spacing. Removed two old announcement posts from the local demo and removed the preview fallback. Chrome at 1280 and 390 px verified the desktop action column, mobile stacking, action hit area, authored summary and Back. Ruff, TypeScript, live HTTP contracts and the production build passed.
+
+- Draft layout and optional actions. Chrome at 1280 and 390 px saved drafts without an action link, verified the preview sits below the controls, and exercised pending attachment blocking, status refresh, a real ClamAV pass, re-enabled publishing and attachment removal. Local scanner definitions were refreshed. TypeScript, live HTTP contracts and the production build passed.
+
+- Announcement noticeboard. Migration `0021_announcement_noticeboard` was applied to the local demo. New policy and exam publications appear in Announcements from their source revisions. Existing publications stay in their original sections. Chrome at 1280 and 390 px verified the Workspace audience picker, draft privacy, staff publishing, a linked reminder, exam and future-effective policy notices, direct actions, date groups, type filters and Back. PostgreSQL ran 149 tests with two optional scanner tests skipped. Ruff, TypeScript, live HTTP contracts and the production build passed.
+
+- Audience filter options. Chrome verified the single All audiences option, reopening an existing audience link, and filtering when a second audience has published posts. TypeScript passed.
+- Update filters. Chrome at 1280 and 390 px verified text search, sorting, effective-date ranges and invalid date feedback, audience selection, category search and inclusion/exclusion, reload and Back, and access to policy filters. TypeScript, live HTTP contracts, and the production build passed.
+
+- Announcement rows. Chrome at 1280 and 390 px verified the title and date layout, dividers, whole-row activation, keyboard focus, and policy cards. A temporary batch announcement verified category filtering, audience text, and required and acknowledgement labels. TypeScript, live HTTP contracts, and the production build passed.
+
+- Post detail navigation. Chrome at 1280 and 390 px verified the back arrow, top-right version history, opening a previous policy version, and returning to the policy list. TypeScript passed.
+- Flat portal sections. Chromium at 1440 and 390 px verified the borderless Workspace editor and category fieldset, tab underline, table row separators, page dividers, keyboard selection, and saving an announcement draft. The production build passed.
 
 - Shared categories. Chromium added a category from Policies, published an announcement and a reviewed policy using it, and verified both public filters at 1280 and 390 px. PostgreSQL covered optional categories, matching either selected category, approval integrity, and retained revision history and recipients. The suite ran 146 tests with two optional scanner tests skipped. TypeScript and the production build passed.
 
@@ -40,7 +68,7 @@ Subject/offering administration is available in Academic administration. Google 
 
 - The Workspace hamburger button opens topic management in a dialog. Chromium verified keyboard opening, focus return on Escape, phone layout, and the full add-topic and publish flow. The production build passed.
 
-- Announcement topic management. Staff with the college-wide `announcement.topics.manage` permission can add topics from Announcements in Workspace. Migration `0020_managed_announcement_topics` preserved the three original topic slugs. Chromium created a topic, selected it on a draft, published it, and filtered to the post as a guest on a phone-sized viewport.
+- Announcement topic management. Staff with the college-wide `announcement.topics.manage` permission (renamed `categories.manage` by migration `0022_role_catalogue`) can add topics from Announcements in Workspace. Migration `0020_managed_announcement_topics` preserved the three original topic slugs. Chromium created a topic, selected it on a draft, published it, and filtered to the post as a guest on a phone-sized viewport.
 
 - Announcement topics and dedicated pages. Chromium verified the public Announcements, Examinations, and Policies URLs, combined topic and search filters after refresh, return from an announcement with browser Back, and direct links to staff publication views at 1280 and 390 px. A revised topic list stayed on the draft while the published announcement kept its original topics. Migration `0019_announcement_revision_topics` was applied locally.
 
@@ -103,6 +131,8 @@ These are implementation milestones, not a claim of production readiness. The re
 7. Run a broader accessibility review with assistive technology, additional browsers and real devices. The verified keyboard and recovery flows are recorded below.
 8. Optimize public feed queries and permission evaluation against representative college data. No capacity, latency or cluster-load benchmark has been run.
 
+- [ ] Add email alerts for announcement attachment scan overrides once the mail service is configured. Define who receives the alert and send the actor, audience, announcement link, and recorded reason without attaching the document. Verify delivery with a controlled recipient.
+
 Keep this list current. Do not describe the complete specification as delivered while these workflows remain unfinished.
 
 ### Awaiting faculty requirements
@@ -121,7 +151,7 @@ Keep this list current. Do not describe the complete specification as delivered 
 - A 390-pixel viewport check showed no horizontal overflow on the student overview. Mobile navigation opened and closed through a selection. Keyboard Tab moved from the mobile navigation control to the inbox control. This is a representative check, not a complete accessibility audit.
 - Container builds, production boot, live scanner/SMTP/Google access and full file restore remain unexecuted. No hosted CI result is implied by the local pass.
 
-A final permission regression reproduced a category-unsync bypass with a real request: the new test failed with HTTP 200 instead of the required 403 before the fix. Synchronization changes now require the college-wide Administrator capability. Unsync copies existing restrictions before becoming independent. The same PostgreSQL-backed request test passed after the fix and verified that restrictions remain in effect.
+A final permission regression reproduced a category-unsync bypass with a real request: the new test failed with HTTP 200 instead of the required 403 before the fix. Synchronization changes now require the college-wide `overwrites.sync` permission (owner-only until 21 December 2026). Unsync copies existing restrictions before becoming independent. The same PostgreSQL-backed request test passed after the fix and verified that restrictions remain in effect.
 
 
 ## Academic administration and progression update

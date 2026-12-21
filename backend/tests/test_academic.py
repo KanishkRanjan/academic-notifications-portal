@@ -681,7 +681,9 @@ class InitialPasswordFileTests(TestCase):
 
         call_command("seed_demo", no_credentials=True, verbosity=0)
         student = User.objects.get(username="student")
-        with tempfile.TemporaryDirectory() as temp, override_settings(PRIVATE_STORAGE=temp):
+        from s3_test_support import mock_upload_bucket
+
+        with mock_upload_bucket():
             upload = store(
                 student,
                 SimpleUploadedFile("response.pdf", b"%PDF-1.4 test"),

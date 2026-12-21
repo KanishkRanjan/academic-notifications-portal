@@ -52,7 +52,7 @@ export function AcademicAdmin({
       {
         id: "accounts",
         label: "Account access",
-        allowed: can("accounts.recover") || !!session.user?.super_admin,
+        allowed: can("accounts.recover") || can("accounts.domains"),
       },
       {
         id: "students",
@@ -135,7 +135,7 @@ export function AcademicAdmin({
           ) : current === "accounts" ? (
             <AccountAccess
               data={data}
-              canConfigure={!!session.user?.super_admin}
+              canConfigure={can("accounts.domains")}
               canRecover={can("accounts.recover")}
             />
           ) : current === "students" ? (
@@ -288,7 +288,7 @@ function AcademicStructure({
           <span>Subject offerings</span>
         </div>
       </div>
-      <div className="panel editor">
+      <div className="editor">
         <div className="section-heading">
           <div>
             <h2>Set up your academic structure</h2>
@@ -447,7 +447,7 @@ function AcademicStructure({
         )}
       </div>
       <div
-        className="panel table-wrap section-spaced"
+        className="table-wrap section-spaced"
         role="region"
         aria-label="Batches and publishing"
         tabIndex={0}
@@ -525,7 +525,7 @@ function AcademicStructure({
         )}
       </div>
       <div
-        className="panel table-wrap section-spaced"
+        className="table-wrap section-spaced"
         role="region"
         aria-label="Subject offerings"
         tabIndex={0}
@@ -614,7 +614,7 @@ function CollegeCalendar({
   return (
     <>
       <div
-        className="panel table-wrap"
+        className="table-wrap"
         role="region"
         aria-label="College calendar"
         tabIndex={0}
@@ -786,7 +786,7 @@ function StudentAccounts({
       {open && data.current_period_id && (
         <div>
           <form
-            className="panel editor"
+            className="editor"
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
@@ -954,7 +954,7 @@ function StudentAccounts({
         />
       </label>
       <div
-        className="panel table-wrap"
+        className="table-wrap"
         role="region"
         aria-label="Student accounts"
         tabIndex={0}

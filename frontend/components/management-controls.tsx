@@ -178,7 +178,7 @@ function AreaControls({
               {
                 kind: "baseline",
                 key: "baseline",
-                name: "Everyone in this scope",
+                name: "Everyone signed in (baseline)",
               } satisfies Target,
             ]
           : []),
@@ -203,6 +203,8 @@ function AreaControls({
       ]
     : [];
   const target = targets.find((t) => t.key === targetKey);
+  const labels = new Map(data?.catalogue.map((e) => [e.key, e.label]) ?? []);
+  const labelFor = (key: string) => labels.get(key) ?? key;
   function choose(key: string) {
     setTargetKey(key);
     setReview(false);
@@ -365,8 +367,8 @@ function AreaControls({
                           : "Everyone"}
                     </td>
                     <td>{o.scope}</td>
-                    <td>{o.allows.join(", ") || "None"}</td>
-                    <td>{o.denies.join(", ") || "None"}</td>
+                    <td>{o.allows.map(labelFor).join(", ") || "None"}</td>
+                    <td>{o.denies.map(labelFor).join(", ") || "None"}</td>
                     <td>
                       {o.expires
                         ? `${new Date(o.expires).toLocaleString()}${new Date(o.expires) <= new Date() ? " · Expired" : ""}`
@@ -402,12 +404,16 @@ function AreaControls({
                 </label>
                 <div className="permission-effects">
                   {data.capabilities
-                    .filter((c) => c.includes(search.toLowerCase()))
+                    .filter((c) =>
+                      `${c} ${labelFor(c)}`
+                        .toLowerCase()
+                        .includes(search.trim().toLowerCase()),
+                    )
                     .map((c) => (
                       <label className="field" key={c}>
-                        {c}
+                        {labelFor(c)}
                         <select
-                          aria-label={`Effect for ${c}`}
+                          aria-label={`Effect for ${labelFor(c)}`}
                           value={effects[c] ?? "inherit"}
                           onChange={(e) => {
                             setEffects((v) => ({
@@ -466,12 +472,14 @@ function AreaControls({
                       Allow:{" "}
                       {Object.keys(effects)
                         .filter((c) => effects[c] === "allow")
+                        .map(labelFor)
                         .join(", ") || "None"}
                     </p>
                     <p>
                       Deny:{" "}
                       {Object.keys(effects)
                         .filter((c) => effects[c] === "deny")
+                        .map(labelFor)
                         .join(", ") || "None"}
                     </p>
                     <p>

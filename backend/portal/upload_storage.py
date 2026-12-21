@@ -1,0 +1,70 @@
+"""The private S3 object store used by web requests and the scanner."""
+
+import base64
+from functools import lru_cache
+from hashlib import sha256
+import logging
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+from django.conf import settings
+from django.core.exceptions import ValidationError
+
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def client(region):
+    return boto3.session.Session().client(
+        "s3",
+        region_name=region,
+        config=Config(
+            connect_timeout=3,
+            read_timeout=10,
+            retries={"mode": "standard", "total_max_attempts": 3},
+            ignore_configured_endpoint_urls=True,
+        ),
+    )
+
+
+def object_params(upload):
+    if not settings.UPLOAD_S3_BUCKET:
+        raise ValidationError("File storage is not configured. Contact support.")
+    return {"Bucket": settings.UPLOAD_S3_BUCKET, "Key": f"uploads/{upload.pk}"}
+
+
+def put(upload, data):
+    params = object_params(upload)
+    try:
+        client(settings.UPLOAD_S3_REGION).put_object(
+            **params,
+            Body=data,
+            ContentType=upload.mime,
+            ContentLength=len(data),
+            ChecksumSHA256=base64.b64encode(sha256(data).digest()).decode("ascii"),
+            IfNoneMatch="*",
+        )
+    except (BotoCoreError, ClientError):
+        logger.warning("S3 upload failed for upload %s", upload.pk)
+        raise ValidationError("File storage is unavailable. Try again later.") from None
+
+
+def read(upload, limit):
+    params = object_params(upload)
+    try:
+        response = client(settings.UPLOAD_S3_REGION).get_object(**params)
+        with response["Body"] as body:
+            if response["ContentLength"] != upload.size:
+                raise ValidationError("Stored file integrity check failed. Contact support.")
+            return body.read(limit)
+    except (BotoCoreError, ClientError):
+        logger.warning("S3 read failed for upload %s", upload.pk)
+        raise ValidationError("Stored file is unavailable. Contact support.") from None
+
+
+def clean_up_uncommitted(upload):
+    try:
+        client(settings.UPLOAD_S3_REGION).delete_object(**object_params(upload))
+    except (BotoCoreError, ClientError):
+        logger.warning("Could not remove uncommitted S3 upload %s", upload.pk)

@@ -1,7 +1,5 @@
 import hashlib
 import io
-import os
-import stat
 from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -9,10 +7,12 @@ from django.http import FileResponse
 from django.db import transaction
 from PIL import Image
 from django.utils import timezone
+from . import upload_storage
 from .access import require, content_allowed, can_read_class_card, lock_portal, audit
 from .models import Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
+RELEASABLE_SCANS = ("clean", "bypassed")
 TYPES = {
     ".pdf": "application/pdf",
     ".png": "image/png",
@@ -23,7 +23,7 @@ TYPES = {
 }
 
 
-def store(user, file, revision=None, form_version=None):
+def store(user, file, revision=None, form_version=None, *, scan_override_reason=None):
     name = Path(file.name).name
     ext = Path(name).suffix.lower()
     if ext not in TYPES or file.size > MAX_SIZE or file.size == 0:
@@ -57,8 +57,7 @@ def store(user, file, revision=None, form_version=None):
                 img.verify()
         except Exception as exc:
             raise ValidationError("Invalid image.") from exc
-    path = None
-    created = False
+    stored = None
     try:
         with transaction.atomic():
             lock_portal()
@@ -71,6 +70,15 @@ def store(user, file, revision=None, form_version=None):
             if revision:
                 revision = Revision.objects.get(pk=revision.pk)
                 require_write(user, revision)
+            if scan_override_reason is not None:
+                if not revision or revision.item.kind != "general" or form_version:
+                    raise PermissionDenied("Scan overrides are available only for announcement attachments.")
+                require(user, "files.scan.skip", revision.item.area)
+                if (
+                    not isinstance(scan_override_reason, str)
+                    or not 1 <= len(scan_override_reason.strip()) <= 500
+                ):
+                    raise ValidationError("Enter a reason for skipping the scan, up to 500 characters.")
             if form_version:
                 form_version = FormVersion.objects.get(pk=form_version.pk)
                 if (
@@ -87,18 +95,19 @@ def store(user, file, revision=None, form_version=None):
                 digest=hashlib.sha256(raw).hexdigest(),
                 revision=revision,
                 form_version=form_version,
+                scan="bypassed" if scan_override_reason is not None else "quarantined",
+                scan_detail="An authorized publisher skipped the malware scan."
+                if scan_override_reason is not None
+                else "",
             )
-            root = Path(settings.PRIVATE_STORAGE)
-            root.mkdir(parents=True, exist_ok=True, mode=0o700)
-            path = root / str(upload.pk)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            created = True
-            with os.fdopen(fd, "wb") as output:
-                output.write(raw)
+            upload_storage.put(upload, raw)
+            stored = upload
+            if scan_override_reason is not None:
+                audit(user, "upload.scan_bypassed", upload.pk, scan_override_reason.strip())
             return upload
     except Exception:
-        if created:
-            path.unlink(missing_ok=True)
+        if stored is not None:
+            upload_storage.clean_up_uncommitted(stored)
         raise
 
 
@@ -110,16 +119,8 @@ def require_write(user, revision):
 
 
 def verified_bytes(upload):
-    """Read one bounded regular file and verify those same bytes before serving."""
-    path = Path(settings.PRIVATE_STORAGE) / str(upload.pk)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise OSError
-            raw = source.read(MAX_SIZE + 1)
-    except OSError:
-        raise ValidationError("Stored file is unavailable. Contact support.") from None
+    """Verify the bounded S3 response before scanning or serving those bytes."""
+    raw = upload_storage.read(upload, MAX_SIZE + 1)
     if len(raw) != upload.size or hashlib.sha256(raw).hexdigest() != upload.digest:
         raise ValidationError("Stored file integrity check failed. Contact support.")
     return raw
@@ -229,11 +230,14 @@ def remove(user, upload):
 
 def publish_files(revision):
     # Files stay outside web roots; the download endpoint enforces publication.
-    revision.attachments.filter(scan="clean").update(public=revision.item.kind != "timetable")
+    revision.attachments.filter(scan__in=RELEASABLE_SCANS).update(public=revision.item.kind != "timetable")
 
 
 def download(user, upload):
-    if upload.removed_at or upload.scan != "clean":
+    bypassed_announcement = (
+        upload.scan == "bypassed" and upload.revision_id and upload.revision.item.kind == "general"
+    )
+    if upload.removed_at or (upload.scan != "clean" and not bypassed_announcement):
         raise PermissionDenied("File is quarantined or rejected.")
     published = bool(
         upload.revision_id

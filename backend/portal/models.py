@@ -209,9 +209,12 @@ class Area(models.Model):
 
 class Role(models.Model):
     name = models.CharField(max_length=80, unique=True)
+    description = models.CharField(max_length=300, blank=True)
     rank = models.PositiveIntegerField(default=1)
     capabilities = models.JSONField(default=list, blank=True)
     google_required = models.BooleanField(default=False)
+    # Deleted roles that people held are archived so assignment history keeps its role.
+    archived_at = models.DateTimeField(null=True, blank=True)
 
 
 class Assignment(models.Model):
@@ -285,6 +288,7 @@ class Audit(models.Model):
     action = models.CharField(max_length=80)
     target = models.CharField(max_length=100)
     reason = models.TextField(blank=True)
+    details = models.JSONField(default=dict, blank=True)
     at = models.DateTimeField(default=timezone.now)
 
 
@@ -332,6 +336,12 @@ class Revision(models.Model):
     body = models.TextField()
     topics = models.JSONField(default=list, blank=True)
     links = models.JSONField(default=list, blank=True)
+    action_label = models.CharField(max_length=80, blank=True)
+    action_url = models.URLField(max_length=2000, blank=True)
+    reminder_of = models.ForeignKey(
+        ContentItem, null=True, blank=True, on_delete=models.PROTECT, related_name="reminder_revisions"
+    )
+    announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
     summary = models.CharField(max_length=500)
     state = models.CharField(

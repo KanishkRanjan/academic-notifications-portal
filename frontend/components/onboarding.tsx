@@ -434,7 +434,7 @@ function StaffAccounts({
         </p>
       )}
       <div
-        className="panel table-wrap section-spaced"
+        className="table-wrap section-spaced"
         role="region"
         aria-label="Staff accounts"
         tabIndex={0}
@@ -570,7 +570,7 @@ function Invitations({
         </p>
       )}
       <div
-        className="panel table-wrap section-spaced"
+        className="table-wrap section-spaced"
         role="region"
         aria-label="Invitations"
         tabIndex={0}

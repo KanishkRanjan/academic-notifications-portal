@@ -1,5 +1,6 @@
 "use client";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useState,
@@ -9,6 +10,7 @@ import {
 import Image from "next/image";
 import { z } from "zod";
 import {
+  ArrowLeft,
   Bell,
   BookOpen,
   CalendarDays,
@@ -25,7 +27,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
   Users,
   Vote,
   X,
@@ -35,6 +36,8 @@ import {
   Inbox,
 } from "lucide-react";
 import { Dialog, LoadError } from "../components/interaction";
+import { filterUpdates, UpdateFilters } from "../components/update-filters";
+import { PostBody } from "../components/post-body";
 import {
   SavePolicyLibrary,
   useOfflinePolicies,
@@ -65,7 +68,8 @@ import {
 import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
-import { Workspace, AccessManager, Preferences } from "../components/manage";
+import { Workspace, Preferences } from "../components/manage";
+import { RolesManager } from "../components/roles";
 
 import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
@@ -76,7 +80,6 @@ import type { WorkspaceStart } from "../lib/academic";
 import {
   portalPaths,
   portalView,
-  supportsContentCategories,
   workspacePath,
   workspaceTypes,
   type View,
@@ -129,16 +132,16 @@ export default function Portal() {
   const offline = useOfflinePolicies();
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
+  const [announcements, setAnnouncements] = useState<Post[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
   const { pathname, params } = usePortalLocation();
   const view = portalView(pathname, params);
-  const query = params.get("q") ?? "";
-  const areaId = params.get("area") ?? "";
-  const topicIds = params.getAll("topic");
   const postId = routeId(params, "post");
   const revisionId = routeId(params, "revision");
+  const sourceNotice = params.get("source") === "notice";
+  const focusNotice = routeId(params, "notice");
   const formVersion =
     view === "forms" || view === "builder" ? routeId(params, "version") : null;
   const activeForm =
@@ -149,7 +152,9 @@ export default function Portal() {
     key: string;
     post: Detail | null;
   } | null>(null);
-  const readingKey = postId ? `${postId}:${revisionId ?? "current"}` : "";
+  const readingKey = postId
+    ? `${postId}:${revisionId ?? "current"}:${sourceNotice}`
+    : "";
   const detail = reading?.key === readingKey ? reading.post : null;
   const [loginOpen, setLoginOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -186,7 +191,12 @@ export default function Portal() {
   const refresh = useCallback(async () => {
     const current = await loadSession();
     setSession(current);
-    setPosts(await api("public/posts", z.array(postSchema)));
+    const [currentPosts, notices] = await Promise.all([
+      api("public/posts", z.array(postSchema)),
+      api("public/announcements", z.array(postSchema)),
+    ]);
+    setPosts(currentPosts);
+    setAnnouncements(notices);
     if (current.user && !current.user.must_change_password) {
       const [i, f, p] = await Promise.all([
         api("inbox", z.array(postSchema)),
@@ -247,52 +257,62 @@ export default function Portal() {
   }, [view, session?.user, classCardRetry]);
   const guestViewsRecorded = useRef(new Set<number>());
   const postRequest = useRef(0);
-  const readPost = useCallback(async (id: number, revision: number | null) => {
-    const requestId = ++postRequest.current;
-    const key = `${id}:${revision ?? "current"}`;
-    try {
-      const post = await api(
-        `public/posts/${id}${revision ? `?revision=${revision}` : ""}`,
-        detailSchema,
-      );
-      if (requestId !== postRequest.current) return;
-      setReading({ key, post });
-      if (
-        post.kind === "policy" &&
-        !revision &&
-        !post.historical &&
-        supportsOfflinePolicies()
-      ) {
-        void offlinePolicies({ type: "save-policy", id }).catch(() => {});
+  const readPost = useCallback(
+    async (id: number, revision: number | null, notice = false) => {
+      const requestId = ++postRequest.current;
+      const key = `${id}:${revision ?? "current"}:${notice}`;
+      try {
+        const post = await api(
+          `public/posts/${id}${revision ? `?revision=${revision}${notice ? "&notice=1" : ""}` : ""}`,
+          detailSchema,
+        );
+        if (requestId !== postRequest.current) return;
+        setReading({ key, post });
+        if (
+          post.kind === "policy" &&
+          !revision &&
+          !post.historical &&
+          supportsOfflinePolicies()
+        ) {
+          void offlinePolicies({ type: "save-policy", id }).catch(() => {});
+        }
+        if (post.upcoming) return;
+        const s = await loadSession();
+        if (s.user && !s.user.must_change_password)
+          await api(`revisions/${post.revision_id}/open`, okSchema, {});
+        if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
+          guestViewsRecorded.current.add(post.revision_id);
+          void api(
+            `public/revisions/${post.revision_id}/view`,
+            okSchema,
+            {},
+          ).catch(() => {
+            guestViewsRecorded.current.delete(post.revision_id);
+          });
+        }
+      } catch (e) {
+        if (requestId !== postRequest.current) return;
+        setReading((current) =>
+          current?.key === key && current.post ? current : { key, post: null },
+        );
+        setError(
+          e instanceof Error ? e.message : "Could not open announcement.",
+        );
       }
-      const s = await loadSession();
-      if (s.user && !s.user.must_change_password)
-        await api(`revisions/${post.revision_id}/open`, okSchema, {});
-      if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
-        guestViewsRecorded.current.add(post.revision_id);
-        void api(
-          `public/revisions/${post.revision_id}/view`,
-          okSchema,
-          {},
-        ).catch(() => {
-          guestViewsRecorded.current.delete(post.revision_id);
-        });
-      }
-    } catch (e) {
-      if (requestId !== postRequest.current) return;
-      setReading((current) =>
-        current?.key === key && current.post ? current : { key, post: null },
-      );
-      setError(e instanceof Error ? e.message : "Could not open announcement.");
-    }
-  }, []);
+    },
+    [],
+  );
 
-  function openPost(id: number, revision?: number) {
+  function openPost(id: number, revision?: number, notice = false) {
     setError("");
     const previous = Number(window.history.state?.portalBackSteps) || 0;
     const steps = postId ? (previous ? previous + 1 : undefined) : 1;
     updatePortalParams(
-      { post: String(id), revision: revision ? String(revision) : null },
+      {
+        post: String(id),
+        revision: revision ? String(revision) : null,
+        source: notice ? "notice" : null,
+      },
       false,
       steps,
     );
@@ -300,15 +320,23 @@ export default function Portal() {
     window.scrollTo(0, 0);
   }
 
+  useEffect(() => {
+    if (view === "general" && !postId && focusNotice && announcements.length) {
+      document
+        .getElementById(`notice-${focusNotice}`)
+        ?.scrollIntoView({ block: "center" });
+    }
+  }, [announcements, focusNotice, postId, view]);
+
   const userId = session?.user?.id;
   useEffect(() => {
     postRequest.current++;
     setReading(null);
-    if (postId && !loading) void readPost(postId, revisionId);
+    if (postId && !loading) void readPost(postId, revisionId, sourceNotice);
     return () => {
       postRequest.current++;
     };
-  }, [postId, revisionId, loading, userId, readPost]);
+  }, [postId, revisionId, sourceNotice, loading, userId, readPost]);
   useEffect(() => {
     void (async () => {
       try {
@@ -387,31 +415,6 @@ export default function Portal() {
     }
   }
 
-  const usesCategories = supportsContentCategories(view);
-  const publishedCategories = new Set(
-    posts
-      .filter((post) => post.kind === view)
-      .flatMap((post) => post.topics.map((topic) => topic.id)),
-  );
-  const availableTopics = (session?.announcement_topics ?? []).filter((topic) =>
-    publishedCategories.has(topic.id),
-  );
-  const activeTopics = availableTopics.filter((topic) =>
-    topicIds.includes(topic.id),
-  );
-
-  function filterTopics(topics: string[]) {
-    const url = new URL(window.location.href);
-    url.searchParams.delete("topic");
-    for (const topic of topics) url.searchParams.append("topic", topic);
-    updatePortalLocation(url);
-  }
-
-  function updateListFilter(key: "q" | "area", value: string) {
-    updatePortalParams({ [key]: value }, true);
-  }
-
-  const latest = posts.find((p) => p.kind !== "timetable");
   const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
   const can = (permission: string) =>
     session?.areas.some(
@@ -428,18 +431,16 @@ export default function Portal() {
     ) ||
     can("form.manage") ||
     !!session?.can_manage_announcement_topics;
-  const filtered = posts.filter(
-    (p) =>
-      (view === "overview" || view === "inbox" || p.kind === view) &&
-      (view === "policy" || !areaId || String(p.area_id) === areaId) &&
-      (!usesCategories ||
-        !activeTopics.length ||
-        p.topics.some((topic) =>
-          activeTopics.some((active) => active.id === topic.id),
-        )) &&
-      (!query ||
-        (p.title + " " + p.body).toLowerCase().includes(query.toLowerCase())),
-  );
+  const feedPosts =
+    view === "inbox"
+      ? inbox
+      : view === "general"
+        ? announcements
+        : posts.filter((post) => post.kind === view);
+  const filtered = filterUpdates(feedPosts, params, view);
+  const groupByPostedDay =
+    view === "general" &&
+    !["oldest", "title"].includes(params.get("sort") ?? "");
   const extraTitles: Partial<Record<View, string>> = {
     workspace: "Publishing workspace",
     builder: "Form studio",
@@ -607,7 +608,9 @@ export default function Portal() {
                 Reports & controls
               </a>
             )}
-            {can("roles.manage") && (
+            {(can("roles.manage") ||
+              can("roles.assign") ||
+              can("audit.read")) && (
               <a
                 className="nav-item"
                 aria-current={view === "access" && !detail ? "page" : undefined}
@@ -788,12 +791,13 @@ export default function Portal() {
                 }
                 url.searchParams.delete("post");
                 url.searchParams.delete("revision");
+                url.searchParams.delete("source");
                 returnToPortalList(url);
               }}
               history={(revision) => openPost(detail.id, revision)}
               changed={async () => {
                 await refresh();
-                await readPost(detail.id, revisionId);
+                await readPost(detail.id, revisionId, sourceNotice);
               }}
             />
           ) : privateView && !session?.user ? (
@@ -839,26 +843,20 @@ export default function Portal() {
                       })}
                     </span>
                   </div>
-                  <section className="hero">
-                    <div className="hero-copy">
-                      <p className="hero-label">Latest update</p>
-                      <h2>{latest?.title ?? "No published updates yet"}</h2>
-                      <p>
-                        {latest?.body.slice(0, 160) ??
-                          "Published academic updates will appear here."}
-                      </p>
-                      {latest && (
-                        <button
-                          className="button primary hero-button"
-                          onClick={() => void openPost(latest.id)}
-                        >
-                          <FileText size={17} />
-                          Read the latest update
-                        </button>
-                      )}
-                    </div>
-                  </section>
                   <div className="quick-grid">
+                    <button
+                      className="quick-card"
+                      onClick={() => navigate("general")}
+                    >
+                      <span className="quick-icon">
+                        <Megaphone aria-hidden="true" />
+                      </span>
+                      <div>
+                        <strong>Announcements</strong>
+                        <small>Read the college noticeboard</small>
+                      </div>
+                      <ChevronRight size={18} aria-hidden="true" />
+                    </button>
                     <button
                       className="quick-card"
                       onClick={() => navigate("timetable")}
@@ -931,154 +929,99 @@ export default function Portal() {
                   {view === "policy" && <SavePolicyLibrary offline={offline} />}
                 </div>
               ) : null}
-              {[
-                "overview",
-                "general",
-                "subject",
-                "exam",
-                "policy",
-                "inbox",
-              ].includes(view) && (
+              {["general", "subject", "exam", "policy", "inbox"].includes(
+                view,
+              ) && (
                 <section aria-labelledby="updates-heading">
                   <div className="section-heading">
                     <div>
                       <h2 id="updates-heading">
-                        {view === "overview"
-                          ? "Latest updates"
-                          : view === "inbox"
-                            ? "Your notifications"
-                            : view === "policy"
-                              ? "Policy library"
-                              : view === "exam"
-                                ? "Exam notices"
-                                : "Browse updates"}
+                        {view === "inbox"
+                          ? "Your notifications"
+                          : view === "policy"
+                            ? "Policy library"
+                            : view === "exam"
+                              ? "Exam notices"
+                              : "Browse updates"}
                       </h2>
                       {view === "policy" && (
                         <p className="muted small">Current versions</p>
                       )}
                     </div>
                     <span className="count-label">
-                      {view === "inbox" ? inbox.length : filtered.length}{" "}
-                      {(view === "inbox" ? inbox.length : filtered.length) === 1
-                        ? "update"
-                        : "updates"}
+                      {filtered.length}{" "}
+                      {filtered.length === 1 ? "update" : "updates"}
                     </span>
                   </div>
-                  <div className="filter-bar">
-                    <label className="search-box">
-                      <Search size={18} />
-                      <input
-                        aria-label="Search updates"
-                        placeholder={
-                          view === "policy"
-                            ? "Search policies…"
-                            : "Search updates…"
-                        }
-                        value={query}
-                        onChange={(e) => updateListFilter("q", e.target.value)}
-                      />
-                    </label>
-                    {view !== "policy" && (
-                      <label className="filter-select">
-                        <SlidersHorizontal size={16} />
-                        <select
-                          aria-label="Filter by audience"
-                          value={areaId}
-                          onChange={(e) =>
-                            updateListFilter("area", e.target.value)
-                          }
-                        >
-                          <option value="">All areas</option>
-                          {session?.areas.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {areaLabel(a)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                  </div>
-                  {usesCategories && !!availableTopics.length && (
-                    <div
-                      className="topic-filters"
-                      role="group"
-                      aria-label={
-                        view === "policy"
-                          ? "Policy categories"
-                          : "Announcement categories"
-                      }
-                    >
-                      <button
-                        type="button"
-                        className="topic-chip"
-                        aria-pressed={!activeTopics.length}
-                        onClick={() => filterTopics([])}
-                      >
-                        {view === "policy"
-                          ? "All policies"
-                          : "All announcements"}
-                      </button>
-                      {availableTopics.map((topic) => {
-                        const selected = activeTopics.some(
-                          (active) => active.id === topic.id,
-                        );
-                        return (
-                          <button
-                            key={topic.id}
-                            type="button"
-                            className="topic-chip"
-                            aria-pressed={selected}
-                            onClick={() =>
-                              filterTopics(
-                                selected
-                                  ? activeTopics
-                                      .filter((item) => item.id !== topic.id)
-                                      .map((item) => item.id)
-                                  : [
-                                      ...activeTopics.map((item) => item.id),
-                                      topic.id,
-                                    ],
-                              )
-                            }
-                          >
-                            {topic.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <UpdateFilters
+                    key={view}
+                    posts={feedPosts}
+                    areas={session?.areas ?? []}
+                    params={params}
+                    kind={view}
+                  />
                   <div className="feed-list">
-                    {(view === "inbox"
-                      ? inbox.filter(
-                          (p) =>
-                            !query ||
-                            (p.title + " " + p.body)
-                              .toLowerCase()
-                              .includes(query.toLowerCase()),
-                        )
-                      : filtered
-                    ).map((p) => (
-                      <PostCard
-                        key={p.revision_id}
-                        post={p}
-                        open={() => void openPost(p.id)}
-                      />
-                    ))}
-                    {filtered.length === 0 && view !== "inbox" && (
-                      <div className="panel empty">
-                        <Search size={28} />
-                        <h3>No updates found</h3>
-                        <p>
-                          {view === "policy"
-                            ? "Try a different search or category."
-                            : view === "general"
-                              ? "Try a different search, audience, or category."
-                              : "Try a different search or audience."}
-                        </p>
-                      </div>
-                    )}
+                    {filtered.map((post, index) => {
+                      const postedDay = dateLabel(
+                        post.published_at ?? post.effective_at,
+                      );
+                      const previous = filtered[index - 1];
+                      const newDay =
+                        groupByPostedDay &&
+                        (!previous ||
+                          postedDay !==
+                            dateLabel(
+                              previous.published_at ?? previous.effective_at,
+                            ));
+                      const collegeWide = session?.areas.some(
+                        (area) =>
+                          area.id === post.area_id &&
+                          area.scope_path[0] === "College-wide",
+                      );
+                      return (
+                        <Fragment key={post.revision_id}>
+                          {newDay && (
+                            <h3 className="notice-day">{postedDay}</h3>
+                          )}
+                          {view === "general" ? (
+                            <AnnouncementRow
+                              post={post}
+                              collegeWide={collegeWide}
+                              highlighted={post.revision_id === focusNotice}
+                              showDate={!groupByPostedDay}
+                              open={() =>
+                                openPost(
+                                  post.id,
+                                  post.announcement_notice
+                                    ? post.revision_id
+                                    : undefined,
+                                  post.announcement_notice,
+                                )
+                              }
+                            />
+                          ) : (
+                            <PostCard
+                              post={post}
+                              collegeWide={collegeWide}
+                              open={() => openPost(post.id)}
+                            />
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {filtered.length === 0 &&
+                      (view !== "inbox" || inbox.length > 0) && (
+                        <div className="empty">
+                          <Search size={28} />
+                          <h3>No updates found</h3>
+                          <p>
+                            Change the search or clear a filter to see more
+                            updates.
+                          </p>
+                        </div>
+                      )}
                     {view === "inbox" && !inbox.length && (
-                      <div className="panel empty">
+                      <div className="empty">
                         <Inbox />
                         <h3>You’re all caught up</h3>
                         <p>Your next notifications will appear here.</p>
@@ -1113,7 +1056,7 @@ export default function Portal() {
                       ))}
                     </div>
                   ) : (
-                    <p className="panel empty">
+                    <p className="empty">
                       No class card has been published for your current batch.
                     </p>
                   )}
@@ -1186,7 +1129,7 @@ export default function Portal() {
                       ))}
                     </div>
                     {!forms.length && (
-                      <div className="panel empty">
+                      <div className="empty">
                         <FileText />
                         <h3>No forms for you right now</h3>
                       </div>
@@ -1245,7 +1188,7 @@ export default function Portal() {
                   }}
                 />
               )}
-              {view === "access" && session && <AccessManager />}
+              {view === "access" && session && <RolesManager />}
               {view === "roster" && session && (
                 <AcademicAdmin
                   session={session}
@@ -1393,7 +1336,132 @@ function SectionTitle({
     </div>
   );
 }
-function PostCard({ post, open }: { post: Post; open: () => void }) {
+function AnnouncementRow({
+  post,
+  collegeWide,
+  highlighted,
+  showDate,
+  open,
+}: {
+  post: Post;
+  collegeWide?: boolean;
+  highlighted: boolean;
+  showDate: boolean;
+  open: () => void;
+}) {
+  const posted = post.published_at ?? post.effective_at;
+  const source = post.announcement_notice
+    ? `&revision=${post.revision_id}&source=notice`
+    : "";
+  return (
+    <article
+      id={`notice-${post.revision_id}`}
+      className={`post-card announcement-row${highlighted ? " highlighted" : ""}`}
+    >
+      <div className="post-content announcement-content">
+        <div className="announcement-copy">
+          {post.mandatory && (
+            <p className="announcement-required">Required notification</p>
+          )}
+          <div className="announcement-row-heading">
+            <a
+              className="post-title"
+              href={`/announcements?post=${post.id}${source}`}
+              onClick={(event) => {
+                if (
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                open();
+              }}
+            >
+              {post.title}
+            </a>
+            {showDate && <time dateTime={posted}>{dateLabel(posted)}</time>}
+          </div>
+          <div className="post-foot announcement-byline">
+            <span>{post.author}</span>
+            {!collegeWide && <span>{post.audience}</span>}
+            {post.acknowledgement && (
+              <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
+                {post.acknowledged
+                  ? "Acknowledged"
+                  : "Acknowledgement requested"}
+              </span>
+            )}
+          </div>
+          {(post.announcement_notice ||
+            post.reminder_of ||
+            post.topics.length > 0) && (
+            <div className="announcement-tags">
+              {post.announcement_notice && (
+                <span className={`badge ${post.kind}`}>
+                  {kindLabel[post.kind]}
+                </span>
+              )}
+              {post.reminder_of && <span className="badge">Reminder</span>}
+              {post.topics.map((topic) => (
+                <span className="badge" key={topic.id}>
+                  {topic.label}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="announcement-summary">{post.summary}</p>
+        </div>
+        {(post.deadline || post.announcement_notice) && (
+          <div className="announcement-dates">
+            {post.announcement_notice && (
+              <span>Effective {dateLabel(post.effective_at)}</span>
+            )}
+            {post.deadline && (
+              <span className="announcement-deadline">
+                <span>Deadline</span>
+                <time dateTime={post.deadline}>
+                  {deadlineLabel(post.deadline)}
+                </time>
+              </span>
+            )}
+          </div>
+        )}
+        {(post.action_url || post.reminder_of) && (
+          <div className="announcement-actions">
+            {post.action_url && (
+              <a href={post.action_url}>{post.action_label}</a>
+            )}
+            {post.reminder_of && (
+              <a href={`/announcements?post=${post.reminder_of}`}>
+                Original announcement
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function deadlineLabel(value: string) {
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+function PostCard({
+  post,
+  collegeWide = false,
+  open,
+}: {
+  post: Post;
+  collegeWide?: boolean;
+  open: () => void;
+}) {
+  const announcement = post.kind === "general";
   const Icon =
     post.kind === "policy"
       ? ShieldCheck
@@ -1401,68 +1469,98 @@ function PostCard({ post, open }: { post: Post; open: () => void }) {
         ? GraduationCap
         : post.kind === "subject"
           ? BookOpen
-          : post.kind === "timetable"
-            ? CalendarDays
-            : Megaphone;
+          : CalendarDays;
+  const date = (
+    <time dateTime={post.effective_at}>{dateLabel(post.effective_at)}</time>
+  );
+  const title = (
+    <a
+      className="post-title"
+      href={`/?post=${post.id}`}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+          return;
+        event.preventDefault();
+        open();
+      }}
+    >
+      {post.title}
+    </a>
+  );
+  const labels = (
+    <>
+      {post.topics.map((topic) => (
+        <span className="badge" key={topic.id}>
+          {topic.label}
+        </span>
+      ))}
+      {post.mandatory && (
+        <span className="mandatory-label">Required notification</span>
+      )}
+    </>
+  );
+  const showAudience = !announcement || !collegeWide;
+
   return (
-    <article className="post-card">
-      <div className={`post-symbol ${post.kind}`}>
-        <Icon size={21} />
-      </div>
-      <div className="post-content">
-        <div className="post-meta">
-          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
-          {post.topics.map((topic) => (
-            <span className="badge" key={topic.id}>
-              {topic.label}
-            </span>
-          ))}
-          {post.mandatory && (
-            <span className="mandatory-label">Required notification</span>
-          )}
-          <time dateTime={post.effective_at}>
-            {dateLabel(post.effective_at)}
-          </time>
+    <article
+      className={announcement ? "post-card announcement-row" : "post-card"}
+    >
+      {!announcement && (
+        <div className={`post-symbol ${post.kind}`}>
+          <Icon size={21} aria-hidden="true" />
         </div>
-        <a
-          className="post-title"
-          href={`/?post=${post.id}`}
-          onClick={(event) => {
-            if (
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            open();
-          }}
-        >
-          {post.title}
-        </a>
+      )}
+      <div className="post-content">
+        {announcement ? (
+          <div className="announcement-row-heading">
+            {title}
+            {date}
+          </div>
+        ) : (
+          <>
+            <div className="post-meta">
+              <span className={`badge ${post.kind}`}>
+                {kindLabel[post.kind]}
+              </span>
+              {labels}
+              {date}
+            </div>
+            {title}
+          </>
+        )}
         <p>
           {post.body.slice(0, 150)}
           {post.body.length > 150 ? "…" : ""}
         </p>
-        <div className="post-foot">
-          <span>
-            <Users size={13} />
-            {post.audience}
-          </span>
-          {post.acknowledgement && (
-            <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
-              {post.acknowledged ? (
-                <Check size={13} />
-              ) : (
-                <ShieldCheck size={13} />
-              )}{" "}
-              {post.acknowledged ? "Acknowledged" : "Acknowledgement requested"}
-            </span>
-          )}
-        </div>
+        {(showAudience ||
+          post.acknowledgement ||
+          (announcement && (post.topics.length > 0 || post.mandatory))) && (
+          <div className="post-foot">
+            {announcement && labels}
+            {showAudience && (
+              <span>
+                {!announcement && <Users size={13} aria-hidden="true" />}
+                {post.audience}
+              </span>
+            )}
+            {post.acknowledgement && (
+              <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
+                {post.acknowledged ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : (
+                  <ShieldCheck size={13} aria-hidden="true" />
+                )}
+                {post.acknowledged
+                  ? "Acknowledged"
+                  : "Acknowledgement requested"}
+              </span>
+            )}
+          </div>
+        )}
       </div>
-      <ChevronRight className="post-open" size={20} aria-hidden="true" />
+      {!announcement && (
+        <ChevronRight className="post-open" size={20} aria-hidden="true" />
+      )}
     </article>
   );
 }
@@ -1490,16 +1588,71 @@ function PostDetail({
   const [showHistory, setShowHistory] = useState(false);
   return (
     <div className="detail-container">
-      <button className="text-button back" onClick={back}>
-        Back to updates
-      </button>
+      <div className="detail-toolbar">
+        <button type="button" className="text-button" onClick={back}>
+          <ArrowLeft size={17} aria-hidden="true" />
+          Back to updates
+        </button>
+        <button
+          type="button"
+          className="text-button detail-history-toggle"
+          aria-expanded={showHistory}
+          aria-controls="post-version-history"
+          onClick={() => setShowHistory((visible) => !visible)}
+        >
+          <History size={17} aria-hidden="true" />
+          {showHistory ? "Hide" : "View"} version history ({post.history.length}
+          )
+        </button>
+      </div>
+      <div
+        id="post-version-history"
+        className="history-list"
+        hidden={!showHistory}
+      >
+        {showHistory &&
+          post.history.map((version) => (
+            <button
+              type="button"
+              key={version.id}
+              onClick={() => history(version.id)}
+            >
+              <span className="history-dot" />
+              <div>
+                <strong>
+                  Version {version.number}
+                  {version.id === post.current_revision ? " · Current" : ""}
+                </strong>
+                <p>{version.summary}</p>
+                <small>
+                  {dateLabel(version.effective_at)} · {version.author}
+                </small>
+              </div>
+              <ChevronRight size={17} aria-hidden="true" />
+            </button>
+          ))}
+      </div>
       {edit && (
-        <button className="button version-edit" onClick={edit}>
+        <button type="button" className="button version-edit" onClick={edit}>
           <Plus size={16} />
           Create new version
         </button>
       )}
-      {post.historical && (
+      {post.upcoming && (
+        <div className="historical-warning" role="status">
+          <CalendarDays aria-hidden="true" />
+          <div>
+            <strong>Effective {dateLabel(post.effective_at)}</strong>
+            <p>
+              This version has been published and takes effect on that date.
+            </p>
+            {post.current_revision && (
+              <a href={`/?post=${post.id}`}>Read the current version</a>
+            )}
+          </div>
+        </div>
+      )}
+      {post.historical && !post.upcoming && (
         <div className="historical-warning" role="alert">
           <History />
           <div>
@@ -1507,12 +1660,12 @@ function PostDetail({
             <p>
               {post.kind === "timetable"
                 ? "This class card has been superseded. Check the current timetable."
-                : "This policy has been superseded. Check the current version before acting."}
+                : "Check the current version before acting on these details."}
             </p>
             <a href={`/?post=${post.id}`}>
               {post.kind === "timetable"
                 ? "Open the current class card"
-                : "Open the current policy"}
+                : "Open the current version"}
             </a>
           </div>
         </div>
@@ -1535,11 +1688,25 @@ function PostDetail({
           {post.author} · Effective {dateLabel(post.effective_at)} ·{" "}
           {post.audience}
         </p>
-        <div className="prose">
-          {post.body.split("\n").map((paragraph, i) => (
-            <p key={i}>{paragraph || "\u00a0"}</p>
-          ))}
-        </div>
+        {post.deadline && (
+          <p className="detail-byline">
+            Deadline {deadlineLabel(post.deadline)}
+          </p>
+        )}
+        <PostBody text={post.body} />
+        {post.action_url && (
+          <a className="button primary" href={post.action_url}>
+            {post.action_label}
+          </a>
+        )}
+        {post.reminder_of && (
+          <a
+            className="attachment"
+            href={`/announcements?post=${post.reminder_of}`}
+          >
+            Original announcement
+          </a>
+        )}
         {post.links.map((link) => (
           <a
             className="attachment"
@@ -1552,34 +1719,42 @@ function PostDetail({
             {link}
           </a>
         ))}
-        {post.attachments
-          .filter((a) => a.scan === "clean")
-          .map((file) => (
-            <div className="attachment-block" key={file.id}>
-              {file.mime.startsWith("image/") ? (
-                <img
-                  className="inline-image"
-                  alt={file.filename}
-                  src={`/api/files/${file.id}`}
-                />
-              ) : file.mime === "application/pdf" ? (
-                <PdfPreview
-                  src={`/api/files/${file.id}`}
-                  filename={file.filename}
-                />
-              ) : null}
-              <a
-                className="attachment"
-                href={`/api/files/${file.id}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <FileText size={18} />
-                {file.filename}
-                <ExternalLink size={14} />
-              </a>
-            </div>
-          ))}
+        {!post.upcoming &&
+          post.attachments
+            .filter(
+              (a) =>
+                a.scan === "clean" ||
+                (post.kind === "general" && a.scan === "bypassed"),
+            )
+            .map((file) => (
+              <div className="attachment-block" key={file.id}>
+                {file.scan === "bypassed" && (
+                  <p className="mandatory-label">Malware scan skipped</p>
+                )}
+                {file.mime.startsWith("image/") ? (
+                  <img
+                    className="inline-image"
+                    alt={file.filename}
+                    src={`/api/files/${file.id}`}
+                  />
+                ) : file.mime === "application/pdf" ? (
+                  <PdfPreview
+                    src={`/api/files/${file.id}`}
+                    filename={file.filename}
+                  />
+                ) : null}
+                <a
+                  className="attachment"
+                  href={`/api/files/${file.id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <FileText size={18} />
+                  {file.filename}
+                  <ExternalLink size={14} />
+                </a>
+              </div>
+            ))}
         {post.acknowledgement && !post.historical && (
           <div
             className={`acknowledgement-box ${post.acknowledged ? "acknowledged" : ""}`}
@@ -1645,36 +1820,6 @@ function PostDetail({
             {error}
           </p>
         )}
-        <div className="history-section">
-          <button
-            className="text-button"
-            onClick={() => setShowHistory((v) => !v)}
-          >
-            <History size={17} />
-            {showHistory ? "Hide" : "View"} version history (
-            {post.history.length})
-          </button>
-          {showHistory && (
-            <div className="history-list">
-              {post.history.map((h) => (
-                <button key={h.id} onClick={() => history(h.id)}>
-                  <span className="history-dot" />
-                  <div>
-                    <strong>
-                      Version {h.number}
-                      {h.id === post.current_revision ? " · Current" : ""}
-                    </strong>
-                    <p>{h.summary}</p>
-                    <small>
-                      {dateLabel(h.effective_at)} · {h.author}
-                    </small>
-                  </div>
-                  <ChevronRight size={17} />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
       </article>
     </div>
   );

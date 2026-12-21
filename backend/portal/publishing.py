@@ -1,6 +1,8 @@
 import hashlib
 import json
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
@@ -19,6 +21,21 @@ from .models import (
     Revision,
     Scope,
 )
+
+
+NOTICE_KINDS = ("policy", "exam")
+AUDIENCE_CATEGORIES = {"General": "general", "Policies": "policy", "Examinations": "exam"}
+
+
+def audience_kind(area):
+    scope = area.scope
+    if scope.period_id or scope.offering_id:
+        return None
+    if scope.batch_id:
+        today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+        if not scope.batch.period.starts <= today <= scope.batch.period.ends:
+            return None
+    return AUDIENCE_CATEGORIES.get(area.category.name)
 
 
 def audience(scope, at=None):
@@ -70,6 +87,10 @@ def fingerprint(revision):
     }
     if revision.topics:
         value["topics"] = revision.topics
+    if revision.action_url:
+        value["action"] = [revision.action_label, revision.action_url]
+    if revision.reminder_of_id:
+        value["reminder_of"] = revision.reminder_of_id
     value["links"] = revision.links
     value["area"] = revision.item.area_id
     value["files"] = sorted(revision.attachments.values_list("digest", flat=True))
@@ -103,7 +124,7 @@ def validate_links(links):
 
 @transaction.atomic
 def create_announcement_topic(actor, label):
-    require(actor, "announcement.topics.manage", scope=Scope())
+    require(actor, "categories.manage", scope=Scope())
     lock_portal()
     slug = slugify(label, allow_unicode=True)
     if not slug:
@@ -121,11 +142,32 @@ def write_revision(actor, data, item=None):
     area = item.area if item else data["area"]
     kind = item.kind if item else data["kind"]
     require_content(actor, "write", area, kind)
+    if not item and kind in ("general", *NOTICE_KINDS) and audience_kind(area) != kind:
+        raise ValidationError("Choose an audience from this publishing section.")
+    action_label = data.get("action_label", "")
+    action_url = data.get("action_url", "")
+    if not isinstance(action_label, str) or not isinstance(action_url, str):
+        raise ValidationError("Enter a label and a complete URL for the primary action.")
+    action_label, action_url = action_label.strip(), action_url.strip()
+    if bool(action_label) != bool(action_url) or (kind != "general" and action_url):
+        raise ValidationError("An announcement action requires both a label and a URL.")
+    if action_url:
+        validate_links([action_url])
+    reminder = data.get("reminder_of")
+    if reminder and (
+        kind != "general"
+        or reminder.kind != "general"
+        or reminder.withdrawn
+        or reminder.area.scope_id != area.scope_id
+        or not operative(reminder)
+        or (item and item.pk == reminder.pk)
+    ):
+        raise ValidationError("Choose a published announcement for the same audience as the reminder.")
     topics = data.get("topics", [])
     if not isinstance(topics, list) or any(not isinstance(topic, str) for topic in topics):
         raise ValidationError("Choose categories from the list.")
-    if topics and kind not in {"general", "policy"}:
-        raise ValidationError("Categories are available for announcements and policies.")
+    if topics and kind not in {"general", *NOTICE_KINDS}:
+        raise ValidationError("Categories are available for announcements, exams and policies.")
     if topics:
         known = list(AnnouncementTopic.objects.filter(slug__in=topics).values_list("slug", flat=True))
         if set(known) != set(topics):
@@ -141,7 +183,8 @@ def write_revision(actor, data, item=None):
             )
     else:
         item = ContentItem.objects.create(title=data["title"], kind=data["kind"], area=area)
-    validate_links(data.get("links", []))
+    links = data.get("links", [])
+    validate_links(links)
     revision = Revision(
         item=item,
         number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
@@ -160,8 +203,11 @@ def write_revision(actor, data, item=None):
             ]
             if k in data
         },
-        links=data.get("links", []),
+        links=list(dict.fromkeys(links)),
         topics=topics,
+        action_label=action_label,
+        action_url=action_url,
+        reminder_of=reminder,
     )
     revision.full_clean(exclude=["fingerprint", "resolved_rule"])
     revision.save()
@@ -191,6 +237,8 @@ def transition(actor, revision, action):
         Approval.objects.create(revision=revision, approver=actor, fingerprint=revision.fingerprint)
         revision.state = "approved"
     else:
+        from .files import publish_files, RELEASABLE_SCANS
+
         if revision.item.kind == "timetable" and not revision.item.area.scope.batch_id:
             raise ValidationError("Create a class card for a batch before publishing.")
         if revision.item.kind == "policy" and (
@@ -198,8 +246,11 @@ def transition(actor, revision, action):
             or not revision.approval_set.filter(fingerprint=fingerprint(revision)).exists()
         ):
             raise ValidationError("Publish only an approved exact policy revision.")
-        if revision.attachments.exclude(scan="clean").exists():
-            raise ValidationError("Unscanned or rejected attachments cannot be published.")
+        accepted_scans = RELEASABLE_SCANS if revision.item.kind == "general" else ("clean",)
+        if revision.attachments.exclude(scan__in=accepted_scans).exists():
+            raise ValidationError(
+                "Attachments must pass scanning or have an authorized announcement override."
+            )
         rule = notification_rule(revision.item.area.category)
         if revision.mandatory and rule != "forced":
             require(actor, "notification.mandatory", revision.item.area)
@@ -208,6 +259,7 @@ def transition(actor, revision, action):
         mandatory_delivery = revision.mandatory or rule == "forced"
         revision.resolved_rule = rule
         revision.state, revision.published_at = "published", timezone.now()
+        revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         revision.fingerprint = fingerprint(revision)
         targets = audience(revision.item.area.scope)
         for user_id, batch_id in targets.items():
@@ -222,8 +274,6 @@ def transition(actor, revision, action):
             )
             if mandatory_delivery or preference is None or preference.email:
                 Outbox.objects.create(recipient=recipient)
-        from .files import publish_files
-
         publish_files(revision)
     revision.save()
     audit(actor, f"revision.{action}", revision.pk)
