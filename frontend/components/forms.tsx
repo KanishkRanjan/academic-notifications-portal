@@ -166,6 +166,12 @@ export function FormFields({
     </div>
   );
 }
+function momentLabel(value: string) {
+  return new Date(value).toLocaleString("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
 export function ResponseForm({
   form,
   done,
@@ -173,8 +179,12 @@ export function ResponseForm({
   form: PortalForm;
   done: () => void;
 }) {
-  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [values, setValues] = useState<Record<string, unknown>>(
+    form.answers ?? {},
+  );
   const [receipt, setReceipt] = useState(form.receipt);
+  const [updated, setUpdated] = useState(form.updated_at);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
@@ -191,24 +201,43 @@ export function ResponseForm({
         <div className="success">
           <Check size={22} />
           <div>
-            <strong>Your response is recorded.</strong>
+            <strong>
+              {saved ? "Your changes are saved." : "Your response is recorded."}
+            </strong>
             <p>Receipt: {receipt}</p>
+            {updated && (
+              <p>
+                {form.submitted_at && form.submitted_at !== updated
+                  ? "Last changed"
+                  : "Recorded"}{" "}
+                {momentLabel(updated)}
+              </p>
+            )}
           </div>
         </div>
       ) : null}
+      {receipt && form.editable && !closed && (
+        <p className="muted">
+          You can change your answers until {momentLabel(form.deadline)}. Staff
+          see only your latest answers.
+        </p>
+      )}
       {!receipt || form.editable ? (
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
             setError("");
+            setSaved(false);
             try {
               const result = await api(
                 `forms/${form.version_id}/submit`,
-                z.object({ receipt: z.string() }),
+                z.object({ receipt: z.string(), updated_at: z.string() }),
                 { answers: values },
               );
+              setSaved(Boolean(receipt));
               setReceipt(result.receipt);
+              setUpdated(result.updated_at);
               done();
             } catch (err) {
               setError(
@@ -274,6 +303,7 @@ export function FormBuilder({
   const [deadline, setDeadline] = useState(
     initial ? initial.deadline.slice(0, 16) : "",
   );
+  const [editable, setEditable] = useState(initial?.editable ?? false);
   const [fields, setFields] = useState<Field[]>(initial?.schema.fields ?? []);
   const [selected, setSelected] = useState("");
   const [preview, setPreview] = useState(false);
@@ -363,6 +393,14 @@ export function FormBuilder({
             onChange={(e) => setDeadline(e.target.value)}
             onInput={(e) => setDeadline(e.currentTarget.value)}
           />
+        </label>
+        <label className="choice">
+          <input
+            type="checkbox"
+            checked={editable}
+            onChange={(e) => setEditable(e.target.checked)}
+          />
+          Allow edits until the deadline
         </label>
       </div>
       {preview ? (
@@ -513,7 +551,7 @@ export function FormBuilder({
                   area_id: areaId,
                   schema: { fields },
                   deadline: new Date(deadline).toISOString(),
-                  editable: false,
+                  editable,
                   ...(initial ? { form_id: initial.id } : {}),
                 },
               );

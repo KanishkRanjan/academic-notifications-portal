@@ -202,6 +202,7 @@ def allowed_forms(request):
 
 def form_data(version, user):
     submission = Submission.objects.filter(version=version, user=user).first()
+    revisions = list(submission.revisions.order_by("at", "pk")) if submission else []
     return {
         "id": version.form_id,
         "version_id": version.pk,
@@ -215,6 +216,9 @@ def form_data(version, user):
         "editable": version.editable,
         "submitted": bool(submission),
         "receipt": str(submission.pk) if submission else None,
+        "answers": revisions[-1].data if revisions else None,
+        "submitted_at": revisions[0].at.isoformat() if revisions else None,
+        "updated_at": revisions[-1].at.isoformat() if revisions else None,
     }
 
 
@@ -732,7 +736,9 @@ def handle(request, route):
             return Response({"ok": True})
         if parts[2] == "submit":
             result = forms.submit(request.user, version, data.get("answers"))
-            return Response({"receipt": str(result.pk)})
+            return Response(
+                {"receipt": str(result.pk), "updated_at": result.revisions.latest("at").at.isoformat()}
+            )
         if parts[2] == "upload":
             if (
                 not version.published
@@ -1031,13 +1037,20 @@ def handle(request, route):
             access.require(request.user, "form.export", version.form.area)
             import json
 
-            return safe_csv(
-                [["Student", "Receipt", "Answers"]]
-                + [
-                    [s.user.username, s.pk, json.dumps(s.revisions.latest("at").data)]
-                    for s in version.submission_set.select_related("user")
-                ]
-            )
+            rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
+            for s in version.submission_set.select_related("user").order_by("user__username"):
+                revisions = list(s.revisions.order_by("at", "pk"))
+                edited = revisions[-1].at.isoformat() if len(revisions) > 1 else ""
+                rows.append(
+                    [
+                        s.user.username,
+                        s.pk,
+                        revisions[0].at.isoformat(),
+                        edited,
+                        json.dumps(revisions[-1].data),
+                    ]
+                )
+            return safe_csv(rows)
         if parts[1] == "poll":
             poll = get_object_or_404(Poll, pk=parts[2])
             access.require(request.user, "poll.export", poll.area)

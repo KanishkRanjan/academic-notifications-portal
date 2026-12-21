@@ -704,6 +704,150 @@ class PortalTests(TestCase):
         self.assertEqual(self.client_for(self.student2).get(f"/api/files/{upload.pk}").status_code, 403)
         self.assertEqual(self.client_for(self.student).get(f"/api/files/{upload.pk}").status_code, 200)
 
+    def editable_version(self, editable=True):
+        version = FormVersion.objects.first()
+        version.editable = editable
+        version.save()
+        return version
+
+    def submit_via_api(self, user, version, answers):
+        return self.client_for(user).post(
+            f"/api/forms/{version.pk}/submit", {"answers": answers}, content_type="application/json"
+        )
+
+    def test_editable_response_is_replaced_until_the_deadline(self):
+        import csv
+        import io
+
+        version = self.editable_version()
+        first = self.submit_via_api(self.student, version, {"project_name": "Draft", "progress": "Research"})
+        self.assertEqual(first.status_code, 200)
+        second = self.submit_via_api(self.student, version, {"project_name": "Final", "progress": "Research"})
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["receipt"], first.json()["receipt"])
+        self.assertGreater(second.json()["updated_at"], first.json()["updated_at"])
+        self.assertEqual(Submission.objects.filter(version=version).count(), 1)
+
+        mine = next(
+            f for f in self.client_for(self.student).get("/api/forms").json() if f["version_id"] == version.pk
+        )
+        self.assertEqual(mine["answers"], {"project_name": "Final", "progress": "Research"})
+        self.assertEqual(mine["updated_at"], second.json()["updated_at"])
+        self.assertLess(mine["submitted_at"], mine["updated_at"])
+        theirs = next(
+            f
+            for f in self.client_for(self.student2).get("/api/forms").json()
+            if f["version_id"] == version.pk
+        )
+        self.assertIsNone(theirs["answers"])
+
+        export = self.client_for(self.owner).get(f"/api/export/form/{version.pk}")
+        self.assertEqual(export.status_code, 200)
+        rows = list(csv.reader(io.StringIO(export.content.decode())))
+        self.assertEqual(rows[0], ["Student", "Receipt", "Submitted at", "Last edited at", "Answers"])
+        row = next(r for r in rows[1:] if r[0] == "student")
+        self.assertEqual(row[1], first.json()["receipt"])
+        self.assertEqual(row[2], mine["submitted_at"])
+        self.assertEqual(row[3], mine["updated_at"])
+        self.assertIn("Final", row[4])
+        self.assertNotIn("Draft", export.content.decode())
+
+        version.deadline = timezone.now() - timedelta(seconds=1)
+        version.save()
+        late = self.submit_via_api(self.student, version, {"project_name": "Late", "progress": "Research"})
+        self.assertEqual(late.status_code, 400)
+        latest = Submission.objects.get(version=version, user=self.student).revisions.latest("at").data
+        self.assertEqual(latest["project_name"], "Final")
+
+    def test_non_editable_response_cannot_be_changed_through_the_api(self):
+        version = self.editable_version(False)
+        answers = {"project_name": "Only", "progress": "Research"}
+        self.assertEqual(self.submit_via_api(self.student, version, answers).status_code, 200)
+        changed = self.submit_via_api(
+            self.student, version, {"project_name": "Changed", "progress": "Research"}
+        )
+        self.assertEqual(changed.status_code, 400)
+        self.assertIn("does not allow changes", str(changed.json()["detail"]))
+        submission = Submission.objects.get(version=version, user=self.student)
+        self.assertEqual(submission.revisions.count(), 1)
+        self.assertEqual(submission.revisions.get().data, answers)
+
+    def test_editing_a_response_still_checks_the_audience(self):
+        version = self.editable_version()
+        forms.submit(self.student, version, {"project_name": "In", "progress": "Research"})
+        version.audience.remove(self.student)
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, version, {"project_name": "Out", "progress": "Research"})
+        self.assertEqual(Submission.objects.get(version=version, user=self.student).revisions.count(), 1)
+
+    def test_new_versions_keep_the_editable_setting_of_earlier_versions(self):
+        version = FormVersion.objects.first()
+        c = self.client_for(self.owner)
+        payload = {
+            "form_id": version.form_id,
+            "area_id": version.form.area_id,
+            "title": "Progress check",
+            "schema": version.schema,
+            "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+        }
+        made = []
+        for editable in [True, False, True]:
+            response = c.post(
+                "/api/forms", {**payload, "editable": editable}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 201)
+            made.append(response.json()["version_id"])
+            self.assertEqual(
+                c.post(f"/api/forms/{made[-1]}/publish", {}, content_type="application/json").status_code, 200
+            )
+        self.assertEqual([FormVersion.objects.get(pk=pk).editable for pk in made], [True, False, True])
+        self.assertFalse(FormVersion.objects.get(pk=version.pk).editable)
+        workspace = c.get("/api/workspace").json()["forms"]
+        self.assertEqual(
+            {f["version_id"]: f["editable"] for f in workspace if f["version_id"] in made},
+            {made[0]: True, made[1]: False, made[2]: True},
+        )
+
+    def test_edited_response_keeps_its_own_upload_but_not_anyone_elses(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from portal.files import store
+
+        base = FormVersion.objects.first()
+        version = FormVersion.objects.create(
+            form=base.form,
+            number=base.form.versions.count() + 1,
+            schema={"fields": [{"id": "evidence", "type": "upload", "label": "Evidence", "required": True}]},
+            published=True,
+            deadline=timezone.now() + timedelta(days=2),
+            editable=True,
+        )
+        version.audience.set([self.student, self.student2])
+
+        def clean_upload(user, name):
+            upload = store(user, SimpleUploadedFile(name, b"%PDF-1.4 " + name.encode()), form_version=version)
+            upload.scan = "clean"
+            upload.save()
+            return upload
+
+        mine = clean_upload(self.student, "mine.pdf")
+        submission = forms.submit(self.student, version, {"evidence": str(mine.pk)})
+        mine.refresh_from_db()
+        self.assertEqual(mine.submission, submission)
+        forms.submit(self.student, version, {"evidence": str(mine.pk)})
+        self.assertEqual(submission.revisions.count(), 2)
+
+        replacement = clean_upload(self.student, "replacement.pdf")
+        forms.submit(self.student, version, {"evidence": str(replacement.pk)})
+        replacement.refresh_from_db()
+        self.assertEqual(replacement.submission, submission)
+
+        theirs = clean_upload(self.student2, "theirs.pdf")
+        forms.submit(self.student2, version, {"evidence": str(theirs.pk)})
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student, version, {"evidence": str(theirs.pk)})
+        with self.assertRaises(ValidationError):
+            forms.submit(self.student2, version, {"evidence": str(mine.pk)})
+
     def test_category_rules_exemption_and_daily_reminders(self):
         c = self.client_for(self.owner)
         self.assertEqual(
