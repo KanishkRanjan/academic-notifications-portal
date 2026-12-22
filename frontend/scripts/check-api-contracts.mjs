@@ -112,6 +112,18 @@ for (const batch of batches.batches)
     academic.batchStudentsSchema,
   );
 await request("roster/students?unplaced=1", academic.batchStudentsSchema);
+if (batches.batches[0]) {
+  const [batch] = batches.batches;
+  await request("roster/batch/labs-check", academic.labsCheckSchema, {
+    batch: batch.id,
+    labs: batch.labs.map(({ id, name }) => ({ id, name })),
+    removed: [],
+    split: "everyone",
+  });
+  await request("roster/batch/removal", academic.batchRemovalSchema, {
+    batch: batch.id,
+  });
+}
 const found = await request(
   "roster/students?q=a",
   academic.batchStudentsSchema,

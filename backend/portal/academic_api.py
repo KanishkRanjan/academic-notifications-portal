@@ -15,6 +15,7 @@ from .models import (
     Batch,
     LabGroup,
     Membership,
+    with_labs,
     AdmissionCohort,
     Subject,
     Offering,
@@ -42,14 +43,8 @@ class YearInput(StrictInput):
     number = serializers.IntegerField(min_value=1, max_value=4)
 
 
-class BatchInput(StrictInput):
-    name = serializers.CharField(max_length=40)
-    year = serializers.PrimaryKeyRelatedField(queryset=StudyYear.objects.all())
-    period = serializers.PrimaryKeyRelatedField(queryset=AcademicPeriod.objects.all())
-
-
 class BatchAreasInput(StrictInput):
-    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all())
+    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open())
 
 
 class SubjectInput(StrictInput):
@@ -60,10 +55,10 @@ class SubjectInput(StrictInput):
 class OfferingInput(StrictInput):
     subject = serializers.PrimaryKeyRelatedField(queryset=Subject.objects.all())
     period = serializers.PrimaryKeyRelatedField(queryset=AcademicPeriod.objects.all())
-    batches = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all(), many=True, required=False)
+    batches = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open(), many=True, required=False)
     years = serializers.PrimaryKeyRelatedField(queryset=StudyYear.objects.all(), many=True, required=False)
     labs = serializers.PrimaryKeyRelatedField(
-        queryset=LabGroup.objects.select_related("batch"), many=True, required=False
+        queryset=LabGroup.objects.open().select_related("batch"), many=True, required=False
     )
 
 
@@ -73,7 +68,7 @@ class StudentInput(StrictInput):
     last_name = serializers.CharField(max_length=150, allow_blank=True, default="")
     registration = serializers.CharField(max_length=40)
     admission_cohort = serializers.PrimaryKeyRelatedField(queryset=AdmissionCohort.objects.all())
-    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.all())
+    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open())
     placement_exception = serializers.BooleanField(default=False)
     starts = serializers.DateTimeField(default=timezone.now)
 
@@ -92,9 +87,9 @@ class MoveCheckInput(StrictInput):
         choices=["active", "repeat", "defer", "leave", "withdraw", "graduate"], default="active"
     )
     batch = serializers.PrimaryKeyRelatedField(
-        queryset=Batch.objects.select_related("year", "period"), allow_null=True, default=None
+        queryset=Batch.objects.open().select_related("year", "period"), allow_null=True, default=None
     )
-    lab = serializers.PrimaryKeyRelatedField(queryset=LabGroup.objects.all(), allow_null=True, default=None)
+    lab = serializers.PrimaryKeyRelatedField(queryset=LabGroup.objects.open(), allow_null=True, default=None)
     starts = serializers.DateTimeField(allow_null=True, default=None)
     # Change the students' planned placement instead of the one they have now.
     planned = serializers.BooleanField(default=False)
@@ -121,6 +116,7 @@ class YearBatchInput(StrictInput):
     key = serializers.CharField(max_length=40)
     year = serializers.IntegerField(min_value=1, max_value=4)
     name = serializers.CharField(max_length=40)
+    capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True, default=None)
     labs = serializers.ListField(child=serializers.CharField(max_length=40), max_length=12)
 
 
@@ -149,6 +145,44 @@ class YearConfirmInput(StrictInput):
     reviewed = serializers.DictField(child=serializers.CharField(max_length=64))
 
 
+class BatchAddInput(StrictInput):
+    period = serializers.PrimaryKeyRelatedField(queryset=AcademicPeriod.objects.all())
+    year = serializers.IntegerField(min_value=1, max_value=4)
+    name = serializers.CharField(max_length=40)
+    capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True, default=None)
+    labs = serializers.ListField(child=serializers.CharField(max_length=40), max_length=12, default=list)
+
+
+class BatchEditInput(StrictInput):
+    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open().select_related("year", "period"))
+    name = serializers.CharField(max_length=40)
+    capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True)
+
+
+class LabInput(StrictInput):
+    id = serializers.IntegerField(min_value=1, allow_null=True)
+    name = serializers.CharField(max_length=40)
+
+
+class RemovedLabInput(StrictInput):
+    id = serializers.IntegerField(min_value=1)
+    # The name of the lab its students join, or null for none.
+    to = serializers.CharField(max_length=40, allow_null=True)
+
+
+class LabsInput(StrictInput):
+    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open().select_related("year", "period"))
+    labs = LabInput(many=True, max_length=12)
+    removed = RemovedLabInput(many=True, max_length=12)
+    split = serializers.ChoiceField(choices=["everyone", "unassigned", "none"])
+    reviewed = serializers.CharField(max_length=64, allow_null=True, default=None)
+
+
+class BatchRemoveInput(StrictInput):
+    batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open().select_related("year", "period"))
+    reason = serializers.CharField(max_length=500, allow_null=True, default=None)
+
+
 class PasswordInput(StrictInput):
     current_password = serializers.CharField(trim_whitespace=False, max_length=128)
     new_password = serializers.CharField(trim_whitespace=False, min_length=12, max_length=128)
@@ -157,7 +191,6 @@ class PasswordInput(StrictInput):
 ACTIONS = {
     "periods": (PeriodInput, academic.create_period),
     "years": (YearInput, academic.create_year),
-    "batches": (BatchInput, academic.create_batch),
     "batch-areas": (BatchAreasInput, academic.enable_batch_areas),
     "subjects": (SubjectInput, academic.create_subject),
     "offerings": (OfferingInput, academic.create_offering),
@@ -253,8 +286,9 @@ def metadata(user):
                 "area_count": Area.objects.filter(scope__batch=b).count(),
                 "areas": list(Area.objects.filter(scope__batch=b).values("id", "category__name")),
             }
-            for b in Batch.objects.select_related("year", "period")
-            .prefetch_related("lab_groups")
+            for b in Batch.objects.open()
+            .select_related("year", "period")
+            .prefetch_related(with_labs())
             .order_by("-period__starts", "year__number", "name")
         ],
         "cohorts": [

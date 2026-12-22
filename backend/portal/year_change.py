@@ -27,6 +27,7 @@ from .models import (
     RosterOperation,
     StudyYear,
     YearChange,
+    with_labs,
 )
 from .roster import AWAY, LEFT, STUDYING, placement_label
 
@@ -53,12 +54,17 @@ def matching(items, name):
 # The draft ----------------------------------------------------------------------------------------
 
 
+def matching_entry(entries, year, name):
+    """The draft's batch for a study year and name, if it has one."""
+    return next((e for e in entries if e["year"] == year and same(e["name"], name)), None)
+
+
 def _default_batches(source, target):
     """Next year's batches: labs and capacity follow the students, and Year 1 repeats this year's."""
     found = []
 
     def add(year, name, labs, capacity, origin):
-        entry = next((e for e in found if e["year"] == year and same(e["name"], name)), None)
+        entry = matching_entry(found, year, name)
         if entry is None:
             entry = {
                 "key": uuid.uuid4().hex[:12],
@@ -71,7 +77,7 @@ def _default_batches(source, target):
             found.append(entry)
         entry["labs"] += [lab for lab in labs if not matching(entry["labs"], lab)]
 
-    current = Batch.objects.filter(period=source).select_related("year").prefetch_related("lab_groups")
+    current = Batch.objects.open().filter(period=source).select_related("year").prefetch_related(with_labs())
     for batch in current.order_by("year__number", "name"):
         labs = sorted(lab.name for lab in batch.lab_groups.all())
         if batch.year.number == 1:
@@ -79,10 +85,14 @@ def _default_batches(source, target):
         if batch.year.number < FINAL_YEAR:
             add(batch.year.number + 1, batch.name, labs, batch.capacity, batch.pk)
     if target:
-        prepared = Batch.objects.filter(period=target).select_related("year").prefetch_related("lab_groups")
+        prepared = (
+            Batch.objects.open().filter(period=target).select_related("year").prefetch_related(with_labs())
+        )
         for batch in prepared:
             labs = sorted(lab.name for lab in batch.lab_groups.all())
             add(batch.year.number, batch.name, labs, batch.capacity, None)
+            if batch.capacity:
+                matching_entry(found, batch.year.number, batch.name)["capacity"] = batch.capacity
     return sorted(found, key=lambda e: (e["year"], e["name"]))
 
 
@@ -170,7 +180,7 @@ def save_setup(actor, data):
                 "year": item["year"],
                 "name": item["name"],
                 "labs": labs,
-                "capacity": old["capacity"] if old else None,
+                "capacity": item["capacity"],
                 "from": old["from"] if old else None,
             }
         )
@@ -236,10 +246,10 @@ def _subject_copies(draft):
         .order_by("subject__code", "pk")
     ):
         missing, batches, labs = [], [], []
-        for batch in offering.batches.all():
+        for batch in (b for b in offering.batches.all() if not b.archived_at):
             entry = entries.get((batch.year.number, batch.name.strip().casefold()))
             batches.append(entry["key"]) if entry else missing.append(placement_label(batch))
-        for lab in offering.labs.all():
+        for lab in (item for item in offering.labs.all() if not item.archived_at):
             entry = entries.get((lab.batch.year.number, lab.batch.name.strip().casefold()))
             name = entry and matching(entry["labs"], lab.name)
             labs.append((entry["key"], name)) if name else missing.append(placement_label(lab.batch, lab))
@@ -284,10 +294,7 @@ class Plan:
         self.rows = [self._row(m, m.student_id in planned) for m in placements]
 
     def _same_year(self, batch):
-        return next(
-            (e for e in self.draft.batches if e["year"] == batch.year.number and same(e["name"], batch.name)),
-            None,
-        )
+        return matching_entry(self.draft.batches, batch.year.number, batch.name)
 
     def _row(self, m, planned):
         choice = self.draft.exceptions.get(str(m.student_id))
@@ -405,7 +412,8 @@ def detail(actor):
             continue
         group["moving"] += 1
         group["problems"] += bool(row["problem"])
-        into[row["batch"]] = into.get(row["batch"], 0) + 1
+        if row["status"] in STUDYING:
+            into[row["batch"]] = into.get(row["batch"], 0) + 1
         totals["moving"] += 1
         totals["problems"] += bool(row["problem"])
         totals["no_lab"] += row["no_lab"]
@@ -426,7 +434,8 @@ def detail(actor):
         "by": draft.author.get_full_name() or draft.author.username,
         "updated": draft.updated.isoformat(),
         "batches": [
-            {k: e[k] for k in ("key", "year", "name", "labs")} | {"students": into.get(e["key"], 0)}
+            {k: e[k] for k in ("key", "year", "name", "labs", "capacity")}
+            | {"students": into.get(e["key"], 0)}
             for e in draft.batches
         ],
         "subjects": [
@@ -507,7 +516,7 @@ def _create_year(actor, draft):
     years = {year.number: year for year in StudyYear.objects.all()}
     existing = {
         (b.year.number, b.name.strip().casefold()): b
-        for b in Batch.objects.filter(period=period).select_related("year")
+        for b in Batch.objects.open().filter(period=period).select_related("year")
     }
     batches, labs = {}, {}
     for entry in draft.batches:
@@ -524,8 +533,11 @@ def _create_year(actor, draft):
                     "capacity": entry["capacity"],
                 },
             )
+        elif batch.capacity != entry["capacity"]:
+            batch.capacity = entry["capacity"]
+            batch.save(update_fields=["capacity"])
         batches[entry["key"]] = batch
-        have = {lab.name.strip().casefold(): lab for lab in batch.lab_groups.all()}
+        have = {lab.name.strip().casefold(): lab for lab in batch.lab_groups.open()}
         for name in entry["labs"]:
             lab = have.get(name.strip().casefold()) or LabGroup.objects.create(batch=batch, name=name)
             labs[entry["key"], name] = lab

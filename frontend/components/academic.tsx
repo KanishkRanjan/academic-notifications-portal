@@ -74,7 +74,7 @@ export function AcademicAdmin({
       {
         id: "batches",
         label: "Batches",
-        allowed: can("roster.manage"),
+        allowed: can("roster.manage") || can("academic.manage"),
       },
       {
         id: "documents",
@@ -163,7 +163,11 @@ export function AcademicAdmin({
           ) : current === "calendar" ? (
             <CollegeCalendar data={data} changed={refresh} />
           ) : (
-            <BatchesPage data={data} changed={refresh} />
+            <BatchesPage
+              data={data}
+              canMove={can("roster.manage")}
+              changed={refresh}
+            />
           )}
         </SectionTabs>
       )}
@@ -171,7 +175,7 @@ export function AcademicAdmin({
   );
 }
 
-const setupSchema = z.enum(["years", "batches", "subjects", "offerings"]);
+const setupSchema = z.enum(["years", "subjects", "offerings"]);
 function AcademicStructure({
   data,
   session,
@@ -183,7 +187,7 @@ function AcademicStructure({
   changed: () => Promise<void>;
   compose: (start: WorkspaceStart) => void;
 }) {
-  const [kind, setKind] = useState<z.infer<typeof setupSchema>>("batches");
+  const [kind, setKind] = useState<z.infer<typeof setupSchema>>("subjects");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [year, setYear] = useState(0);
@@ -200,14 +204,13 @@ function AcademicStructure({
   const offerings = data.offerings.filter(
     (offering) => offering.period === listingPeriod,
   );
-  const needsPeriod = kind === "batches" || kind === "offerings";
+  const needsPeriod = kind === "offerings";
   const [subject, setSubject] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const labels = {
     years: "Study year",
-    batches: "Batch",
     subjects: "Subject",
     offerings: "Subject offering",
   };
@@ -221,9 +224,6 @@ function AcademicStructure({
       switch (kind) {
         case "years":
           payload = { number: year };
-          break;
-        case "batches":
-          payload = { name, year, period };
           break;
         case "subjects":
           payload = { name, code };
@@ -309,8 +309,8 @@ function AcademicStructure({
           <div>
             <h2>Set up your academic structure</h2>
             <p className="muted small">
-              Batches and subject offerings are added to the current academic
-              period.
+              Subject offerings are added to the current academic period. Add
+              batches on the Batches tab.
             </p>
           </div>
         </div>
@@ -333,13 +333,13 @@ function AcademicStructure({
           </select>
         </label>
         <form onSubmit={save}>
-          {["batches", "subjects"].includes(kind) && (
+          {kind === "subjects" && (
             <label className="field">
               {labels[kind]} name
               <input
                 required
                 value={name}
-                maxLength={kind === "batches" ? 40 : 100}
+                maxLength={100}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
@@ -356,7 +356,7 @@ function AcademicStructure({
               />
             </label>
           )}
-          {["years", "batches"].includes(kind) && (
+          {kind === "years" && (
             <label className="field">
               Study year
               <select
@@ -364,18 +364,13 @@ function AcademicStructure({
                 onChange={(e) => setYear(Number(e.target.value))}
               >
                 <option value={0}>Choose a year</option>
-                {(kind === "years"
-                  ? [1, 2, 3, 4].filter(
-                      (n) => !data.years.some((y) => y.number === n),
-                    )
-                  : data.years.map((y) => y.id)
-                ).map((n) => (
-                  <option key={n} value={n}>
-                    {kind === "years"
-                      ? `Year ${n}`
-                      : `Year ${data.years.find((y) => y.id === n)?.number}`}
-                  </option>
-                ))}
+                {[1, 2, 3, 4]
+                  .filter((n) => !data.years.some((y) => y.number === n))
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      Year {n}
+                    </option>
+                  ))}
               </select>
             </label>
           )}

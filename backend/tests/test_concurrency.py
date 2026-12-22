@@ -7,7 +7,7 @@ from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
-from portal import polls, publishing, roster, student_groups, account_recovery, year_change
+from portal import batches, polls, publishing, roster, student_groups, account_recovery, year_change
 from portal.models import Membership, Batch, AccountMail, AuthRateLimit
 
 
@@ -85,6 +85,28 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         student = User.objects.get(username="student").student
         self.assertEqual(Membership.objects.filter(student=student).count(), 2)
         self.assertEqual(Batch.objects.exclude(period=draft.source).count(), 12)
+
+    def test_simultaneous_lab_splits_save_once(self):
+        batch = Membership.objects.get(student__user__username="student").batch
+        data = {
+            "batch": batch,
+            "labs": [{"id": None, "name": "One"}, {"id": None, "name": "Two"}],
+            "removed": [],
+            "split": "everyone",
+        }
+        reviewed = batches.LabPlan(batch, data).reviewed()
+
+        def save():
+            try:
+                batches.save_labs(User.objects.get(username="owner"), {**data, "reviewed": reviewed})
+                return "saved"
+            except ValidationError:
+                return "refused"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [save, save]))
+        self.assertCountEqual(results, ["saved", "refused"])
+        self.assertEqual(batch.lab_groups.count(), 2)
 
     def test_simultaneous_undo_restores_a_student_once(self):
         owner = User.objects.get(username="owner")

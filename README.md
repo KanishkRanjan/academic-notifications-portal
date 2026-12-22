@@ -82,7 +82,7 @@ Use HTTPS for phone and production testing. Loopback addresses such as `127.0.0.
 
 Open **Academic administration** as the owner or an authorized user. Create academic periods, their batches, admission cohorts, subjects and offerings. Creating an offering enrols its matching current and scheduled students. Add Student accounts with a college email. Students use Google to sign in.
 
-**Batches** lists each batch with its students and lab groups. Tick students and choose **Move…**. A move within a study year needs a batch, a lab group if the batch has them, and a reason. Changing one student's year, or recording a repeat, leave, deferral, withdrawal or graduation, shows a warning and asks again. **Recent moves** undoes a move until 14 days after it takes effect; earlier records are kept.
+**Batches** lists each batch with its students and lab groups. Tick students and choose **Move…**. A move within a study year needs a batch, a lab group if the batch has them, and a reason. Changing one student's year, or recording a repeat, leave, deferral, withdrawal or graduation, shows a warning and asks again. **Recent moves** undoes a move until 14 days after it takes effect; earlier records are kept. **Add a batch** and **Manage Batch** set names, an optional size and lab groups. New labs can be filled by an even split in roll-number order. A batch without students can be removed; if it was ever used, it is hidden and its history is kept.
 
 Once a year, **Batches → Start new year** prepares the next academic year in a draft that any authorized colleague can continue. It copies batches, lab groups and subjects from this year, moves each student up with their batch and lab, and graduates Year 4. Review it by batch, change the exceptions, then confirm once with a reason. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the start date. Until 14 days after that, one action undoes it for everyone. This application does not infer exam results.
 
@@ -141,6 +141,7 @@ backend/portal/models.py      Database records and constraints
 backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
 backend/portal/roster.py      Student moves and undo
+backend/portal/batches.py     Batch names, sizes, lab groups and removal
 backend/portal/year_change.py Starting a new academic year
 backend/portal/academic.py    Academic setup, student provisioning and enrolments
 backend/portal/student_groups.py  Roster previews, group setup and minor allocation

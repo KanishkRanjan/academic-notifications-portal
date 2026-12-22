@@ -88,12 +88,13 @@ class Catalogue:
         }
         self.offering_scopes = {s.offering_id: s for s in scopes if s.offering_id}
         self.batches = list(
-            Batch.objects.filter(period__starts__lte=now, period__ends__gte=now)
+            Batch.objects.open()
+            .filter(period__starts__lte=now, period__ends__gte=now)
             .select_related("year", "period")
             .order_by("year__number", "name")
         )
         batch_ids = {b.pk for b in self.batches}
-        self.labs = list(LabGroup.objects.filter(batch_id__in=batch_ids).order_by("batch_id", "name"))
+        self.labs = list(LabGroup.objects.open().filter(batch_id__in=batch_ids).order_by("batch_id", "name"))
         self.years = list(StudyYear.objects.filter(batch__in=batch_ids).distinct().order_by("number"))
         self.offerings = list(
             Offering.objects.filter(period__starts__lte=now, period__ends__gte=now)
@@ -162,7 +163,7 @@ class Catalogue:
                 whole.update({b.pk: b for b in batches_by_year.get((offering.period_id, year.pk), [])})
             partial = {}
             for lab in offering.labs.all():
-                if lab.batch_id not in whole:
+                if lab.batch_id not in whole and not lab.archived_at:
                     partial.setdefault(lab.batch_id, []).append(lab)
             current = {b.pk: b for b in self.batches}
             for batch_id in sorted(
@@ -397,7 +398,7 @@ def scope_tree(sections):
     """Permission scopes as one tree. `sections` maps each scope that can be picked to its sections."""
     scopes = list(Scope.objects.select_related(*SCOPE_FIELDS))
     labs = {}
-    for lab in LabGroup.objects.order_by("name"):
+    for lab in LabGroup.objects.open().order_by("name"):
         labs.setdefault(lab.batch_id, []).append(lab.name)
 
     def branch(label, children, scope=None):
@@ -427,6 +428,8 @@ def scope_tree(sections):
     for scope in scopes:
         if scope.offering_id:
             offerings.append(scope)
+        elif scope.batch_id and scope.batch.archived_at:
+            continue
         elif scope.batch_id:
             by_year.setdefault(scope.batch.year.number, []).append(scope)
         elif scope.year_id:
@@ -581,3 +584,60 @@ def label_for_scope(scope):
     if scope.year_id:
         return f"Year {scope.year.number} · All batches"
     return "All students"
+
+
+# Renaming -----------------------------------------------------------------------------------------
+
+
+class Names:
+    """Audience names for any keys, including those of past years and removed batches."""
+
+    def __init__(self):
+        self.years = {y.pk: y.number for y in StudyYear.objects.all()}
+        self.batches = {
+            b.pk: f"Year {b.year.number} · Batch {b.name}" for b in Batch.objects.select_related("year")
+        }
+        self.labs = {lab.pk: f"{self.batches[lab.batch_id]} · {lab.name}" for lab in LabGroup.objects.all()}
+        self.offerings = {o.pk: o.subject for o in Offering.objects.select_related("subject")}
+
+    def name(self, key):
+        head, _, tail = key.partition("/")
+        kind, _, pk = head.partition(":")
+        if kind == "college":
+            return "All students"
+        if kind == "year":
+            return f"Year {self.years[int(pk)]} · All batches"
+        if kind in {"batch", "lab"}:
+            return (self.batches if kind == "batch" else self.labs)[int(pk)]
+        subject = self.offerings[int(pk)]
+        return f"{subject.code} · {self.name(tail)}" if tail else f"{subject.code} · {subject.name}"
+
+    def label(self, keys):
+        try:
+            return ", ".join(self.name(key) for key in keys)[:500]
+        except (KeyError, ValueError):
+            return None
+
+
+def relabel(batch, rename):
+    """Run `rename`, then show the new names on everything addressed to this batch or its labs.
+
+    A label staff or an import wrote themselves does not match its keys, so it is left alone.
+    """
+    from .models import ContentItem, Form, Meeting, Poll
+
+    old, found = Names(), []
+    for model in (ContentItem, Form, Poll, Meeting):
+        for row in model.objects.filter(audience_label__contains=old.batches[batch.pk]).only(
+            "pk", "audience_keys", "audience_label"
+        ):
+            if row.audience_label == old.label(row.audience_keys):
+                found.append((model, row))
+    rename()
+    new = Names()
+    for model in (ContentItem, Form, Poll, Meeting):
+        rows = [row for kind, row in found if kind is model]
+        for row in rows:
+            row.audience_label = new.label(row.audience_keys)
+        model.objects.bulk_update(rows, ["audience_label"], batch_size=500)
+    return len(found)

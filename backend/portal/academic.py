@@ -40,6 +40,14 @@ def publishing_areas(scope):
         Area.objects.get_or_create(scope=scope, category=category, defaults={"name": category.name})
 
 
+def batch_scope_name(batch):
+    return f"{batch.period.name} · Year {batch.year.number} · Batch {batch.name}"[:120]
+
+
+def offering_name(offering):
+    return f"{offering.subject.code} · {offering.period.name} · " + ", ".join(offering.audience_labels())
+
+
 def batch_areas(batch):
     year_scope, _ = Scope.objects.get_or_create(
         year=batch.year,
@@ -54,7 +62,7 @@ def batch_areas(batch):
         period=None,
         year=None,
         offering=None,
-        defaults={"name": f"{batch.period.name} · Year {batch.year.number} · Batch {batch.name}"[:120]},
+        defaults={"name": batch_scope_name(batch)},
     )
     publishing_areas(scope)
     return scope
@@ -92,7 +100,14 @@ def create_year(actor, data):
 def create_batch(actor, data):
     require(actor)
     access.lock_portal()
-    batch = save_record(Batch(**data))
+    # Names that differ only in capitals would look like the same batch.
+    if (
+        Batch.objects.open()
+        .filter(year=data["year"], period=data["period"], name__iexact=data["name"].strip())
+        .exists()
+    ):
+        raise ValidationError(f"Year {data['year'].number} already has a batch called {data['name']}.")
+    batch = save_record(Batch(**{**data, "name": data["name"].strip()}))
     batch_areas(batch)
     access.audit(actor, "academic.batch.create", batch.pk)
     return batch
@@ -192,7 +207,7 @@ def create_offering(actor, data):
     offering.batches.set(batches)
     offering.years.set(years)
     offering.labs.set(labs)
-    label = f"{offering.subject.code} · {period.name} · " + ", ".join(offering.audience_labels())
+    label = offering_name(offering)
     scope = Scope.objects.create(name=label[:120], offering=offering)
     category = Category.objects.get(name="Academics")
     Area.objects.create(name=label[:100], category=category, scope=scope)
