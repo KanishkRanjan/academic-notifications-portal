@@ -241,6 +241,41 @@ class Command(BaseCommand):
             for index, person in enumerate(students[: 8 if poll.mode == "identified" else 6]):
                 polls.vote(person, poll, index % 3)
 
+    def unfinished(self, users, form):
+        """Work that waits for staff: the publisher's drafts and a policy the owner can approve."""
+        for kind, title, body in [
+            (
+                "general",
+                "Library hours during the break",
+                "The library opens from 10:00 to 16:00 on weekdays during the break.",
+            ),
+            (
+                "policy",
+                "Attendance policy for lab courses",
+                "Attend every lab session. Tell your lab instructor before a session you will miss.",
+            ),
+        ]:
+            revision = publishing.write_revision(
+                users["publisher"],
+                {"audience": ["college"], "kind": kind, "title": title, "body": body, "summary": title},
+            )
+            if kind == "policy":
+                publishing.transition(users["publisher"], revision, "review")
+        FormVersion.objects.create(
+            form=Form.objects.create(
+                title="Hostel room preferences",
+                area=form.area,
+                author=users["publisher"],
+                audience_keys=["college"],
+                audience_label="All students",
+            ),
+            number=1,
+            deadline=timezone.now() + timedelta(days=21),
+            schema={
+                "fields": [{"id": "room", "type": "text", "label": "Preferred room type", "required": True}]
+            },
+        )
+
     def seed(self, **kwargs):
         if PortalState.objects.exists():
             self.stdout.write("Demo already initialized; existing data and credentials preserved.")
@@ -498,6 +533,7 @@ class Command(BaseCommand):
         if kwargs.get("no_credentials"):
             return
         self.activity(users)
+        self.unfinished(users, form)
         path = settings.BASE_DIR.parent / ".runtime" / "demo-credentials.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(credentials) + "\n")

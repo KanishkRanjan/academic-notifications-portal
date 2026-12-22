@@ -26,6 +26,8 @@ Open **[http://127.0.0.1:3100](http://127.0.0.1:3100)**. Use the same hostname t
 
 The demo command creates synthetic accounts named `owner`, `publisher`, `student` and `student2`. It writes randomly generated Management passwords to `.runtime/demo-credentials.txt`, readable only by the local owner. It preserves existing data on repeat runs. Never use demo accounts or `DEBUG=1` in production.
 
+Everyone starts on the overview. It shows students what they still have to do, today's classes and the latest notices. Staff see what waits for them, posts students are missing, and today at college, as far as their roles allow.
+
 - `student`: do what posts ask for, respond to forms, vote and set notification preferences.
 - `publisher`: write announcements, manage forms and polls, and review authorized reports.
 - `owner`: manage permissions and the academic roster; inspect records in [Django Admin](http://127.0.0.1:3100/admin/).

@@ -14,7 +14,7 @@ Accounts have one category, Student or Management. Effective-dated student enrol
 Authorized staff can import several batches from a roster with Year, Batch, Name, Email and Roll No. Student sign-in requires an active, pre-provisioned Google Workspace account. Each category has a configurable email-domain list. Authorized Management users can issue a time-limited, one-use Student recovery link to bind a replacement Google account. A Management role may require Google sign-in after affected members link their accounts.
 
 ## Publishing and policies
-General, subject and exam announcements plus policies. Search, filters, current/latest homepage banner, weekly class cards. Post text, safe links and attachments. Images inline; PDFs preview with PDF.js and fallback; Word/Excel download only. Private AWS S3 storage with separate authorization for public and private file responses. Validate size/type, quarantine and configurable scanning workflow; never mark unscanned files as scanned.
+General, subject and exam announcements plus policies. Search, filters, latest notices on the overview, weekly class cards. Post text, safe links and attachments. Images inline; PDFs preview with PDF.js and fallback; Word/Excel download only. Private AWS S3 storage with separate authorization for public and private file responses. Validate size/type, quarantine and configurable scanning workflow; never mark unscanned files as scanned.
 
 The full announcement card opens the post. Each card exposes one keyboard focus stop, a visible focus outline, and a link to the post's stable URL.
 
@@ -23,6 +23,15 @@ Class cards come only from published timetables; they cannot be written as posts
 The staff page shows one batch's week, with **Add timetable** or **Change timetable** for staff who may write its timetables, or one day across the college by time and by room. It marks classes that use the same room at overlapping times. The day view names the batches with no timetable that day and never calls a room free. Guests and students are refused, and the responses contain no student details.
 
 Native immutable published revisions with author/approver/change summary, retained version files, stable URL to operative policy, separate explicit historical URLs, superseded warnings, current-policy link and historical revisions excluded from default search. Future-effective policies must not replace current text early. Policy draft/review/approval/publication remain product features; no fixed academic-board job-role assignments. Editing invalidates exact-revision approval; author cannot self-approve, including Administrator. Requests to students belong to the version and its approval, with deadlines, reminders and pending/exempt reporting. No GitHub content integration.
+
+## Overview
+The overview answers what a person has to do and what happens today. Django decides which sections each person gets.
+
+- **Students:** posts, forms and polls still to do, soonest deadline first; today's classes, or the next day with classes within two weeks; an exam seat or meeting on its day; and the newest notices sent to them, with unopened ones marked. A form or poll that a post asks for is listed once, under that post.
+- **Staff:** drafts they wrote, policies they may approve or publish, unpublished forms, their unfinished timetables and seating plans, and failed emails they may retry; important posts with students missing, by the rules of the report; shortcuts; and classes, batches without a timetable and meetings today. A section the role does not allow is left out. An author is never told to approve their own policy.
+- **Guests:** public notices, exam notices, policy categories and what signing in adds.
+
+Reading the overview does not count as opening a post or the class card.
 
 ## Audience, notifications and analytics
 Snapshot deduplicated targets at publication/opening. Batch changes affect future targeting without rewriting old denominators. Authenticated opens are distinct from aggregate anonymous views, email attempts and responses. Never label signed-out reading as a named student read or treat missing authenticated events as certain unread status.

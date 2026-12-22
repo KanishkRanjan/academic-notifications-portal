@@ -39,6 +39,7 @@ from . import (
     timetables,
     reminders,
     reports,
+    overview,
 )
 from .models import (
     AnnouncementTopic,
@@ -268,33 +269,9 @@ def _revision_row(revision, request, record, imported, versions):
     return result
 
 
-def inbox_rows(request, visibility):
+def inbox_rows(request):
     """This person's notices: what is left to do by its deadline, then reminders, then the rest."""
-    now = timezone.now()
-    records = list(
-        Recipient.objects.filter(
-            user=request.user,
-            inbox=True,
-            revision__effective_at__lte=now,
-            revision__item__withdrawn=False,
-        )
-        .filter(visibility)
-        .select_related(*(f"revision__{field}" for field in REVISION_FIELDS))
-        .order_by("-pk")
-    )
-    sent = reminders.latest(records)
-    asks = post_requests.Asks([r.revision for r in records], now).load(records)
-    current = {
-        r.pk for r in publishing.operative_revisions({r.revision.item_id for r in records}, now).values()
-    }
-    for record in records:
-        missing = "missing" in asks.groups(record)
-        left = [s for s in asks.steps(record) if not s.done and not s.closed]
-        record.reminder = sent.get(record.pk) if missing else None
-        record.todo = missing and bool(left) and record.revision_id in current
-        record.due = min((s.due for s in left if s.due), default=None) if record.todo else None
-    records.sort(key=lambda r: r.reminder.at.timestamp() if r.reminder else 0, reverse=True)
-    records.sort(key=lambda r: (not r.todo, r.due is None, r.due.timestamp() if r.due else 0))
+    records = overview.inbox(request.user, *REVISION_FIELDS)
     rows = revision_rows((r.revision for r in records), request)
     for row, record in zip(rows, records):
         row["todo"], row["due"] = record.todo, record.due.isoformat() if record.due else None
@@ -724,11 +701,9 @@ def handle(request, route):
             return Response(timetables.week(request.user, int(parts[2]), request.query_params.get("week")))
         raise Http404
     if route == "inbox" and method == "GET":
-        batch_id = access.class_card_batch_id(request.user)
-        visibility = ~Q(revision__item__kind="timetable")
-        if batch_id is not None:
-            visibility |= Q(revision__item__area__scope__batch_id=batch_id)
-        return Response(inbox_rows(request, visibility))
+        return Response(inbox_rows(request))
+    if route == "overview" and method == "GET":
+        return Response(overview.read(request.user))
     if route == "preferences":
         if method == "GET":
             return Response(

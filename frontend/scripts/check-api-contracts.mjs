@@ -216,6 +216,7 @@ for (const kind of [
       audiences.audienceCountSchema,
     );
 }
+await request("overview", reporting.homeSchema);
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 const imports = await request(
@@ -256,5 +257,5 @@ for (const { id } of timetables.batches.slice(0, 1))
 await request("timetables/day", documents.collegeDaySchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls, reports on posts, students, forms and polls, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, forms and polls a post can ask for, seating plans, timetables, staff class cards and calendar status.",
+  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls, reports on posts, students, forms and polls, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, forms and polls a post can ask for, seating plans, timetables, staff class cards, overview and calendar status.",
 );
