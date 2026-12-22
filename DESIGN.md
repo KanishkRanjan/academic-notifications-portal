@@ -30,6 +30,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - Buttons, fields, dropdowns and pickers are 40px high, and 44px on phones. Controls in one row have the same height.
 - Words never split inside a button, tab, badge or table heading. Use `overflow-wrap: anywhere` only for text that people or files supply, such as names, links and addresses.
 - One main (blue) button per section.
+- Cards or buttons in one group are the same size, whatever they hold. On a phone they share the width, and one left alone on a line fills it.
 - Corners are 4px for badges, 8px for controls and 12px for panels and dialogs.
 
 ## Shared parts
@@ -38,6 +39,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `SectionTabs`: one row that scrolls sideways and fades where more follows. Tabs inside a tab are filled instead of underlined.
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
+- `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
 - `moment()` in `lib/reports.ts`: every date with a time, such as "22 Dec, 14:05". `dateLabel()` in `lib/api.ts`: a date alone.
 
 ## Screen widths
@@ -53,4 +55,5 @@ Only the variables. Brown means late or required, red means an error or somethin
 - Add a text size, weight, breakpoint or colour that is not listed here.
 - Use the browser's own file button or a raw `toLocaleString()` date.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
-- Show setting names or code words to students.
+- Crowd everything to the left while the right side stays empty. Rows use the full width.
+- Show code words or setting names to students. Staff get plain words first; a setting name may follow in a closed "How to" part.

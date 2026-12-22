@@ -153,7 +153,8 @@ export default function Portal() {
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
-  const [personalLoaded, setPersonalLoaded] = useState(false);
+  // The signed-in person's inbox, forms and polls: not asked for yet, loaded, or failed.
+  const [personal, setPersonal] = useState<"none" | "ready" | "failed">("none");
   const { pathname, params } = usePortalLocation();
   const view = portalView(pathname, params);
   const postId = routeId(params, "post");
@@ -217,16 +218,19 @@ export default function Portal() {
         api("inbox", z.array(postSchema)),
         api("forms", z.array(formSchema)),
         api("polls", z.array(pollSchema)),
-      ]);
+      ]).catch((e: unknown) => {
+        setPersonal((state) => (state === "ready" ? state : "failed"));
+        throw e;
+      });
       setInbox(i);
       setForms(f);
       setPolls(p);
-      setPersonalLoaded(true);
+      setPersonal("ready");
     } else {
       setInbox([]);
       setForms([]);
       setPolls([]);
-      setPersonalLoaded(false);
+      setPersonal("none");
     }
   }, []);
   useEffect(() => {
@@ -458,6 +462,17 @@ export default function Portal() {
     reports: "Reports & controls",
     inbox: "Your inbox",
   };
+  const personalFailed = personal === "failed" && (
+    <LoadError
+      message="This could not be loaded."
+      retry={() => {
+        setError("");
+        void refresh().catch((e) =>
+          setError(e instanceof Error ? e.message : "Could not load."),
+        );
+      }}
+    />
+  );
   const canReport =
     session?.areas.some((a) =>
       a.permissions.some(
@@ -985,13 +1000,16 @@ export default function Portal() {
                           )}
                         </div>
                       )}
-                    {view === "inbox" && personalLoaded && !inbox.length && (
-                      <div className="empty">
-                        <Inbox />
-                        <h3>You’re all caught up</h3>
-                        <p>Your next notifications will appear here.</p>
-                      </div>
-                    )}
+                    {view === "inbox" && personalFailed}
+                    {view === "inbox" &&
+                      personal === "ready" &&
+                      !inbox.length && (
+                        <div className="empty">
+                          <Inbox />
+                          <h3>You’re all caught up</h3>
+                          <p>Your next notifications will appear here.</p>
+                        </div>
+                      )}
                   </div>
                 </section>
               )}
@@ -1036,16 +1054,18 @@ export default function Portal() {
                     <PageHeading
                       title="Forms"
                       help="Answer requests from your college and keep your receipts."
+                      actions={
+                        can("form.manage") && (
+                          <button
+                            className="button primary"
+                            onClick={() => navigate("builder")}
+                          >
+                            <Plus size={17} />
+                            Create a form
+                          </button>
+                        )
+                      }
                     />
-                    {can("form.manage") && (
-                      <button
-                        className="button primary new-button"
-                        onClick={() => navigate("builder")}
-                      >
-                        <Plus size={17} />
-                        Create a form
-                      </button>
-                    )}
                     <h2 className="visually-hidden">Your forms</h2>
                     <div className="content-grid">
                       {forms.map((f) => (
@@ -1084,7 +1104,8 @@ export default function Portal() {
                         </button>
                       ))}
                     </div>
-                    {personalLoaded && !forms.length && (
+                    {personalFailed}
+                    {personal === "ready" && !forms.length && (
                       <div className="empty">
                         <FileText />
                         <h3>No forms for you right now</h3>
@@ -1115,7 +1136,8 @@ export default function Portal() {
                       />
                     ))}
                   </div>
-                  {personalLoaded && !polls.length && (
+                  {personalFailed}
+                  {personal === "ready" && !polls.length && (
                     <div className="empty">
                       <Vote />
                       <h3>No polls for you right now</h3>

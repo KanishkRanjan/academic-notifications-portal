@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { ExternalLink, CalendarDays, RefreshCw } from "lucide-react";
-import { api, okSchema, type Session } from "../lib/api";
+import { api, capital, okSchema, type Session } from "../lib/api";
 import { AudiencePicker } from "./audience-picker";
 import {
   googleStatusSchema,
@@ -18,6 +18,24 @@ const MEETING_STATUS: Record<string, string> = {
   running: "Being created",
   uncertain: "Needs checking",
   failed: "Could not be created",
+};
+const JOB_KIND: Record<string, string> = {
+  create: "Create the meeting",
+  associate: "Verify the link",
+  discover: "Find conferences",
+  import: "Import attendance",
+};
+const JOB_STATUS: Record<string, string> = {
+  queued: "Waiting",
+  running: "Running",
+  succeeded: "Done",
+  failed: "Failed",
+  uncertain: "Needs checking",
+};
+const CONFERENCE_STATUS: Record<string, string> = {
+  active: "In progress",
+  available: "Ready to import",
+  imported: "Attendance imported",
 };
 type Mode = "link" | "create" | "associate";
 const errorText = (error: unknown) =>
@@ -97,7 +115,7 @@ export function Meetings({ session }: { session: Session }) {
     });
     await refresh();
     setMessage(
-      "Job queued. Refresh after the connector worker runs to see its result.",
+      "Request sent to Google. Refresh in a minute to see the result.",
     );
   }
   return (
@@ -191,7 +209,7 @@ export function Meetings({ session }: { session: Session }) {
                 }}
               >
                 <label className="field">
-                  Associate an existing Google space
+                  Use an existing Google Meet link
                   <input
                     name="link"
                     type="url"
@@ -203,9 +221,9 @@ export function Meetings({ session }: { session: Session }) {
                   Verify and associate link
                 </button>
                 <p className="fine-print">
-                  Use this to enable imports for a shared link or reconcile
-                  uncertain creation. The organizer's Google account must have
-                  access.
+                  Use this to import attendance for a shared link, or to repair
+                  a meeting that needs checking. The organizer's Google account
+                  must have access.
                 </p>
               </form>
             )}
@@ -213,7 +231,7 @@ export function Meetings({ session }: { session: Session }) {
               <div className="meeting-conference" key={c.id}>
                 <strong>{c.starts ? moment(c.starts) : c.resource}</strong>
                 <p>
-                  {c.status} ·{" "}
+                  {CONFERENCE_STATUS[c.status] ?? capital(c.status)} ·{" "}
                   {c.ends ? "Ended " + moment(c.ends) : "Still active"}
                 </p>
                 <div className="meeting-actions">
@@ -253,10 +271,12 @@ export function Meetings({ session }: { session: Session }) {
             ))}
             {!!m.jobs.length && (
               <details className="section-spaced">
-                <summary>Connector jobs</summary>
+                <summary>Requests to Google</summary>
                 {m.jobs.map((j) => (
                   <p key={j.id}>
-                    {j.kind} · {j.status} · {j.attempts} attempt(s)
+                    {JOB_KIND[j.kind] ?? capital(j.kind)} ·{" "}
+                    {JOB_STATUS[j.status] ?? capital(j.status)} · {j.attempts}{" "}
+                    {j.attempts === 1 ? "attempt" : "attempts"}
                     {j.error ? " · " + j.error : ""}
                   </p>
                 ))}
@@ -272,7 +292,8 @@ export function Meetings({ session }: { session: Session }) {
         >
           <h2>Attendance for one conference</h2>
           <p>
-            {report.resource} · {report.status}
+            {report.resource} ·{" "}
+            {CONFERENCE_STATUS[report.status] ?? capital(report.status)}
           </p>
           <p className="notice">{report.explanation}</p>
           {!report.imported_at ? (
@@ -289,12 +310,12 @@ export function Meetings({ session }: { session: Session }) {
                 aria-label="Conference attendance"
                 tabIndex={0}
               >
-                <table>
+                <table className="stacked-table">
                   <thead>
                     <tr>
                       <th>Participant</th>
                       <th>Identity</th>
-                      <th>Connection duration</th>
+                      <th>Connected for</th>
                       <th>Sessions</th>
                     </tr>
                   </thead>
@@ -302,15 +323,15 @@ export function Meetings({ session }: { session: Session }) {
                     {report.rows.map((r, i) => (
                       <tr key={r.user_id ?? `guest-${i}`}>
                         <td>{r.display_name}</td>
-                        <td>
+                        <td data-label="Identity">
                           {r.user_id
                             ? `${r.portal_name} · verified${r.in_audience ? " · audience" : " · outside audience"}`
                             : "Unmatched participant"}
                         </td>
-                        <td>
+                        <td data-label="Connected for">
                           {Math.floor(r.seconds / 60)}m {r.seconds % 60}s
                         </td>
-                        <td>{r.sessions}</td>
+                        <td data-label="Sessions">{r.sessions}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -431,7 +452,7 @@ export function Meetings({ session }: { session: Session }) {
               setMessage(
                 mode === "link"
                   ? "Meeting shared with the selected audience."
-                  : "Meeting saved and connector job queued. Refresh after the worker runs.",
+                  : "Meeting saved and sent to Google. Refresh in a minute to see the result.",
               );
             });
           }}
@@ -489,9 +510,9 @@ export function Meetings({ session }: { session: Session }) {
           </label>
           {mode !== "link" && (
             <p className="notice">
-              This queues Google API work. It does not start a live call or
-              create a Calendar invitation. Do not submit again while creation
-              is running.
+              Google sets this up in the background. It does not start a call or
+              send a calendar invitation. Do not submit again while it is being
+              created.
             </p>
           )}
           {mode !== "create" && (
@@ -534,9 +555,9 @@ export function Meetings({ session }: { session: Session }) {
             }}
           />
           <p className="fine-print">
-            Current students in this audience are captured when you save. Later
-            batch changes do not rewrite the meeting audience. Join links remain
-            private, but Google admission controls must also protect the call.
+            The meeting goes to the students in this audience when you save.
+            Later batch changes do not alter it. The portal keeps the join link
+            private, but also let only the right people in on Google Meet.
           </p>
           <button className="button primary" disabled={busy}>
             Save meeting

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { api, okSchema, type Session } from "../lib/api";
+import { api, capital, okSchema, type Session } from "../lib/api";
 import { errorMessage } from "../lib/academic";
 import { managementSchema, type Management } from "../lib/management";
 import { usePortalTab } from "../lib/portal-location";
@@ -149,6 +149,13 @@ function Tools({
   );
 }
 
+const DELIVERY_STATUS: Record<string, string> = {
+  failed: "Failed",
+  retry: "Waiting to try again",
+  queued: "Waiting to be sent",
+  sent: "Sent to the mail service",
+  skipped: "Skipped reminders",
+};
 function Deliveries({
   data,
   refresh,
@@ -164,22 +171,22 @@ function Deliveries({
   return (
     <section>
       <p className="notice">
-        Transport acceptance does not prove inbox arrival or reading. Retrying
-        queues a delivery; a configured worker must process it.
+        “Sent” means that the mail service accepted the email. It does not prove
+        that the email arrived or was read.
       </p>
       {message && (
         <p className="notice" role="status">
           {message}
         </p>
       )}
-      <label className="field">
+      <label className="field delivery-filter">
         Delivery status
         <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="failed">Failed</option>
-          <option value="retry">Queued for retry</option>
-          <option value="queued">Queued</option>
-          <option value="sent">Accepted by transport</option>
-          <option value="skipped">Skipped reminders</option>
+          {Object.entries(DELIVERY_STATUS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
           <option value="all">All</option>
         </select>
       </label>
@@ -189,14 +196,14 @@ function Deliveries({
         aria-label="Email delivery"
         tabIndex={0}
       >
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Update</th>
               <th>Recipient</th>
               <th>Status</th>
               <th>Attempts</th>
-              <th>Diagnostic</th>
+              <th>Problem</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -208,23 +215,21 @@ function Deliveries({
                   <td>
                     {d.title}
                     <small>
-                      Version {d.version} · {d.reason}
+                      Version {d.version} · {capital(d.reason)}
                     </small>
                   </td>
-                  <td>
+                  <td data-label="Recipient">
                     {d.recipient}
-                    <small>{d.username}</small>
+                    <small className="nowrap">{d.username}</small>
                   </td>
-                  <td>
-                    {d.status}
-                    <small>
-                      {d.status === "retry"
-                        ? `Due ${moment(d.next_attempt)}`
-                        : ""}
-                    </small>
+                  <td data-label="Status">
+                    {DELIVERY_STATUS[d.status] ?? capital(d.status)}
+                    {d.status === "retry" && (
+                      <small>Due {moment(d.next_attempt)}</small>
+                    )}
                   </td>
-                  <td>{d.attempts}</td>
-                  <td>{d.error || "No recorded error"}</td>
+                  <td data-label="Attempts">{d.attempts}</td>
+                  <td data-label="Problem">{d.error || "None recorded"}</td>
                   <td>
                     {d.status === "failed" && (
                       <button

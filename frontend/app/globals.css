@@ -69,7 +69,8 @@ p {
 }
 h1,
 h2,
-h3 {
+h3,
+h4 {
   font-family: var(--font-ui);
   line-height: 1.3;
   letter-spacing: -0.025em;
@@ -84,6 +85,9 @@ h2 {
 }
 h3 {
   font-size: var(--text-16);
+  font-weight: 650;
+}
+h4 {
   font-weight: 650;
 }
 p {
@@ -363,6 +367,7 @@ main {
 }
 .page-heading p {
   max-width: 68ch;
+  text-wrap: pretty;
   margin-top: 4px;
   color: var(--muted);
   font-size: var(--text-14);
@@ -775,6 +780,9 @@ main {
   border-radius: var(--radius);
   background: var(--neutral-0);
   padding: 24px;
+}
+.panel > :first-child {
+  margin-top: 0;
 }
 .panel > :last-child {
   margin-bottom: 0;
@@ -1221,6 +1229,9 @@ main {
   font-size: var(--text-14);
   margin-bottom: 16px;
 }
+.tool:hover {
+  color: var(--brand-700);
+}
 .builder-canvas {
   border: 1px dashed var(--line);
   border-radius: 12px;
@@ -1319,9 +1330,6 @@ main {
   font-size: var(--text-14);
   color: var(--muted);
 }
-.new-button {
-  margin-bottom: 24px;
-}
 .poll-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1381,6 +1389,9 @@ main {
 }
 .editor > .button {
   align-self: flex-start;
+}
+.workspace-editor > .button {
+  margin-top: 8px;
 }
 .editor h2 {
   margin-bottom: 16px;
@@ -1503,6 +1514,9 @@ main {
 .section-spaced {
   margin-top: 32px;
 }
+h4:has(+ .capability-list) {
+  margin-top: 16px;
+}
 .capability-list {
   display: flex;
   gap: 4px;
@@ -1517,6 +1531,16 @@ main {
   color: var(--muted);
   padding: 3px 4px;
   border-radius: 4px;
+}
+/* Help text sits close to its heading; what follows starts a little further down. */
+main :is(h2, h3) + .muted.small {
+  margin-top: 4px;
+}
+main :is(h2, h3) + .muted.small + :is(div, form, table, .button),
+main :is(h2, h3) + table,
+main :is(h2, h3) + .table-wrap,
+main form > h3 + :is(.field, .two-columns) {
+  margin-top: 16px;
 }
 .table-wrap {
   position: relative;
@@ -1760,6 +1784,9 @@ pre {
   .two-columns {
     grid-template-columns: minmax(0, 1fr);
   }
+  .two-columns:has(> .field) {
+    row-gap: 0;
+  }
   .page-heading-actions:has(> .date-chip) {
     display: none;
   }
@@ -1811,23 +1838,30 @@ pre {
     grid-template-columns: minmax(0, 1fr);
   }
   .toolbox {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
   .toolbox h3,
   .toolbox p {
-    width: 100%;
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .toolbox .muted {
+    margin-bottom: 8px;
   }
   .tool {
-    width: auto;
     min-height: 44px;
     border: 1px solid var(--line);
     border-radius: var(--control-radius);
-    padding: 8px 12px;
+    padding: 8px;
+    text-align: left;
   }
-  .tool > svg {
+  .tool > svg:last-child {
     display: none;
+  }
+  .builder-canvas {
+    min-height: 0;
   }
   .builder-footer {
     flex-direction: column;
@@ -2023,8 +2057,7 @@ pre {
   margin: 16px 0;
 }
 .membership-history li {
-  border-left: 2px solid var(--brand-100);
-  padding: 0 0 16px 12px;
+  padding: 0 0 16px;
 }
 .membership-history .badge {
   font-size: var(--text-12);
@@ -2052,11 +2085,20 @@ pre {
 .batch-search {
   max-width: 28rem;
 }
-.batch-years,
-.batch-cards {
+.batch-years {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.batch-years > .button {
+  min-width: 72px;
+}
+/* Every batch gets the same size card, whatever it holds. */
+.batch-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
 }
 .batch-years [aria-pressed="true"],
 .batch-card[aria-pressed="true"] {
@@ -2066,10 +2108,12 @@ pre {
 }
 .batch-card {
   display: grid;
-  gap: 2px;
-  min-width: 150px;
-  min-height: 64px;
-  padding: 12px 16px;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 96px;
+  padding: 16px;
+  overflow-wrap: anywhere;
   text-align: left;
   font-size: var(--text-14);
   color: var(--muted);
@@ -2226,7 +2270,7 @@ pre {
   font-size: var(--text-14);
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--control-radius);
 }
 .year-steps [aria-current="step"] {
   color: var(--brand-700);
@@ -2357,8 +2401,44 @@ pre {
   margin: 4px 0 0;
 }
 .rule-row {
+  display: grid;
+  grid-template-columns:
+    minmax(110px, 0.8fr) minmax(0, 1fr) minmax(0, 1.4fr)
+    auto;
+  gap: 0 16px;
+  align-items: end;
+  padding: 16px 0;
   border-top: 1px solid var(--border);
-  padding: 24px 0;
+}
+.rule-row > div {
+  align-self: center;
+}
+.rule-row .field {
+  margin: 0;
+}
+.rule-row > [role="status"] {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  font-size: var(--text-14);
+}
+.delivery-filter {
+  max-width: 320px;
+}
+.setting-names {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-12);
+  line-height: 1.8;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.setup-help {
+  margin-top: 8px;
+  font-size: var(--text-14);
+}
+.setup-help .fine-print {
+  margin-top: 8px;
 }
 .permission-effects {
   display: grid;
@@ -2543,6 +2623,12 @@ pre {
 
 .group-batch-reuse {
   margin-top: 8px;
+}
+.group-batch-reuse > .field {
+  margin-top: 16px;
+}
+.group-admission > * + * {
+  margin-top: 16px;
 }
 
 .group-batch-list {
@@ -3366,6 +3452,17 @@ input.switch:focus-visible {
   letter-spacing: 0;
   white-space: nowrap;
 }
+.content-grid-table thead th:first-child {
+  text-align: left;
+}
+.content-grid-table td {
+  padding: 0;
+}
+.tick-cell {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+}
 .content-grid-table input[type="checkbox"] {
   width: 18px;
   height: 18px;
@@ -3506,6 +3603,7 @@ input.switch:focus-visible {
     position: static;
     border-right: 0;
     padding-right: 0;
+    padding-bottom: 16px;
     border-bottom: 1px solid var(--line);
   }
   .checker-controls {
@@ -3614,6 +3712,12 @@ input.switch:focus-visible {
   border-top: 1px solid var(--border);
   margin-top: 16px;
   padding-top: 12px;
+}
+.timetable-day .document-row-actions {
+  margin-top: 8px;
+}
+.document-section-head + .timetable-day {
+  margin-top: 16px;
 }
 .timetable-day .document-section-head {
   margin-bottom: 8px;
@@ -4338,10 +4442,12 @@ dialog .document-editor-grid + .field {
   padding-top: 8px;
   font-size: var(--text-14);
 }
+.question-list {
+  max-width: 620px;
+}
 .question-list > li {
   display: grid;
   gap: 8px;
-  max-width: 620px;
   padding: 16px 0;
   font-size: var(--text-14);
 }
@@ -4363,8 +4469,51 @@ dialog .document-editor-grid + .field {
   font-weight: 550;
 }
 @media (max-width: 600px) {
-  .attention-row {
-    grid-template-columns: 1fr;
+  .attention-row,
+  .rule-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .behind-list > li,
+  .student-lines > li {
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 0;
+  }
+  .student-lines > li > div {
+    flex: none;
+  }
+  .behind-list > li > span,
+  .student-lines > li > span {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+    text-align: left;
+  }
+  .behind-list > li > span > :last-child {
+    margin-left: auto;
+  }
+  .report-stats {
+    display: grid;
+    gap: 0;
+  }
+  .report-stat {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 0 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .report-stat dd {
+    margin: 0;
+    text-align: right;
+  }
+  .rule-row {
+    gap: 12px;
+  }
+  .rule-row > .button {
+    justify-self: start;
   }
   .report-filters > *,
   .report-tools .field {
@@ -4375,41 +4524,130 @@ dialog .document-editor-grid + .field {
   .report-tools > .button {
     margin-left: 0;
   }
-  .report-table,
-  .report-table tbody,
-  .report-table tr,
-  .report-table td {
+  /* On a phone each table row becomes a block across the full width: a title, then each label on
+     the left with its value on the right, then its buttons. */
+  .stacked-table,
+  .stacked-table tbody,
+  .stacked-table td {
     display: block;
   }
-  .report-table thead {
+  .stacked-table thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .report-table tr {
-    padding: 12px 0;
+  .stacked-table tr {
+    display: grid;
+    gap: 12px;
+    padding: 20px 0;
     border-bottom: 1px solid var(--line);
   }
-  .report-table td {
-    padding: 3px 0;
+  .stacked-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .stacked-table td {
+    min-width: 0;
+    padding: 0;
     border: 0;
   }
-  .report-table td:empty {
-    display: none;
+  .stacked-table td > * {
+    max-width: 100%;
   }
-  .report-table td[data-label] {
+  .stacked-table td:first-child {
+    color: var(--ink);
+    font-size: var(--text-16);
+    font-weight: 550;
+  }
+  .stacked-table td:first-child strong {
+    color: inherit;
+    font-size: inherit;
+  }
+  .stacked-table td:first-child > :is(small, .small, .muted) {
+    color: var(--muted);
+    font-size: var(--text-14);
+    font-weight: 400;
+  }
+  .stacked-table td[data-label] {
     display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 0 8px;
+    grid-template-columns: 116px minmax(0, 1fr);
+    gap: 4px 16px;
+    color: var(--ink);
+    text-align: right;
   }
-  .report-table td[data-label]::before {
+  .stacked-table td[data-label]::before {
     content: attr(data-label);
     color: var(--muted);
+    text-align: left;
   }
-  .report-table td[data-label] > small {
+  .stacked-table td[data-label] > * {
     grid-column: 2;
+  }
+  .stacked-table td[data-label] > :is(small, .muted):not(.is-late) {
+    margin-top: 0;
+    color: var(--muted);
+  }
+  .stacked-table td[data-label] > :is(button, .button, .badge, .status-pill) {
+    justify-self: end;
+  }
+  .stacked-table td[data-label] > .text-button {
+    margin-block: -8px;
+  }
+  .stacked-table td:last-child:not([data-label]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .stacked-table td:last-child:not([data-label]) > .button {
+    flex: 1 1 auto;
+  }
+  .stacked-table .nowrap {
+    white-space: normal;
+  }
+  .stacked-table td:is(:empty, [data-label]:empty) {
+    display: none;
+  }
+  /* The activity log reads as a list: what happened, then who and when. */
+  .activity-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 16px;
+  }
+  .activity-table td[data-label] {
+    display: block;
+    color: var(--muted);
+    text-align: left;
+  }
+  .activity-table td[data-label]::before {
+    content: none;
+  }
+  .activity-table td[data-label="What"] {
+    order: -1;
+    grid-column: 1 / -1;
+    color: var(--ink);
+    font-size: var(--text-16);
+    font-weight: 550;
+  }
+  .activity-table td[data-label="What"] > .muted {
+    font-weight: 400;
+  }
+  .activity-table td[data-label="Who"] {
+    order: 0;
+  }
+  .activity-table td:first-child {
+    order: 1;
+    min-width: 0;
+    text-align: right;
+    color: var(--muted);
+    font-size: var(--text-14);
+    font-weight: 400;
+  }
+  .activity-table td[data-label="Reason"] {
+    order: 2;
+    grid-column: 1 / -1;
+  }
+  .activity-table td[data-label="Reason"]:not(:empty)::before {
+    content: "Reason: ";
   }
 }
 
@@ -4579,6 +4817,139 @@ dialog .document-editor-grid + .field {
 
 /* Phone controls. Last, so every control follows them. */
 @media (max-width: 600px) {
+  /* Buttons in one group share the width; one left alone on a line fills it. */
+  .draft-actions > .button,
+  .draft-attachment-control > :not(.attachment-feedback),
+  .meeting-actions > .button,
+  .document-publish-actions > .button,
+  .timetable-day .document-row-actions > .button,
+  .report-actions > .button {
+    flex: 1 1 calc(50% - 8px);
+  }
+  .draft-actions,
+  .meeting-actions,
+  .document-publish-actions,
+  .report-actions {
+    flex: 1 1 100%;
+    width: 100%;
+    align-items: stretch;
+  }
+  .draft-attachment-control .file-field .button {
+    width: 100%;
+    height: 100%;
+  }
+  .timetable-dates > .field {
+    flex: 1 1 calc(50% - 12px);
+  }
+  .timetable-dates > .button {
+    flex: 1 1 100%;
+  }
+  .week-moves > .button {
+    flex: 1 1 0;
+    padding-inline: 8px;
+  }
+  .two-columns.group-setup-context:has(> .field) {
+    row-gap: 16px;
+  }
+  .document-row-filters > *,
+  .permission-tools > .permission-search,
+  .permission-tools > .inline-field,
+  .permission-tools > .button {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .inline-field select {
+    flex: 1;
+  }
+  .delivery-filter {
+    max-width: none;
+  }
+  .choice,
+  .document-toggle,
+  .category-fields .choice {
+    min-height: 44px;
+  }
+  .choices {
+    gap: 0;
+  }
+  .category-manager-list {
+    max-height: none;
+  }
+  .category-manager-list label {
+    grid-template-columns: minmax(0, 1fr) 176px;
+  }
+  /* Each kind of post gets its name on one line and its six choices below, so nothing hides
+     off the side. */
+  .content-grid-table,
+  .content-grid-table :is(thead, tbody) {
+    display: block;
+  }
+  .content-grid-table tr {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line);
+  }
+  .content-grid-table :is(th, td) {
+    border: 0;
+    padding: 0;
+  }
+  .content-grid-table thead th {
+    padding: 8px 0;
+  }
+  .content-grid-table thead th:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .content-grid-table th[scope="row"] {
+    grid-column: 1 / -1;
+    padding-top: 12px;
+  }
+  /* A focused field stops above the bar instead of behind it. */
+  html:has(.unsaved-bar) {
+    scroll-padding-bottom: 216px;
+  }
+  /* Short choices share the row equally instead of wrapping unevenly. */
+  .batch-years,
+  .list-choice {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .batch-years {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .batch-years:has(> :nth-child(2):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .batch-years > :nth-child(n + 5) {
+    grid-column: 1 / -1;
+  }
+  .batch-years > .button {
+    padding-inline: 8px;
+  }
+  .batch-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .year-steps,
+  .timetable-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .year-steps button,
+  .timetable-steps button {
+    width: 100%;
+    height: 100%;
+    padding: 8px;
+    border-radius: var(--control-radius);
+  }
+  .year-dates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .year-dates > :first-child {
+    grid-column: 1 / -1;
+  }
   .button,
   .text-button,
   .icon-button,

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
-import { FileUp } from "lucide-react";
+import { ArrowLeft, FileUp } from "lucide-react";
 import { api, postFiles } from "../lib/api";
 import {
   calendarStatusSchema,
@@ -77,7 +77,7 @@ export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
           <p className="empty">No seating plans yet.</p>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="stacked-table">
               <thead>
                 <tr>
                   <th scope="col">Seating plan</th>
@@ -100,12 +100,12 @@ export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
                         <span className="fine-print"> · replaced</span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Status">
                       <span className={`status-pill doc-${d.status}`}>
                         {STATUS_LABEL[d.status]}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Uploaded">
                       {d.author} · {moment(d.created)}
                     </td>
                     <td>
@@ -185,7 +185,7 @@ function UploadDocument({
             name="title"
             required
             maxLength={200}
-            placeholder="End-semester exam · Mathematics III"
+            placeholder="e.g. End-semester exam"
           />
         </label>
         <label className="field">
@@ -243,7 +243,29 @@ function CalendarPanel() {
   return (
     <section className="panel" aria-labelledby="calendar-sync-heading">
       <h2 id="calendar-sync-heading">Google Calendar sync</h2>
-      <p className={state.configured ? "" : "notice"}>{state.detail}</p>
+      {state.configured ? (
+        <p>{state.detail}</p>
+      ) : (
+        <>
+          <p className="notice">
+            Calendar sync is off. Students still see their seats and classes in
+            the portal.
+          </p>
+          <details className="setup-help">
+            <summary>How to turn it on</summary>
+            <p className="fine-print">
+              Someone who runs the portal’s server sets these, then restarts it:
+            </p>
+            <ul className="setting-names">
+              {(state.detail.match(/[A-Z]+(?:_[A-Z]+)+/g) ?? []).map((name) => (
+                <li key={name}>
+                  <code>{name}</code>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </>
+      )}
       {counts.length > 0 && (
         <p className="fine-print">
           Events: {counts.map(([k, n]) => `${n} ${k}`).join(" · ")}
@@ -283,7 +305,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
 
   const toList = (
     <button type="button" className="button" onClick={back}>
-      ← All documents
+      <ArrowLeft size={16} aria-hidden="true" /> All seating plans
     </button>
   );
   if (error)
@@ -560,7 +582,7 @@ function Rows({
         </div>
       </div>
       <div className="table-wrap">
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th scope="col">Roll number</th>
@@ -588,11 +610,11 @@ function Rows({
                     <span className="fine-print"> · corrected</span>
                   )}
                 </td>
-                <td>{r.name}</td>
-                <td>
+                <td data-label="Name in the plan">{r.name}</td>
+                <td data-label="Room and seat">
                   Room {r.room} · {r.position}
                 </td>
-                <td>
+                <td data-label="Portal student">
                   {r.student ? (
                     r.student.name
                   ) : (

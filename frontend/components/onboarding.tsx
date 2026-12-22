@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { api, okSchema } from "../lib/api";
+import { api, capital, okSchema } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { onboardingSchema } from "../lib/onboarding";
 import { usePortalTab } from "../lib/portal-location";
@@ -326,9 +326,8 @@ function StaffAccounts({
   return (
     <section>
       <h2>Create a staff account</h2>
-      <p>
-        Staff use the same portal account system. This form does not create
-        Django administrators or assign permission bundles.
+      <p className="muted small">
+        A new account has no permissions. Give it a role in Permissions.
       </p>
       <form
         className="panel editor"
@@ -440,7 +439,7 @@ function StaffAccounts({
         aria-label="Staff accounts"
         tabIndex={0}
       >
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Staff account</th>
@@ -454,10 +453,14 @@ function StaffAccounts({
                 <td>
                   <strong>{s.name}</strong>
                   <small>
-                    {s.username} · {s.email}
+                    {[s.username, s.email].filter(Boolean).join(" · ")}
                   </small>
                 </td>
-                <td>{s.active ? "Active" : "Inactive"}</td>
+                <td data-label="Status">
+                  <span className={`badge ${s.active ? "green" : ""}`}>
+                    {s.active ? "Active" : "Inactive"}
+                  </span>
+                </td>
                 <td>
                   {s.protected ? (
                     "Protected account"
@@ -554,10 +557,10 @@ function Invitations({
   return (
     <section>
       <h2>Invitation delivery</h2>
-      <p>
-        Queued messages require the account-mail worker. Accepted by transport
-        does not prove inbox arrival. Links are never displayed here. Students
-        and staff can request a new link through Forgot password.
+      <p className="muted small">
+        “Sent” means that the mail service accepted the email, not that it
+        arrived. For safety, links are never shown here. Anyone can ask for a
+        new link with Forgot password.
       </p>
       <button
         className="button"
@@ -576,7 +579,7 @@ function Invitations({
         aria-label="Invitations"
         tabIndex={0}
       >
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Account</th>
@@ -592,14 +595,17 @@ function Invitations({
                   {i.username}
                   <small>{i.email}</small>
                 </td>
-                <td>
-                  {i.status === "sent" ? "Accepted by transport" : i.status}
+                <td data-label="Delivery">
+                  {i.status === "sent"
+                    ? "Sent to the mail service"
+                    : capital(i.status)}
                   <small>Requested {moment(i.created)}</small>
                   <small>
-                    {i.attempts} attempts · {i.error || "No recorded error"}
+                    {i.attempts} {i.attempts === 1 ? "attempt" : "attempts"} ·{" "}
+                    {i.error || "No problem recorded"}
                   </small>
                 </td>
-                <td>
+                <td data-label="Activation">
                   {i.pending
                     ? "Awaiting password setup"
                     : "Activated or inactive"}
@@ -621,7 +627,9 @@ function Invitations({
           </tbody>
         </table>
       </div>
-      {!records.invitations.length && <p>No invitations have been queued.</p>}
+      {!records.invitations.length && (
+        <p className="empty">No invitations yet.</p>
+      )}
       {target && (
         <form
           className="panel editor"

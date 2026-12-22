@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Plus, X } from "lucide-react";
+import { ArrowLeft, Plus, X } from "lucide-react";
 import { z } from "zod";
 import { api, postFiles } from "../lib/api";
 import {
@@ -303,7 +303,7 @@ function Frame({
     <div className="stack timetable-editor">
       <div className="document-review-head">
         <button type="button" className="button" onClick={back}>
-          ← All timetables
+          <ArrowLeft size={16} aria-hidden="true" /> All timetables
         </button>
         <div>
           <h2 ref={heading} tabIndex={-1}>

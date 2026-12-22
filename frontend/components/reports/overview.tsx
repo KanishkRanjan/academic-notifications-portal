@@ -122,7 +122,7 @@ export function Overview() {
                   aria-label="Batches compared"
                   tabIndex={0}
                 >
-                  <table className="report-table">
+                  <table className="report-table stacked-table">
                     <thead>
                       <tr>
                         <th>Batch</th>

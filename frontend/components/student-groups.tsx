@@ -450,10 +450,9 @@ export function StudentGroupSetup({
   return (
     <section>
       <h2>Set up student groups</h2>
-      <p className="muted small">Academic period {currentPeriod.name}</p>
-      <p>
-        Set up batches and two named labs per batch. Preview placements before
-        applying them.
+      <p className="muted small">
+        Academic period {currentPeriod.name}. Set up batches and two named labs
+        per batch. Preview placements before applying them.
       </p>
       <form onSubmit={(event) => void prepare(event)} className="editor">
         <fieldset className="group-setup-fields" disabled={busy}>
@@ -735,7 +734,7 @@ export function StudentGroupSetup({
               </div>
             )}
           </div>
-          <a href="/student-groups-roster.csv" download>
+          <a className="text-button" href="/student-groups-roster.csv" download>
             Download roster template
           </a>
           <label className="choice">
@@ -838,7 +837,7 @@ export function StudentGroupSetup({
                   aria-label="Proposed placements"
                   tabIndex={0}
                 >
-                  <table>
+                  <table className="stacked-table">
                     <thead>
                       <tr>
                         <th>Student</th>
@@ -853,15 +852,15 @@ export function StudentGroupSetup({
                           <td>
                             {row.name} · {row.registration}
                           </td>
-                          <td>
+                          <td data-label="Previous placement">
                             {[row.before_batch, row.before_lab]
                               .filter(Boolean)
                               .join(" · ") || "Unassigned"}
                           </td>
-                          <td>
+                          <td data-label="Proposed placement">
                             {row.batch} · {row.lab}
                           </td>
-                          <td>
+                          <td data-label="Minor from file">
                             {[row.minor_name, row.minor_group_name]
                               .filter(Boolean)
                               .join(" · ") || "—"}
@@ -1048,7 +1047,9 @@ export function MinorAllocations() {
   return (
     <section>
       <h2>Minor allocations</h2>
-      <p>Assign minors to students with an active Year 2 or later placement.</p>
+      <p className="muted small">
+        Assign minors to students with an active Year 2 or later placement.
+      </p>
       {directory.can_setup && (
         <div className="two-columns">
           <details className="panel">

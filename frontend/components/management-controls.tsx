@@ -26,9 +26,9 @@ export function ManagementControls({
       {data.rules.length > 0 && (
         <div className="panel editor">
           <h2>Category notification rules</h2>
-          <p>
-            These rules affect future publications. Existing recipient
-            obligations retain their published configuration.
+          <p className="muted small">
+            A change applies to posts published from now on. Posts already
+            published keep the rule they had.
           </p>
           {data.rules.map((c) => (
             <CategoryRule
@@ -94,12 +94,16 @@ function CategoryRule({
         }
       }}
     >
-      <h3>{category.name}</h3>
-      <p className="fine-print">
-        Effective rule: {ruleLabels[category.effective]}
-      </p>
+      <div>
+        <h3>{category.name}</h3>
+        {category.effective !== category.rule && (
+          <p className="fine-print">
+            In use now: {ruleLabels[category.effective]}
+          </p>
+        )}
+      </div>
       <label className="field">
-        {category.name} rule
+        Rule
         <select
           aria-label={`${category.name} rule`}
           value={rule}
@@ -113,9 +117,9 @@ function CategoryRule({
         </select>
       </label>
       <label className="field">
-        Reason
+        Reason for change
         <input
-          aria-label={`${category.name} rule reason`}
+          aria-label={`Reason for change to the ${category.name} rule`}
           required
           maxLength={500}
           value={reason}
@@ -124,9 +128,10 @@ function CategoryRule({
       </label>
       <button
         className="button"
+        aria-label={`Save ${category.name} rule`}
         disabled={busy || rule === category.rule || !reason.trim()}
       >
-        Save {category.name} rule
+        Save
       </button>
       {message && <p role="status">{message}</p>}
     </form>
@@ -344,7 +349,7 @@ function AreaControls({
             aria-label="Permission overrides"
             tabIndex={0}
           >
-            <table>
+            <table className="stacked-table">
               <thead>
                 <tr>
                   <th>Target</th>
@@ -366,10 +371,14 @@ function AreaControls({
                               ?.name ?? "Person")
                           : "Everyone"}
                     </td>
-                    <td>{o.scope}</td>
-                    <td>{o.allows.map(labelFor).join(", ") || "None"}</td>
-                    <td>{o.denies.map(labelFor).join(", ") || "None"}</td>
-                    <td>
+                    <td data-label="Scope">{o.scope}</td>
+                    <td data-label="Allow">
+                      {o.allows.map(labelFor).join(", ") || "None"}
+                    </td>
+                    <td data-label="Deny">
+                      {o.denies.map(labelFor).join(", ") || "None"}
+                    </td>
+                    <td data-label="Expiry">
                       {o.expires
                         ? `${moment(o.expires)}${new Date(o.expires) <= new Date() ? " · Expired" : ""}`
                         : "No expiry"}
