@@ -35,6 +35,7 @@ from . import (
     account_domains,
     document_api,
     documents,
+    batches,
     year_change,
 )
 from .models import (
@@ -997,6 +998,8 @@ def handle(request, route):
         return Response(
             {"id": str(done.pk), "count": len(done.payload["moves"]), "skipped": done.payload["skipped"]}
         )
+    if route.startswith("roster/batch/") and method == "POST":
+        return Response(batches.handle(request.user, route.removeprefix("roster/batch/"), data))
     if route == "roster/year" or route.startswith("roster/year/"):
         access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
         return Response(year_change.handle(request, route, method, data))

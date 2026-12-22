@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Plus,
   Search,
+  Settings2,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -24,7 +25,14 @@ import {
   yearReplySchema,
   yearStudentsSchema,
   type AcademicData,
+  batchRemovalSchema,
+  batchRemovedSchema,
+  batchSavedSchema,
+  labsCheckSchema,
+  labsSavedSchema,
   type BatchDirectory,
+  type BatchRemoval,
+  type LabsCheck,
   type BatchStudent,
   type MoveCheck,
   type RecentMove,
@@ -58,15 +66,22 @@ const outcomes: { value: Outcome; label: string }[] = [
   { value: "graduate", label: "Record as graduated" },
 ];
 
+function sized(students: number, capacity: number | null) {
+  return capacity ? `${students} of ${capacity} students` : people(students);
+}
+
 function people(count: number) {
   return `${count} ${count === 1 ? "student" : "students"}`;
 }
 
 export function BatchesPage({
   data,
+  canMove,
   changed,
 }: {
   data: AcademicData;
+  /** Staff who only set up batches see no student lists or moves. */
+  canMove: boolean;
   changed: () => Promise<void>;
 }) {
   const [view, setView] = usePortalTab(
@@ -74,7 +89,7 @@ export function BatchesPage({
     ["students", "moves", "year"] as const,
     "students",
   );
-  if (view === "year")
+  if (view === "year" && canMove)
     return (
       <YearChange
         timeZone={data.time_zone}
@@ -86,13 +101,16 @@ export function BatchesPage({
     <SectionTabs
       label="Batches"
       items={[
-        { id: "students", label: "Students" },
-        { id: "moves", label: "Recent moves" },
+        {
+          id: "students" as const,
+          label: canMove ? "Students" : "Batches",
+        },
+        ...(canMove ? [{ id: "moves" as const, label: "Recent moves" }] : []),
       ]}
-      selected={view}
+      selected={canMove && view === "moves" ? "moves" : "students"}
       onSelect={(next) => setView(next, ["batch"])}
     >
-      {view === "students" ? (
+      {!canMove || view !== "moves" ? (
         <BatchStudents
           timeZone={data.time_zone}
           changed={changed}
@@ -147,10 +165,15 @@ function BatchStudents({
   // Next year's batches show the students planned into them; moving one there changes the plan.
   const next = !!upcoming?.batches.some((item) => String(item.id) === chosen);
   const batches = (next ? upcoming?.batches : directory?.batches) ?? [];
-  const batch =
-    batches.find((item) => String(item.id) === chosen) ??
-    batches.find((item) => item.students > 0) ??
-    batches[0];
+  const [managing, setManaging] = useState(false);
+  const [adding, setAdding] = useState(false);
+  // "year-3" opens a study year that has no batches yet.
+  const emptyYear = Number(chosen?.match(/^year-(\d)$/)?.[1] ?? 0);
+  const batch = emptyYear
+    ? undefined
+    : (batches.find((item) => String(item.id) === chosen) ??
+      batches.find((item) => item.students > 0) ??
+      batches[0]);
   const unplaced = chosen === "none" && !!directory?.unplaced;
   const term = query.trim();
   const source = term
@@ -160,9 +183,13 @@ function BatchStudents({
       : batch
         ? `batch=${batch.id}`
         : "";
+  const canMove = !!directory?.can_move;
 
   const loadStudents = useCallback(async (from: string) => {
-    if (!from) return;
+    if (!from) {
+      setList(null);
+      return;
+    }
     try {
       const found = await api(`roster/students?${from}`, batchStudentsSchema);
       setList({ key: from, ...found });
@@ -171,9 +198,12 @@ function BatchStudents({
     }
   }, []);
   useEffect(() => {
-    const timer = setTimeout(() => void loadStudents(source), term ? 250 : 0);
+    const timer = setTimeout(
+      () => void loadStudents(canMove ? source : ""),
+      term ? 250 : 0,
+    );
     return () => clearTimeout(timer);
-  }, [source, term, loadStudents]);
+  }, [source, term, canMove, loadStudents]);
 
   if (error)
     return (
@@ -188,7 +218,7 @@ function BatchStudents({
   if (!directory) return <p role="status">Loading batches…</p>;
   const change = directory.year_change;
   const banner =
-    change?.state === "confirmed" ? (
+    canMove && change?.state === "confirmed" ? (
       <div className="notice year-banner">
         <p>
           <strong>
@@ -237,7 +267,7 @@ function BatchStudents({
       }}
     />
   );
-  const yearButton = change?.state !== "confirmed" && (
+  const yearButton = canMove && change?.state !== "confirmed" && (
     <button type="button" className="button" onClick={startYear}>
       <CalendarPlus size={16} aria-hidden="true" />{" "}
       {change?.state === "draft" ? `Continue ${change.name}` : "Start new year"}
@@ -261,7 +291,10 @@ function BatchStudents({
       </div>
     );
 
-  const years = [...new Set(batches.map((item) => item.year))];
+  const years = directory.can_edit
+    ? directory.years
+    : [...new Set(batches.map((item) => item.year))];
+  const shownYear = emptyYear || batch?.year;
   const students = list?.key === source ? list.students : null;
   const chosenIds = new Set(selected.map((student) => student.id));
   const allChosen =
@@ -290,7 +323,9 @@ function BatchStudents({
           <p className="muted small">
             {next
               ? "The plan for next year. Moving a student here changes only their plan."
-              : "Choose a batch, tick students, then move them."}
+              : canMove
+                ? "Choose a batch, tick students, then move them."
+                : "Choose a batch to manage it."}
           </p>
         </div>
         {yearButton}
@@ -325,7 +360,7 @@ function BatchStudents({
           </button>
         </div>
       )}
-      {!next && (
+      {!next && canMove && (
         <label className="search-box batch-search">
           <Search size={16} aria-hidden="true" />
           <input
@@ -341,21 +376,23 @@ function BatchStudents({
         <>
           <div className="batch-years" role="group" aria-label="Study year">
             {years.map((year) => {
-              const first = batches.find((item) => item.year === year)!;
-              const current = !unplaced && batch?.year === year;
+              const first = batches.find((item) => item.year === year);
+              const current = !unplaced && shownYear === year;
               return (
                 <button
                   key={year}
                   type="button"
                   className="button"
                   aria-pressed={current}
-                  onClick={() => open(String(first.id))}
+                  onClick={() =>
+                    open(first ? String(first.id) : `year-${year}`)
+                  }
                 >
                   Year {year}
                 </button>
               );
             })}
-            {!next && directory.unplaced > 0 && (
+            {!next && canMove && directory.unplaced > 0 && (
               <button
                 type="button"
                 className="button"
@@ -369,7 +406,7 @@ function BatchStudents({
           {!unplaced && (
             <div className="batch-cards" role="group" aria-label="Batch">
               {batches
-                .filter((item) => item.year === batch?.year)
+                .filter((item) => item.year === shownYear)
                 .map((item) => (
                   <button
                     key={item.id}
@@ -379,8 +416,14 @@ function BatchStudents({
                     onClick={() => open(String(item.id))}
                   >
                     <strong>Batch {item.name}</strong>
-                    <span>
-                      {people(item.students)}
+                    <span
+                      className={
+                        item.capacity && item.students > item.capacity
+                          ? "over-size"
+                          : undefined
+                      }
+                    >
+                      {sized(item.students, item.capacity)}
                       {item.away > 0 && ` · ${item.away} away`}
                     </span>
                     {item.labs.length > 0 && (
@@ -392,6 +435,27 @@ function BatchStudents({
                     )}
                   </button>
                 ))}
+              {directory.can_edit && shownYear && (
+                <button
+                  type="button"
+                  className="batch-card add-batch"
+                  onClick={() => setAdding(true)}
+                >
+                  <Plus size={18} aria-hidden="true" /> Add a batch
+                </button>
+              )}
+            </div>
+          )}
+          {directory.can_edit && batch && !unplaced && (
+            <div>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setManaging(true)}
+              >
+                <Settings2 size={16} aria-hidden="true" /> Manage Batch{" "}
+                {batch.name}
+              </button>
             </div>
           )}
         </>
@@ -401,103 +465,143 @@ function BatchStudents({
           {message}
         </p>
       )}
-      <div className="batch-toolbar">
-        <span aria-live="polite">
-          {selected.length
-            ? `${people(selected.length)} selected`
-            : term && students
-              ? `${people(list!.total)} found`
-              : "Nobody selected"}
-        </span>
-        {selected.length > 0 && (
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => setSelected([])}
-          >
-            Clear
-          </button>
-        )}
-        <button
-          type="button"
-          className="button primary"
-          disabled={!selected.length}
-          onClick={() => setMoving(true)}
-        >
-          <ArrowRightLeft size={16} aria-hidden="true" /> Move…
-        </button>
-      </div>
-      {!students ? (
-        <p role="status">Loading students…</p>
-      ) : !students.length ? (
-        <div className="empty">
-          {term ? "No students match your search." : "No students here yet."}
-        </div>
-      ) : (
-        <ul className="batch-list">
-          {!term && (
-            <li>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={allChosen}
-                  onChange={() =>
-                    setSelected(
-                      allChosen
-                        ? selected.filter(
-                            (item) => !students.some((s) => s.id === item.id),
-                          )
-                        : [
-                            ...selected,
-                            ...students.filter((s) => !chosenIds.has(s.id)),
-                          ],
-                    )
-                  }
-                />
-                <span className="muted">Select everyone listed</span>
-              </label>
-            </li>
-          )}
-          {students.map((student) => {
-            const badge = student.status && statusBadge[student.status];
-            return (
-              <li key={student.id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={chosenIds.has(student.id)}
-                    onChange={() => toggle(student)}
-                  />
-                  <span className="batch-person">
-                    <strong>{student.name}</strong>
-                    <span className="muted">
-                      {[
-                        student.registration,
-                        (term || unplaced) &&
-                          (student.placement ?? "No batch yet"),
-                        student.lab ? `Lab ${student.lab}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                    {student.planned && (
-                      <span className="muted">
-                        Planned: {student.planned.label} from{" "}
-                        {day(student.planned.starts, timeZone)}
+      {canMove && (batch || unplaced || term) && (
+        <>
+          <div className="batch-toolbar">
+            <span aria-live="polite">
+              {selected.length
+                ? `${people(selected.length)} selected`
+                : term && students
+                  ? `${people(list!.total)} found`
+                  : "Nobody selected"}
+            </span>
+            {selected.length > 0 && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setSelected([])}
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              className="button primary"
+              disabled={!selected.length}
+              onClick={() => setMoving(true)}
+            >
+              <ArrowRightLeft size={16} aria-hidden="true" /> Move…
+            </button>
+          </div>
+          {!students ? (
+            <p role="status">Loading students…</p>
+          ) : !students.length ? (
+            <div className="empty">
+              {term
+                ? "No students match your search."
+                : "No students here yet."}
+            </div>
+          ) : (
+            <ul className="batch-list">
+              {!term && (
+                <li>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allChosen}
+                      onChange={() =>
+                        setSelected(
+                          allChosen
+                            ? selected.filter(
+                                (item) =>
+                                  !students.some((s) => s.id === item.id),
+                              )
+                            : [
+                                ...selected,
+                                ...students.filter((s) => !chosenIds.has(s.id)),
+                              ],
+                        )
+                      }
+                    />
+                    <span className="muted">Select everyone listed</span>
+                  </label>
+                </li>
+              )}
+              {students.map((student) => {
+                const badge = student.status && statusBadge[student.status];
+                return (
+                  <li key={student.id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={chosenIds.has(student.id)}
+                        onChange={() => toggle(student)}
+                      />
+                      <span className="batch-person">
+                        <strong>{student.name}</strong>
+                        <span className="muted">
+                          {[
+                            student.registration,
+                            (term || unplaced) &&
+                              (student.placement ?? "No batch yet"),
+                            student.lab ? `Lab ${student.lab}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                        {student.planned && (
+                          <span className="muted">
+                            Planned: {student.planned.label} from{" "}
+                            {day(student.planned.starts, timeZone)}
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                  {badge && <span className="badge">{badge}</span>}
-                </label>
-              </li>
-            );
-          })}
-        </ul>
+                      {badge && <span className="badge">{badge}</span>}
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {term && students && list!.total > students.length && (
+            <p className="muted small">
+              Showing {students.length} of {list!.total}. Type more to narrow
+              it.
+            </p>
+          )}
+        </>
       )}
-      {term && students && list!.total > students.length && (
-        <p className="muted small">
-          Showing {students.length} of {list!.total}. Type more to narrow it.
-        </p>
+      {adding && shownYear && (
+        <AddBatchDialog
+          period={(next ? upcoming : directory.period)!}
+          year={shownYear}
+          onClose={() => setAdding(false)}
+          added={async (id, name) => {
+            setAdding(false);
+            await loadDirectory();
+            open(String(id));
+            setMessage(`Batch ${name} added.`);
+            await changed();
+          }}
+        />
+      )}
+      {managing && batch && (
+        <ManageBatchDialog
+          key={batch.id}
+          batch={batch}
+          onClose={() => setManaging(false)}
+          saved={async (text, removed) => {
+            setManaging(false);
+            setSelected([]);
+            await Promise.all([
+              loadDirectory(),
+              removed || !canMove ? null : loadStudents(source),
+            ]);
+            if (removed) open(`year-${batch.year}`);
+            setMessage(text);
+            await changed();
+          }}
+        />
       )}
       {moving && (
         <MoveDialog
@@ -602,7 +706,7 @@ function MoveDialog({
         value: String(item.id),
         label: `Batch ${item.name}`,
         summary: `Year ${year} · Batch ${item.name}`,
-        hint: people(item.students),
+        hint: sized(item.students, item.capacity),
       }));
   // Batches in the students' own year come first; changing year is a deliberate extra step.
   const own = new Set(students.map((student) => student.year));
@@ -764,6 +868,11 @@ function MoveDialog({
                     timeZone={timeZone}
                     named={students.length > 1}
                   />
+                ))}
+                {result.notes.map((note) => (
+                  <p key={note} className="over-size">
+                    {note} You can still move them.
+                  </p>
                 ))}
                 {result.changes.length > 5 && (
                   <p className="muted small">
@@ -1034,6 +1143,585 @@ function UndoDialog({
   );
 }
 
+// Managing a batch ---------------------------------------------------------------------------------
+
+function AddBatchDialog({
+  period,
+  year,
+  onClose,
+  added,
+}: {
+  period: { id: number; name: string };
+  year: number;
+  onClose: () => void;
+  added: (id: number, name: string) => Promise<void>;
+}) {
+  const heading = useId();
+  const [name, setName] = useState("");
+  const [size, setSize] = useState("");
+  const [labs, setLabs] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+      <form
+        className="move-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            const { id } = await api("roster/batch/add", batchSavedSchema, {
+              period: period.id,
+              year,
+              name: name.trim(),
+              capacity: Number(size) || null,
+              labs: labs
+                .split(",")
+                .map((lab) => lab.trim())
+                .filter(Boolean),
+            });
+            await added(id, name.trim());
+          } catch (failure) {
+            setError(errorMessage(failure));
+            setBusy(false);
+          }
+        }}
+      >
+        <h2 id={heading}>
+          Add a batch to Year {year}, {period.name}
+        </h2>
+        <label className="field">
+          Name
+          <input
+            required
+            data-initial-focus
+            maxLength={40}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="For example: D"
+          />
+        </label>
+        <SizeField value={size} onChange={setSize} />
+        <label className="field">
+          Lab groups, separated by commas (optional)
+          <input
+            value={labs}
+            onChange={(event) => setLabs(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button className="button primary" disabled={busy || !name.trim()}>
+            {busy ? "Adding…" : "Add batch"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function SizeField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="field">
+      Size (optional)
+      <input
+        type="number"
+        min={1}
+        max={2000}
+        value={value}
+        placeholder="No limit"
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+type Split = "everyone" | "unassigned" | "none";
+type LabRow = {
+  key: string;
+  id: number | null;
+  name: string;
+  students: number;
+};
+
+function ManageBatchDialog({
+  batch,
+  onClose,
+  saved,
+}: {
+  batch: BatchDirectory["batches"][number];
+  onClose: () => void;
+  saved: (message: string, removed?: boolean) => Promise<void>;
+}) {
+  const heading = useId();
+  const [name, setName] = useState(batch.name);
+  const [size, setSize] = useState(
+    batch.capacity ? String(batch.capacity) : "",
+  );
+  const [labs, setLabs] = useState<LabRow[]>(
+    batch.labs.map((lab) => ({ ...lab, key: String(lab.id) })),
+  );
+  /** Where the students of each removed lab go: a lab row's key, or "" for no lab. */
+  const [removed, setRemoved] = useState<{ lab: LabRow; to: string }[]>([]);
+  const [split, setSplit] = useState<Split>("none");
+  const [check, setCheck] = useState<{ key: string; result: LabsCheck }>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
+  const complete = labs.every((lab) => lab.name.trim());
+  const added = labs.some((lab) => !lab.id);
+  const labsChanged =
+    added ||
+    removed.length > 0 ||
+    split !== "none" ||
+    labs.some(
+      (lab) =>
+        batch.labs.find((old) => old.id === lab.id)?.name !== lab.name.trim(),
+    );
+  const request = JSON.stringify({
+    batch: batch.id,
+    labs: labs.map(({ id, name: title }) => ({ id, name: title.trim() })),
+    removed: removed.map(({ lab, to }) => ({
+      id: lab.id,
+      to: labs.find((item) => item.key === to)?.name.trim() ?? null,
+    })),
+    split: labs.length ? split : "none",
+  });
+  useEffect(() => {
+    if (!labsChanged || !complete) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api("roster/batch/labs-check", labsCheckSchema, JSON.parse(request))
+        .then((result) => {
+          if (!current) return;
+          setCheck({ key: request, result });
+          setError("");
+        })
+        .catch((failure) => current && setError(errorMessage(failure)));
+    }, 250);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [request, labsChanged, complete]);
+  const result = labsChanged && check?.key === request ? check.result : null;
+
+  if (removing)
+    return (
+      <RemoveBatchDialog
+        batch={batch}
+        back={() => setRemoving(false)}
+        onClose={onClose}
+        done={(text) => saved(text, true)}
+      />
+    );
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      const details =
+        name.trim() !== batch.name ||
+        Number(size || 0) !== (batch.capacity ?? 0);
+      if (details)
+        await api("roster/batch/update", batchSavedSchema, {
+          batch: batch.id,
+          name: name.trim(),
+          capacity: Number(size) || null,
+        });
+      let moved = 0;
+      if (labsChanged && result)
+        ({ moved } = await api("roster/batch/labs", labsSavedSchema, {
+          ...JSON.parse(request),
+          reviewed: result.reviewed,
+        }));
+      await saved(
+        `Batch ${name.trim()} saved.${moved ? ` ${people(moved)} changed lab. You can undo that in Recent moves.` : ""}`,
+      );
+    } catch (failure) {
+      setCheck(undefined);
+      setError(errorMessage(failure));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+      <form
+        className="move-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 id={heading}>
+          Year {batch.year} · Batch {batch.name}
+        </h2>
+        <div className="two-fields">
+          <label className="field">
+            Name
+            <input
+              required
+              data-initial-focus
+              maxLength={40}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <SizeField value={size} onChange={setSize} />
+        </div>
+        <fieldset className="lab-fields">
+          <legend>Lab groups</legend>
+          {labs.map((lab) => (
+            <div className="lab-row" key={lab.key}>
+              <input
+                required
+                maxLength={40}
+                aria-label={lab.id ? `Name of lab ${lab.name}` : "New lab name"}
+                value={lab.name}
+                onChange={(event) =>
+                  setLabs(
+                    labs.map((item) =>
+                      item.key === lab.key
+                        ? { ...item, name: event.target.value }
+                        : item,
+                    ),
+                  )
+                }
+              />
+              <span className="muted small">
+                {lab.id ? people(lab.students) : "New"}
+              </span>
+              <button
+                type="button"
+                className="button compact"
+                aria-label={`Remove lab ${lab.name || "without a name"}`}
+                onClick={() => {
+                  setLabs(labs.filter((item) => item.key !== lab.key));
+                  setRemoved([
+                    ...removed.map((item) =>
+                      item.to === lab.key ? { ...item, to: "" } : item,
+                    ),
+                    ...(lab.id ? [{ lab, to: "" }] : []),
+                  ]);
+                }}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setLabs([
+                  ...labs,
+                  {
+                    key: crypto.randomUUID(),
+                    id: null,
+                    name: "",
+                    students: 0,
+                  },
+                ]);
+                if (!added && batch.students > 0)
+                  setSplit(batch.labs.length ? "unassigned" : "everyone");
+              }}
+            >
+              <Plus size={14} aria-hidden="true" /> Add a lab group
+            </button>
+          </div>
+          {removed
+            .filter(({ lab }) => lab.students > 0)
+            .map(({ lab, to }) => (
+              <label className="field" key={lab.key}>
+                {people(lab.students)} from {lab.name} go to
+                <select
+                  value={to}
+                  onChange={(event) =>
+                    setRemoved(
+                      removed.map((item) =>
+                        item.lab.key === lab.key
+                          ? { ...item, to: event.target.value }
+                          : item,
+                      ),
+                    )
+                  }
+                >
+                  <option value="">No lab</option>
+                  {labs
+                    .filter((item) => item.name.trim())
+                    .map((item) => (
+                      <option key={item.key} value={item.key}>
+                        {item.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ))}
+          {labs.length > 0 && batch.students > 0 && (
+            <div
+              role="radiogroup"
+              aria-label="Lab for each student"
+              className="split-choices"
+            >
+              {(
+                [
+                  ["everyone", "Split everyone by roll number"],
+                  ["unassigned", "Split only students without a lab"],
+                  [
+                    "none",
+                    added
+                      ? "I’ll choose by hand"
+                      : "Keep everyone’s lab as it is",
+                  ],
+                ] satisfies [Split, string][]
+              ).map(([value, label]) => (
+                <label className="choice" key={value}>
+                  <input
+                    type="radio"
+                    name="split"
+                    checked={split === value}
+                    onChange={() => setSplit(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
+        {result && batch.students > 0 && (
+          <div className="move-changes" aria-live="polite">
+            {result.labs.map((lab) => (
+              <p key={lab.name}>
+                <strong>{lab.name}</strong> {people(lab.students)}
+                {lab.first && (
+                  <span className="muted small">
+                    {" "}
+                    · {split === "unassigned" ? `${lab.added} new: ` : ""}
+                    {lab.first === lab.last
+                      ? lab.first
+                      : `${lab.first} to ${lab.last}`}
+                  </span>
+                )}
+              </p>
+            ))}
+            {result.without > 0 && (
+              <p>{people(result.without)} without a lab</p>
+            )}
+            <p className="muted small">
+              {result.moving
+                ? `${people(result.moving)} will change lab.`
+                : "Nobody changes lab."}
+              {result.subjects.length > 0 &&
+                ` ${result.subjects.join(", ")} was taught to a lab you are removing. Check who should take it.`}
+            </p>
+          </div>
+        )}
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions manage-actions">
+          <button
+            type="button"
+            className="text-button danger-text"
+            disabled={busy}
+            onClick={() => setRemoving(true)}
+          >
+            Remove batch…
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            className="button primary"
+            disabled={
+              busy || !name.trim() || !complete || (labsChanged && !result)
+            }
+          >
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function RemoveBatchDialog({
+  batch,
+  back,
+  onClose,
+  done,
+}: {
+  batch: BatchDirectory["batches"][number];
+  back: () => void;
+  onClose: () => void;
+  done: (message: string) => Promise<void>;
+}) {
+  const heading = useId();
+  const [affected, setAffected] = useState<BatchRemoval | null>(null);
+  const [reason, setReason] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const goBack = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // Pressing Enter twice must not remove the batch.
+    if (confirming) goBack.current?.focus();
+  }, [confirming]);
+  useEffect(() => {
+    let current = true;
+    api("roster/batch/removal", batchRemovalSchema, { batch: batch.id })
+      .then((result) => current && setAffected(result))
+      .catch((failure) => current && setError(errorMessage(failure)));
+    return () => {
+      current = false;
+    };
+  }, [batch.id]);
+  const label = `Year ${batch.year} · Batch ${batch.name}`;
+  const blocked = !!affected?.students;
+  const effects = affected
+    ? [
+        affected.posts > 0 &&
+          `${affected.posts} ${affected.posts === 1 ? "post, form, poll or meeting was" : "posts, forms, polls or meetings were"} sent to it. They stay.`,
+        affected.subjects.length > 0 &&
+          `Taught here: ${affected.subjects.join(", ")}. Check who should take ${affected.subjects.length === 1 ? "it" : "them"} now.`,
+        affected.roles > 0 &&
+          `${affected.roles} staff ${affected.roles === 1 ? "role covers" : "roles cover"} only this batch.`,
+      ].filter((text) => typeof text === "string")
+    : [];
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+      <form
+        className="move-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!confirming) {
+            setConfirming(true);
+            return;
+          }
+          setBusy(true);
+          setError("");
+          try {
+            const { deleted } = await api(
+              "roster/batch/remove",
+              batchRemovedSchema,
+              { batch: batch.id, reason: reason.trim() },
+            );
+            await done(
+              deleted
+                ? `${label} was deleted.`
+                : `${label} was removed. Its history is kept.`,
+            );
+          } catch (failure) {
+            setError(errorMessage(failure));
+            setConfirming(false);
+            setBusy(false);
+          }
+        }}
+      >
+        <h2 id={heading}>
+          {confirming ? `Remove ${label} for good?` : `Remove ${label}`}
+        </h2>
+        {!affected && !error && <p role="status">Checking…</p>}
+        {blocked ? (
+          <p>
+            {people(affected.students)} {affected.students === 1 ? "is" : "are"}{" "}
+            still in this batch or planned into it. Move them to another batch
+            first, then remove it.
+          </p>
+        ) : (
+          affected && (
+            <>
+              <p>
+                It disappears from every list. Anything that happened in it
+                stays in the history. This can&rsquo;t be undone.
+              </p>
+              {effects.length > 0 && (
+                <ul className="move-warnings">
+                  {effects.map((text) => (
+                    <li key={text}>{text}</li>
+                  ))}
+                </ul>
+              )}
+              {confirming ? (
+                <p>
+                  <strong>Reason:</strong> {reason.trim()}
+                </p>
+              ) : (
+                <label className="field">
+                  Reason
+                  <input
+                    required
+                    maxLength={500}
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                  />
+                </label>
+              )}
+            </>
+          )
+        )}
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button
+            ref={goBack}
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => (confirming ? setConfirming(false) : back())}
+          >
+            Go back
+          </button>
+          {blocked ? (
+            <button type="button" className="button primary" onClick={onClose}>
+              See its students
+            </button>
+          ) : (
+            <button
+              className="button primary"
+              disabled={busy || !affected || !reason.trim()}
+            >
+              {busy ? "Removing…" : confirming ? "Yes, remove it" : "Continue"}
+            </button>
+          )}
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 // Start new year -----------------------------------------------------------------------------------
 
 const steps = ["setup", "review", "confirm"] as const;
@@ -1209,7 +1897,33 @@ function YearChange({
   );
 }
 
-type BatchDraft = { key: string; year: number; name: string; labs: string };
+type BatchDraft = {
+  key: string;
+  year: number;
+  name: string;
+  labs: string;
+  size: string;
+};
+
+/** Next year's batches that would hold more students than their size. */
+function OverSize({ draft }: { draft: YearDraft }) {
+  const over = draft.batches.filter(
+    (item) => item.capacity && item.students > item.capacity,
+  );
+  if (!over.length) return null;
+  return (
+    <p className="over-size">
+      Over their size:{" "}
+      {over
+        .map(
+          (item) =>
+            `Year ${item.year} · Batch ${item.name} (${item.students} of ${item.capacity})`,
+        )
+        .join(", ")}
+      . You can still continue.
+    </p>
+  );
+}
 
 function YearSetup({
   draft,
@@ -1226,7 +1940,11 @@ function YearSetup({
   const [starts, setStarts] = useState(draft.starts);
   const [ends, setEnds] = useState(draft.ends);
   const [batches, setBatches] = useState<BatchDraft[]>(
-    draft.batches.map((item) => ({ ...item, labs: item.labs.join(", ") })),
+    draft.batches.map((item) => ({
+      ...item,
+      labs: item.labs.join(", "),
+      size: item.capacity ? String(item.capacity) : "",
+    })),
   );
   const [subjects, setSubjects] = useState(
     draft.subjects.filter((item) => item.copy).map((item) => item.id),
@@ -1247,10 +1965,11 @@ function YearSetup({
           name: name.trim(),
           starts,
           ends,
-          batches: batches.map(({ key, year, name: title, labs }) => ({
+          batches: batches.map(({ key, year, name: title, labs, size }) => ({
             key,
             year,
             name: title.trim(),
+            capacity: Number(size) || null,
             labs: labs
               .split(",")
               .map((lab) => lab.trim())
@@ -1324,6 +2043,19 @@ function YearSetup({
                       />
                     </label>
                     <label className="field">
+                      Size
+                      <input
+                        type="number"
+                        min={1}
+                        max={2000}
+                        placeholder="Any"
+                        value={item.size}
+                        onChange={(event) =>
+                          edit(item.key, { size: event.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="field">
                       Labs, separated by commas
                       <input
                         value={item.labs}
@@ -1356,6 +2088,7 @@ function YearSetup({
                       year,
                       name: "",
                       labs: "",
+                      size: "",
                     },
                   ])
                 }
@@ -1456,6 +2189,7 @@ function YearReview({
         Everyone moves up with their batch. Open a batch to change the
         exceptions, such as students who repeat or switch batch.
       </p>
+      <OverSize draft={draft} />
       <ul className="year-groups">
         {draft.groups.map((group) => (
           <li key={group.batch}>
@@ -1777,6 +2511,7 @@ function YearConfirm({
         {copied === 1 ? "subject" : "subjects"}. Students stay where they are
         until then.
       </p>
+      <OverSize draft={draft} />
       {totals.no_lab > 0 && (
         <p className="muted small">
           {people(totals.no_lab)} will have no lab group in a batch that has

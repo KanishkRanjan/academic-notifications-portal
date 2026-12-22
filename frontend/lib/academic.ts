@@ -121,6 +121,7 @@ const batchesSchema = z.array(
     id: z.number(),
     name: z.string(),
     year: z.number(),
+    capacity: z.number().nullable(),
     students: z.number(),
     away: z.number(),
     labs: z.array(
@@ -129,6 +130,9 @@ const batchesSchema = z.array(
   }),
 );
 export const batchDirectorySchema = z.object({
+  can_move: z.boolean(),
+  can_edit: z.boolean(),
+  years: z.array(z.number()),
   period: periodSchema.nullable(),
   unplaced: z.number(),
   batches: batchesSchema,
@@ -181,6 +185,7 @@ export type BatchStudent = z.infer<
 export const moveCheckSchema = z.object({
   at: z.string(),
   needs_confirmation: z.boolean(),
+  notes: z.array(z.string()),
   changes: z.array(
     z.object({
       student_id: z.number(),
@@ -220,6 +225,34 @@ export const recentMovesSchema = z.array(
 );
 export type RecentMove = z.infer<typeof recentMovesSchema>[number];
 
+// Managing a batch
+export const labsCheckSchema = z.object({
+  labs: z.array(
+    z.object({
+      name: z.string(),
+      students: z.number(),
+      added: z.number(),
+      first: z.string().nullable(),
+      last: z.string().nullable(),
+    }),
+  ),
+  without: z.number(),
+  moving: z.number(),
+  subjects: z.array(z.string()),
+  reviewed: z.string(),
+});
+export type LabsCheck = z.infer<typeof labsCheckSchema>;
+export const labsSavedSchema = z.object({ moved: z.number() });
+export const batchSavedSchema = z.object({ id: z.number() });
+export const batchRemovalSchema = z.object({
+  students: z.number(),
+  posts: z.number(),
+  subjects: z.array(z.string()),
+  roles: z.number(),
+});
+export type BatchRemoval = z.infer<typeof batchRemovalSchema>;
+export const batchRemovedSchema = z.object({ deleted: z.boolean() });
+
 // Start new year
 export const yearDraftSchema = z.object({
   id: z.number(),
@@ -236,6 +269,7 @@ export const yearDraftSchema = z.object({
       year: z.number(),
       name: z.string(),
       labs: z.array(z.string()),
+      capacity: z.number().nullable(),
       students: z.number(),
     }),
   ),

@@ -214,7 +214,7 @@ def labels_of(document):
 
 def candidate_batches(document):
     start = week_start(document)
-    found = Batch.objects.select_related("year", "period")
+    found = Batch.objects.open().select_related("year", "period")
     if start:
         found = found.filter(period__starts__lte=start, period__ends__gte=start)
     return list(found.order_by("year__number", "name"))
@@ -245,10 +245,15 @@ def resolve_labels(document):
         batch_id = mapping["batch"].get(normal(batch_label), {}).get("id")
         alias = aliases.get(("group", key))
         match = (
-            alias.lab_group if alias and alias.lab_group and alias.lab_group.batch_id == batch_id else None
+            alias.lab_group
+            if alias
+            and alias.lab_group
+            and alias.lab_group.batch_id == batch_id
+            and not alias.lab_group.archived_at
+            else None
         )
         if match is None and batch_id:
-            same = list(LabGroup.objects.filter(batch_id=batch_id, name__iexact=label.strip()))
+            same = list(LabGroup.objects.open().filter(batch_id=batch_id, name__iexact=label.strip()))
             match = same[0] if len(same) == 1 else None
         mapping["group"][key] = {
             "label": f"{batch_label} · {label}",
@@ -637,7 +642,7 @@ def map_label(actor, document, kind, label_key, target_id):
                 raise ValidationError("Choose a batch in the academic period of this week.")
             values["batch"] = batch
         elif kind == "group":
-            group = LabGroup.objects.get(pk=int(target_id))
+            group = LabGroup.objects.open().get(pk=int(target_id))
             if group.batch_id != entry["batch_id"]:
                 raise ValidationError("Choose a lab group of the mapped batch.")
             values["lab_group"] = group
@@ -835,11 +840,15 @@ def _exam_audience(actor, student_ids, moment):
     The actor must be allowed to publish exam notices to every one of those batches.
     """
     today = audiences.today()
-    batches = Batch.objects.filter(
-        pk__in=current_batches(student_ids, moment).values(),
-        period__starts__lte=today,
-        period__ends__gte=today,
-    ).order_by("pk")
+    batches = (
+        Batch.objects.open()
+        .filter(
+            pk__in=current_batches(student_ids, moment).values(),
+            period__starts__lte=today,
+            period__ends__gte=today,
+        )
+        .order_by("pk")
+    )
     keys = [f"batch:{pk}" for pk in batches.values_list("pk", flat=True)] or ["college"]
     return audiences.plan(actor, "exam", keys, "publish")
 

@@ -2073,6 +2073,49 @@ pre {
   color: var(--ink);
   font-size: 15px;
 }
+.add-batch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--brand-700);
+  border-style: dashed;
+}
+.over-size {
+  color: var(--warning-700);
+  font-weight: 600;
+}
+.lab-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.lab-fields legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.lab-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+}
+.split-choices {
+  display: grid;
+  gap: 4px;
+}
+.manage-actions {
+  flex-wrap: wrap;
+}
+.manage-actions .danger-text {
+  margin-inline-end: auto;
+  color: var(--error-700);
+}
 .batch-toolbar {
   position: sticky;
   top: 0;
@@ -2215,7 +2258,7 @@ pre {
 }
 .year-batch {
   display: grid;
-  grid-template-columns: minmax(70px, 1fr) 3fr auto;
+  grid-template-columns: minmax(70px, 2fr) minmax(70px, 1fr) 5fr auto;
   align-items: end;
   gap: 8px;
 }
@@ -2287,9 +2330,9 @@ pre {
     padding-inline-start: 0;
   }
   .year-batch {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 2fr 1fr auto;
   }
-  .year-batch .field:nth-child(2) {
+  .year-batch .field:nth-child(3) {
     grid-column: 1 / -1;
     grid-row: 2;
   }

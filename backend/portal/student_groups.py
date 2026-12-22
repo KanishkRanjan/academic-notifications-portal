@@ -30,6 +30,7 @@ from .models import (
     Scope,
     Student,
     StudyYear,
+    with_labs,
 )
 
 
@@ -178,7 +179,7 @@ def row_student(email, registration):
 
 
 def existing_batch(period, study_year, name):
-    matches = list(Batch.objects.filter(period=period, year=study_year, name__iexact=name)[:2])
+    matches = list(Batch.objects.open().filter(period=period, year=study_year, name__iexact=name)[:2])
     if len(matches) > 1:
         raise ValidationError(
             "More than one existing batch has this name. Resolve the duplicate names first."
@@ -193,7 +194,7 @@ def group_catalogue(data, period, study_year):
         if key in groups or len({name.casefold() for name in spec["labs"]}) != 2:
             raise ValidationError("Use distinct batch names and two different lab names per batch.")
         batch = existing_batch(period, study_year, spec["name"])
-        original = {lab.name.casefold(): lab for lab in batch.lab_groups.all()} if batch else {}
+        original = {lab.name.casefold(): lab for lab in batch.lab_groups.open()} if batch else {}
         if set(original) - {name.casefold() for name in spec["labs"]}:
             raise ValidationError("Keep the lab names already in use for this batch.")
         groups[key] = {
@@ -565,7 +566,10 @@ def directory(actor):
                 "capacity": batch.capacity,
                 "labs": [lab.name for lab in batch.lab_groups.all()],
             }
-            for batch in Batch.objects.select_related("year").prefetch_related("lab_groups").order_by("name")
+            for batch in Batch.objects.open()
+            .select_related("year")
+            .prefetch_related(with_labs())
+            .order_by("name")
         ],
         "minors": [
             {

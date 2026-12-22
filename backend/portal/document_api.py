@@ -104,7 +104,7 @@ def detail(document, user):
                 ],
                 "groups": [
                     {"id": g.pk, "batch_id": g.batch_id, "label": g.name}
-                    for g in LabGroup.objects.filter(batch__in=candidates).order_by("name")
+                    for g in LabGroup.objects.open().filter(batch__in=candidates).order_by("name")
                 ],
                 "subjects": [
                     {"id": s.pk, "label": f"{s.code} · {s.name}"}

@@ -23,14 +23,27 @@ class StudyYear(models.Model):
         return f"Year {self.number}"
 
 
+class Archivable(models.QuerySet):
+    def open(self):
+        """Leave out what staff removed. Archived records stay only for history."""
+        return self.filter(archived_at=None)
+
+
 class Batch(models.Model):
     capacity = models.PositiveIntegerField(null=True, blank=True)
     name = models.CharField(max_length=40)
     year = models.ForeignKey(StudyYear, on_delete=models.PROTECT)
     period = models.ForeignKey(AcademicPeriod, on_delete=models.PROTECT)
+    archived_at = models.DateTimeField(null=True, blank=True)
+
+    objects = Archivable.as_manager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["name", "year", "period"], name="unique_batch")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["name", "year", "period"], condition=Q(archived_at=None), name="unique_batch"
+            )
+        ]
 
     def __str__(self):
         return f"{self.period} · {self.year} · {self.name}"
@@ -39,9 +52,21 @@ class Batch(models.Model):
 class LabGroup(models.Model):
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="lab_groups")
     name = models.CharField(max_length=40)
+    archived_at = models.DateTimeField(null=True, blank=True)
+
+    objects = Archivable.as_manager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["batch", "name"], name="unique_batch_lab")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["batch", "name"], condition=Q(archived_at=None), name="unique_batch_lab"
+            )
+        ]
+
+
+def with_labs():
+    """Prefetch a batch's lab groups without the archived ones."""
+    return models.Prefetch("lab_groups", queryset=LabGroup.objects.open())
 
 
 class Minor(models.Model):
@@ -155,8 +180,16 @@ class Offering(models.Model):
     def audience_labels(self):
         return [
             *(f"Year {year.number} · All batches" for year in self.years.all()),
-            *(f"Year {batch.year.number} · {batch.name}" for batch in self.batches.all()),
-            *(f"Year {lab.batch.year.number} · {lab.batch.name} · {lab.name}" for lab in self.labs.all()),
+            *(
+                f"Year {batch.year.number} · {batch.name}"
+                for batch in self.batches.all()
+                if not batch.archived_at
+            ),
+            *(
+                f"Year {lab.batch.year.number} · {lab.batch.name} · {lab.name}"
+                for lab in self.labs.all()
+                if not lab.archived_at
+            ),
         ]
 
 

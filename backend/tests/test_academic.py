@@ -128,17 +128,16 @@ class AcademicAdministrationTests(TestCase):
         self.assertEqual(self.post("years", {"number": 5}).status_code, 400)
 
     def test_new_batch_has_year_and_batch_publishing_areas(self):
-        response = self.post("batches", {"name": "D", "year": self.batch.year_id, "period": self.period.pk})
-        self.assertEqual(response.status_code, 201)
+        new = {"name": "D", "year": self.batch.year.number, "period": self.period.pk}
+        response = self.client.post("/api/roster/batch/add", new, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
         batch = Batch.objects.get(pk=response.json()["id"])
         self.assertEqual(Area.objects.filter(scope__batch=batch).count(), 5)
         self.assertEqual(Area.objects.filter(scope__year=batch.year, scope__batch=None).count(), 5)
         self.assertEqual(self.post("batch-areas", {"batch": batch.pk}).status_code, 200)
         self.assertEqual(Area.objects.filter(scope__batch=batch).count(), 5)
-        self.assertEqual(
-            self.post("batches", {"name": "D", "year": batch.year_id, "period": self.period.pk}).status_code,
-            400,
-        )
+        again = self.client.post("/api/roster/batch/add", new, content_type="application/json")
+        self.assertEqual(again.status_code, 400)
 
     def make_offering(self, batches=None):
         subject = self.post("subjects", {"name": "Data structures", "code": "CS201"})

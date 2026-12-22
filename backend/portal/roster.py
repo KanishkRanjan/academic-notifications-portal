@@ -2,11 +2,11 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from .access import audit, clean_reason, lock_portal, require
+from .access import audit, clean_reason, lock_portal, require, resolve
 from .models import (
     AcademicPeriod,
     Batch,
@@ -15,6 +15,8 @@ from .models import (
     RosterOperation,
     Scope,
     Student,
+    StudyYear,
+    with_labs,
     Enrolment,
     Offering,
 )
@@ -59,7 +61,7 @@ def prepare(actor, operation_id, moves, at, *, reason=""):
             and old.batch.name.casefold() == batch.name.casefold()
             and move["status"] in {"active", "repeat"}
         ):
-            matching = LabGroup.objects.filter(batch=batch, name__iexact=old.lab_group.name).first()
+            matching = LabGroup.objects.open().filter(batch=batch, name__iexact=old.lab_group.name).first()
             if matching:
                 move = {**move, "lab_group_id": matching.pk}
         if terminal:
@@ -226,8 +228,8 @@ def _destination(student, old, status, batch, lab, plan=None):
             raise ValidationError("Choose a lab group in the destination batch.")
         return batch, lab
     if keep and keep.lab_group:
-        lab = batch.lab_groups.filter(name__iexact=keep.lab_group.name).first()
-    if lab is None and (not keep or keep.batch.year_id == batch.year_id) and batch.lab_groups.exists():
+        lab = batch.lab_groups.open().filter(name__iexact=keep.lab_group.name).first()
+    if lab is None and (not keep or keep.batch.year_id == batch.year_id) and batch.lab_groups.open().exists():
         raise ValidationError(f"Choose a lab group in Batch {batch.name}.")
     return batch, lab
 
@@ -342,7 +344,31 @@ def check_move(actor, data):
     serious = any(change["warnings"] for change in changes)
     if serious and len(changes) > 1:
         raise ValidationError("Change one student at a time when their year or status changes.")
-    return {"at": at.isoformat(), "changes": changes, "needs_confirmation": serious}
+    return {
+        "at": at.isoformat(),
+        "changes": changes,
+        "needs_confirmation": serious,
+        "notes": _size_notes(changes, status, bool(data.get("planned"))),
+    }
+
+
+def _size_notes(changes, status, planned):
+    """Say when a move takes a batch over its size. Staff may still go ahead."""
+    batch = Batch.objects.filter(pk__in={c["batch_id"] for c in changes}).first()
+    if status not in STUDYING or batch is None or not batch.capacity:
+        return []
+    now = timezone.now()
+    placements = (
+        Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
+        if planned
+        else _current_placements(now)
+    )
+    there = set(placements.filter(batch=batch, status__in=STUDYING).values_list("student_id", flat=True))
+    coming = {c["student_id"] for c in changes} - there
+    total = len(there) + len(coming)
+    if not coming or total <= batch.capacity:
+        return []
+    return [f"Batch {batch.name} will have {total} of {batch.capacity} students."]
 
 
 @transaction.atomic
@@ -410,10 +436,14 @@ def replaced_since(placed, known, now):
 def _return_to(previous, now):
     """Where an undone student goes: the earlier batch, or its match once that academic year has ended."""
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    lab = previous.lab_group if previous.lab_group and not previous.lab_group.archived_at else None
+    if previous.batch.archived_at:
+        return None, None, None
     if previous.batch.period.starts <= day <= previous.batch.period.ends:
-        return previous.batch, previous.lab_group, previous.status
+        return previous.batch, lab, previous.status
     batch = (
-        Batch.objects.filter(
+        Batch.objects.open()
+        .filter(
             period__starts__lte=day,
             period__ends__gte=day,
             year_id=previous.batch.year_id,
@@ -423,7 +453,7 @@ def _return_to(previous, now):
         .first()
     )
     lab = (
-        batch.lab_groups.filter(name__iexact=previous.lab_group.name).first()
+        batch.lab_groups.open().filter(name__iexact=previous.lab_group.name).first()
         if batch and previous.lab_group
         else None
     )
@@ -486,6 +516,9 @@ def undo(actor, undo_id, operation_id, reason):
         previous = next((m for m in known if m.ends == placed.starts), None)
         plan = replaced.get(placed.student_id)
         if placed.starts > now:
+            if plan and plan.batch.archived_at:
+                skipped.append({"name": person(student), "why": f"{placement_label(plan.batch)} was removed"})
+                continue
             placed.cancelled_at, placed.cancelled_by = now, result
             changed[placed.pk] = placed
             if plan:
@@ -506,7 +539,8 @@ def undo(actor, undo_id, operation_id, reason):
                     returns[key] = _return_to(back, now)
                 batch, lab, status = returns[key]
                 if batch is None:
-                    why = f"no {placement_label(back.batch)} this year"
+                    where = placement_label(back.batch)
+                    why = f"{where} was removed" if back.batch.archived_at else f"no {where} this year"
                     skipped.append({"name": person(student), "why": why})
                     continue
                 created.append(
@@ -590,6 +624,7 @@ def _batches(period, placements):
             "id": batch.pk,
             "name": batch.name,
             "year": batch.year.number,
+            "capacity": batch.capacity,
             "students": studying.get((batch.pk, None), 0),
             "away": away.get(batch.pk, 0),
             "labs": [
@@ -597,9 +632,10 @@ def _batches(period, placements):
                 for lab in sorted(batch.lab_groups.all(), key=lambda lab: lab.name)
             ],
         }
-        for batch in Batch.objects.filter(period=period)
+        for batch in Batch.objects.open()
+        .filter(period=period)
         .select_related("year")
-        .prefetch_related("lab_groups")
+        .prefetch_related(with_labs())
         .order_by("year__number", "name")
     ]
 
@@ -615,7 +651,9 @@ def _period_row(period):
 
 def batch_directory(actor):
     """This year's batches, next year's once they exist, and the state of the year change."""
-    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
+    allowed = set(resolve(actor, scope=Scope.objects.get(pk=1))["permissions"])
+    if not allowed & {"roster.manage", "academic.manage"}:
+        raise PermissionDenied("Managing batches requires a college-wide permission.")
     from . import year_change
 
     now = timezone.now()
@@ -624,6 +662,9 @@ def batch_directory(actor):
     upcoming = AcademicPeriod.objects.filter(starts__gt=day).order_by("starts").first()
     planned = Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
     return {
+        "can_move": "roster.manage" in allowed,
+        "can_edit": "academic.manage" in allowed,
+        "years": list(StudyYear.objects.order_by("number").values_list("number", flat=True)),
         "period": _period_row(period) if period else None,
         "batches": _batches(period, _current_placements(now)) if period else [],
         "unplaced": _unplaced(now, period).count(),
