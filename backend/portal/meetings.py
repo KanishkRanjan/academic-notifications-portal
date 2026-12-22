@@ -11,15 +11,15 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
-from . import access, publishing, google_meet as google
+from . import access, audiences, google_meet as google
 from .academic_api import StrictInput
-from .models import Area, Meeting, Conference, AttendanceSession, GoogleIdentity, Organizer, MeetJob
+from .models import Meeting, Conference, AttendanceSession, GoogleIdentity, Organizer, MeetJob
 
 
 class CreateInput(StrictInput):
     operation = serializers.UUIDField()
     title = serializers.CharField(max_length=200)
-    area_id = serializers.IntegerField(min_value=1)
+    audience = serializers.ListField(child=serializers.CharField(max_length=80), allow_empty=True)
     starts = serializers.DateTimeField()
     mode = serializers.ChoiceField(choices=["link", "create", "associate"])
     join_uri = serializers.CharField(required=False, default="", max_length=200, allow_blank=True)
@@ -47,7 +47,7 @@ def member(user, meeting):
     return (
         meeting.audience.filter(pk=user.pk).exists()
         if meeting.audience_snapshotted
-        else user.pk in publishing.audience(meeting.area.scope)
+        else user.pk in audiences.recipients(meeting.audience_keys)
     )
 
 
@@ -66,15 +66,15 @@ def link(value):
 
 @transaction.atomic
 def create(user, values):
-    area = get_object_or_404(Area, pk=values["area_id"])
-    access.require(user, "meeting.create", area)
     access.lock_portal()
+    chosen = audiences.plan(user, "meeting", values["audience"])
+    area = chosen.area
     old = Meeting.objects.filter(operation=values["operation"]).first()
     uri = link(values["join_uri"]) if values["mode"] != "create" else ""
     if old:
         if (
-            (old.organizer_id, old.area_id, old.title, old.starts)
-            != (user.pk, area.pk, values["title"], values["starts"])
+            (old.organizer_id, old.audience_keys, old.title, old.starts)
+            != (user.pk, chosen.keys, values["title"], values["starts"])
             or old.creation_mode != values["mode"]
             or (values["mode"] != "create" and old.join_uri != uri)
         ):
@@ -88,6 +88,8 @@ def create(user, values):
         title=values["title"],
         starts=values["starts"],
         area=area,
+        audience_keys=chosen.keys,
+        audience_label=chosen.label,
         organizer=user,
         join_uri=uri,
         status="linked" if values["mode"] == "link" else "queued",
@@ -95,7 +97,7 @@ def create(user, values):
         creation_mode=values["mode"],
         audience_snapshotted=True,
     )
-    meeting.audience.set(publishing.audience(area.scope))
+    meeting.audience.set(audiences.recipients(chosen.keys))
     if values["mode"] != "link":
         if values["mode"] == "associate":
             access.require(user, "meeting.manage", area)
@@ -385,7 +387,7 @@ def report(user, conference):
     targets = (
         set(meeting.audience.values_list("pk", flat=True))
         if meeting.audience_snapshotted
-        else set(publishing.audience(meeting.area.scope))
+        else set(audiences.recipients(meeting.audience_keys))
     )
     for row in AttendanceSession.objects.filter(conference=conference):
         identity = identities.get(row.google_subject)
@@ -455,6 +457,7 @@ def listing(user):
                 "starts": meeting.starts.isoformat(),
                 "status": meeting.status,
                 "area_id": meeting.area_id,
+                "audience": meeting.audience_label,
                 "joinable": bool(meeting.join_uri),
                 "can_import": "meeting.attendance.import" in perms
                 and bool(meeting.space)

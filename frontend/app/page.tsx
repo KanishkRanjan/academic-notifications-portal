@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { Dialog, LoadError } from "../components/interaction";
 import { filterUpdates, UpdateFilters } from "../components/update-filters";
+import { AudiencePicker } from "../components/audience-picker";
 import { PostBody } from "../components/post-body";
 import {
   SavePolicyLibrary,
@@ -411,7 +412,7 @@ export default function Portal() {
       go(`${workspacePath(category, "published")}?edit=${start.post.id}`);
     } else if (start.type === "targeted") {
       go(
-        `${workspacePath(start.kind, "drafts")}?compose=targeted&area=${start.areaId}`,
+        `${workspacePath(start.kind, "drafts")}?compose=targeted&audience=${encodeURIComponent(start.audience)}`,
       );
     }
   }
@@ -2077,9 +2078,7 @@ function PollCreator({
   const [title, setTitle] = useState("");
   const [options, setOptions] = useState("");
   const [mode, setMode] = useState("identified");
-  const [area, setArea] = useState(
-    session?.areas.find((a) => a.permissions.includes("poll.manage"))?.id ?? 0,
-  );
+  const [audience, setAudience] = useState<string[]>([]);
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState("");
   return (
@@ -2098,7 +2097,7 @@ function PollCreator({
                 title,
                 options: options.split("\n"),
                 mode,
-                area_id: area,
+                audience,
                 deadline: new Date(deadline).toISOString(),
               });
               setOpen(false);
@@ -2133,21 +2132,7 @@ function PollCreator({
               </option>
             </select>
           </label>
-          <label className="field">
-            Audience
-            <select
-              value={area}
-              onChange={(e) => setArea(Number(e.target.value))}
-            >
-              {session?.areas
-                .filter((a) => a.permissions.includes("poll.manage"))
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {areaLabel(a)}
-                  </option>
-                ))}
-            </select>
-          </label>
+          <AudiencePicker kind="poll" value={audience} onChange={setAudience} />
           <label className="field">
             Closes at
             <input

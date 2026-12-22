@@ -12,12 +12,18 @@ owner = User.objects.get(username="owner")
 owner.set_password("rehearsal-owner-only-password")
 owner.save(update_fields=["password"])
 student = User.objects.get(username="student")
-area = Area.objects.get(name="General")
+area = Area.objects.get(name="General", scope_id=1)
 post = publishing.write_revision(
     owner,
     dict(area=area, kind="general", title="Restore rehearsal", body="Synthetic content", summary="Test"),
 )
-form = Form.objects.create(title="Restore rehearsal", area=area, author=owner)
+form = Form.objects.create(
+    title="Restore rehearsal",
+    area=area,
+    author=owner,
+    audience_keys=["college"],
+    audience_label="All students",
+)
 version = FormVersion.objects.create(
     form=form,
     number=1,

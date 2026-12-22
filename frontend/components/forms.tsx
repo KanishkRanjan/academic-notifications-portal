@@ -27,7 +27,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
-import { areaOptions, Picker, singleValue } from "./picker";
+import { AudiencePicker } from "./audience-picker";
 import { ResponseUpload } from "./uploads";
 
 const fieldLabels: Record<Field["type"], string> = {
@@ -295,11 +295,8 @@ export function FormBuilder({
   initial?: PortalForm;
   saved: (version: number) => void;
 }) {
-  const areas = session.areas.filter((a) =>
-    a.permissions.includes("form.manage"),
-  );
   const [title, setTitle] = useState(initial?.title ?? "Untitled form");
-  const [areaId, setAreaId] = useState(initial?.area_id ?? areas[0]?.id ?? 0);
+  const [audience, setAudience] = useState<string[]>([]);
   const [deadline, setDeadline] = useState(
     initial ? initial.deadline.slice(0, 16) : "",
   );
@@ -379,11 +376,11 @@ export function FormBuilder({
           Form title
           <input value={title} onChange={(e) => setTitle(e.target.value)} />
         </label>
-        <Picker
-          label="Audience"
-          nodes={areaOptions(areas)}
-          selected={singleValue(areaId)}
-          onChange={([id]) => setAreaId(Number(id))}
+        <AudiencePicker
+          kind="form"
+          value={audience}
+          onChange={setAudience}
+          fixed={initial?.audience}
         />
         <label className="field">
           Deadline
@@ -543,16 +540,17 @@ export function FormBuilder({
             setBusy(true);
             try {
               if (!deadline) throw new Error("Choose a deadline.");
+              if (!initial && !audience.length)
+                throw new Error("Choose who receives this form.");
               const result = await api(
                 "forms",
                 z.object({ id: z.number(), version_id: z.number() }),
                 {
                   title,
-                  area_id: areaId,
                   schema: { fields },
                   deadline: new Date(deadline).toISOString(),
                   editable,
-                  ...(initial ? { form_id: initial.id } : {}),
+                  ...(initial ? { form_id: initial.id } : { audience }),
                 },
               );
               saved(result.version_id);

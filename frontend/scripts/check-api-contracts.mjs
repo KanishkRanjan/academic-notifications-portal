@@ -38,6 +38,7 @@ const onboarding = await schemas("onboarding");
 const meetings = await schemas("meetings");
 const uploads = await schemas("uploads");
 const documents = await schemas("documents");
+const audiences = await schemas("audiences");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -131,6 +132,29 @@ if (roles.users[0] && roles.areas[0])
     `permissions?area=${roles.areas[0].id}&user=${roles.users[0].id}`,
     management.explainSchema,
   );
+for (const kind of [
+  "general",
+  "exam",
+  "policy",
+  "subject",
+  "timetable",
+  "form",
+  "poll",
+  "meeting",
+]) {
+  const tree = await request(
+    "audiences?kind=" + kind,
+    audiences.audienceNodeSchema.array(),
+  );
+  const first = tree.flatMap(function keyed(node) {
+    return node.key ? [node.key] : node.children.flatMap(keyed);
+  })[0];
+  if (first)
+    await request(
+      `audiences/count?kind=${kind}&key=${encodeURIComponent(first)}`,
+      audiences.audienceCountSchema,
+    );
+}
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 const imports = await request(
@@ -143,5 +167,5 @@ await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, forms, polls, document imports and calendar status.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
 );

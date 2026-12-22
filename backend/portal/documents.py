@@ -882,6 +882,7 @@ def _publish_seating(actor, document, active):
         {
             "area": area,
             "kind": "exam",
+            "audience_label": "Students seated in this plan",
             "title": f"Seating plan: {document.title}"[:200],
             "body": body,
             "summary": ("Updated seating plan" if document.replaces_id else "Exam seating plan")[:500],

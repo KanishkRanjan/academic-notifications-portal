@@ -14,6 +14,7 @@ export const meetingsSchema = z.array(
     starts: z.string(),
     status: z.string(),
     area_id: z.number(),
+    audience: z.string(),
     joinable: z.boolean(),
     can_import: z.boolean(),
     can_read: z.boolean(),

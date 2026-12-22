@@ -14,6 +14,7 @@ from portal.models import (
     Category,
     ContentItem,
     Form,
+    LabGroup,
     FormVersion,
     Membership,
     Poll,
@@ -23,8 +24,9 @@ from portal.models import (
     Scope,
     Student,
     StudyYear,
+    Subject,
 )
-from portal import publishing
+from portal import academic, audiences, publishing
 
 
 class Command(BaseCommand):
@@ -81,14 +83,32 @@ class Command(BaseCommand):
             year = StudyYear.objects.create(number=i)
             for name in ["A", "B", "C"]:
                 batch = Batch.objects.create(name=name, year=year, period=period)
-                Scope.objects.create(name=f"Year {i} · Batch {name}", batch=batch)
                 batches.append(batch)
-        for key, batch in [("student", batches[3]), ("student2", batches[4])]:
+        # The interactive demo adds lab groups, classmates and subjects so every audience picker has
+        # real choices. Test fixtures (--no-credentials) keep the small base data their tests expect.
+        showcase = not kwargs.get("no_credentials")
+        placements = [("student", batches[3], None), ("student2", batches[4], None)]
+        if showcase:
+            enigma = LabGroup.objects.create(batch=batches[3], name="Enigma")
+            lambda_lab = LabGroup.objects.create(batch=batches[3], name="Lambda")
+            placements[0] = ("student", batches[3], enigma)
+        for index in range(1, 13 if showcase else 1):
+            name = f"syn-student-{index:02d}"
+            users[name] = User.objects.create_user(
+                username=name,
+                first_name="Synthetic",
+                last_name=f"Student {index:02d}",
+                email=f"{name}@example.invalid",
+            )
+            batch = batches[3] if index <= 8 else batches[4]
+            lab = (enigma if index <= 4 else lambda_lab) if index <= 8 else None
+            placements.append((name, batch, lab))
+        for key, batch, lab in placements:
             student = Student.objects.create(
                 user=users[key], registration=f"DEMO-{key.upper()}", admission_cohort=cohort
             )
             Membership.objects.create(
-                student=student, batch=batch, starts=timezone.now() - timedelta(days=100)
+                student=student, batch=batch, lab_group=lab, starts=timezone.now() - timedelta(days=100)
             )
         categories = {}
         for name in ["General", "Academics", "Examinations", "Policies", "Timetable"]:
@@ -97,6 +117,33 @@ class Command(BaseCommand):
             )
             categories[name] = cat
             Area.objects.create(name=name, category=cat, scope=all_scope)
+        # Every year and batch gets its areas, exactly as Academic administration creates them.
+        for batch in batches:
+            academic.batch_areas(batch)
+        offerings = {}
+        if showcase:
+            subjects = {
+                code: Subject.objects.create(code=code, name=name)
+                for code, name in [
+                    ("CS201", "Data Structures"),
+                    ("CS205", "Systems Lab"),
+                    ("MA201", "Discrete Mathematics"),
+                ]
+            }
+            year2 = batches[3].year
+            offerings = {
+                "CS201": academic.create_offering(
+                    users["owner"],
+                    {"subject": subjects["CS201"], "period": period, "batches": [batches[3], batches[4]]},
+                ),
+                "CS205": academic.create_offering(
+                    users["owner"],
+                    {"subject": subjects["CS205"], "period": period, "labs": [enigma, lambda_lab]},
+                ),
+                "MA201": academic.create_offering(
+                    users["owner"], {"subject": subjects["MA201"], "period": period, "years": [year2]}
+                ),
+            }
         from portal.access import CAPABILITIES, GLOBAL_ONLY
 
         role = Role.objects.create(
@@ -154,17 +201,18 @@ class Command(BaseCommand):
             ),
         ]
         for kind, category, title, body, summary, ack in samples:
-            area = (
-                Area.objects.create(
-                    name=category, category=categories[category], scope=Scope.objects.get(batch=batches[3])
-                )
-                if kind == "timetable"
-                else Area.objects.get(category=categories[category], scope=all_scope)
-            )
+            if kind == "subject" and not offerings:
+                continue
+            if kind == "timetable":
+                audience = [f"batch:{batches[3].pk}"]
+            elif kind == "subject":
+                audience = [f"offering:{offerings['CS201'].pk}"]
+            else:
+                audience = ["college"]
             rev = publishing.write_revision(
                 users["publisher"],
                 {
-                    "area": area,
+                    "audience": audience,
                     "kind": kind,
                     "title": title,
                     "body": body,
@@ -196,8 +244,10 @@ class Command(BaseCommand):
         )
         form = Form.objects.create(
             title="Project checkpoint registration",
-            area=Area.objects.get(name="Academics"),
+            area=Area.objects.get(category=categories["Academics"], scope=all_scope),
             author=users["publisher"],
+            audience_keys=["college"],
+            audience_label="All students",
         )
         version = FormVersion.objects.create(
             form=form,
@@ -223,15 +273,17 @@ class Command(BaseCommand):
                 ]
             },
         )
-        version.audience.set([users["student"], users["student2"]])
+        version.audience.set(audiences.recipients(["college"]).keys())
         for mode, title in [
             ("identified", "Which workshop would help you most?"),
             ("anonymous", "How manageable is your current workload?"),
         ]:
             poll = Poll.objects.create(
                 title=title,
-                area=Area.objects.get(name="General"),
+                area=Area.objects.get(category=categories["General"], scope=all_scope),
                 author=users["publisher"],
+                audience_keys=["college"],
+                audience_label="All students",
                 mode=mode,
                 options=["Systems design", "Interview preparation", "Open-source contributions"]
                 if mode == "identified"
@@ -239,7 +291,7 @@ class Command(BaseCommand):
                 opened=True,
                 deadline=timezone.now() + timedelta(days=14),
             )
-            poll.audience.set([users["student"], users["student2"]])
+            poll.audience.set(audiences.recipients(["college"]).keys())
         if kwargs.get("no_credentials"):
             return
         path = settings.BASE_DIR.parent / ".runtime" / "demo-credentials.txt"

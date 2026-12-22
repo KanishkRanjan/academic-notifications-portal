@@ -73,7 +73,7 @@ class RosterCorrectionTests(TestCase):
         old_offering = self.offering(self.batch, "OLD")
         new_offering = self.offering(self.target, "NEW")
         Enrolment.objects.create(student=self.student, offering=old_offering, starts=self.original.starts)
-        area = Area.objects.get(name="General")
+        area = Area.objects.get(name="General", scope_id=1)
         notice = publishing.write_revision(
             self.owner,
             {

@@ -12,6 +12,14 @@ from portal import polls, publishing, roster, student_groups, account_recovery
 from portal.models import Membership, Batch, RosterCorrection, AccountMail, AuthRateLimit
 
 
+def audience(area_id):
+    """The audience keys of an area's scope, as the publishing API now expects."""
+    from portal.audiences import key_for_scope
+    from portal.models import Area
+
+    return [key_for_scope(Area.objects.get(pk=area_id).scope)]
+
+
 @override_settings(DEBUG=True)
 class PostgreSQLConcurrencyTests(TransactionTestCase):
     reset_sequences = True
@@ -44,7 +52,7 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         publishing.write_revision(
             User.objects.get(username="publisher"),
             {
-                "area": Area.objects.get(name="General"),
+                "area": Area.objects.get(name="General", scope_id=1),
                 "kind": "general",
                 "title": "Concurrent publication",
                 "body": "Concurrent body",
@@ -186,7 +194,7 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         values = {
             "operation": uuid.uuid4(),
             "title": "Concurrent meeting",
-            "area_id": Area.objects.get(name="General").pk,
+            "audience": ["college"],
             "starts": timezone.now(),
             "mode": "link",
             "join_uri": "https://meet.google.com/abc-defg-hij",

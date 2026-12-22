@@ -32,6 +32,14 @@ from portal import publishing, access, forms, polls, roster
 from s3_test_support import mock_upload_bucket
 
 
+def audience(area_id):
+    """The audience keys of an area's scope, as the publishing API now expects."""
+    from portal.audiences import key_for_scope
+    from portal.models import Area
+
+    return [key_for_scope(Area.objects.get(pk=area_id).scope)]
+
+
 @override_settings(DEBUG=True)
 class PortalTests(TestCase):
     @classmethod
@@ -51,7 +59,7 @@ class PortalTests(TestCase):
         self.student2 = User.objects.get(username="student2")
         self.policy = ContentItem.objects.get(kind="policy")
         self.rev = publishing.operative(self.policy)
-        self.area = Area.objects.get(name="General")
+        self.area = Area.objects.get(name="General", scope_id=1)
         self.global_scope = Scope.objects.get(pk=1)
 
     def client_for(self, user=None):
@@ -76,7 +84,8 @@ class PortalTests(TestCase):
     def test_public_read_is_current_only(self):
         c = Client()
         result = c.get("/api/public/posts").json()
-        self.assertEqual(len(result), 4)
+        # The test fixture has no subject offerings, so it seeds no subject update.
+        self.assertEqual(len(result), 3)
         policy = next(p for p in result if p["kind"] == "policy")
         self.assertEqual(policy["number"], 2)
         self.assertNotIn("recipients", policy)
@@ -87,9 +96,10 @@ class PortalTests(TestCase):
         guest = self.client_for()
         writer = self.client_for(self.publisher)
         exam_area = Area.objects.get(name="Examinations", scope=self.global_scope)
+        # A class card goes to exactly one batch, never college-wide.
         try_create = {
-            "kind": "general",
-            "area_id": exam_area.pk,
+            "kind": "timetable",
+            "audience": audience(exam_area.pk),
             "title": "Wrong destination",
             "body": "Details",
             "summary": "Update",
@@ -154,7 +164,7 @@ class PortalTests(TestCase):
         )
         publishing.transition(self.publisher, original, "publish")
         payload = {
-            "area_id": self.area.pk,
+            "audience": audience(self.area.pk),
             "kind": "general",
             "title": "Applications close tomorrow",
             "body": "Read the guide.",
@@ -172,12 +182,10 @@ class PortalTests(TestCase):
             400,
         )
         batch = Batch.objects.get(period__name="2026–27", year__number=2, name="A")
-        scoped = Area.objects.create(
-            name="General", scope=Scope.objects.get(batch=batch), category=self.area.category
-        )
+        scoped = Area.objects.get(scope=Scope.objects.get(batch=batch), category=self.area.category)
         self.assertEqual(
             staff.post(
-                "/api/posts", {**payload, "area_id": scoped.pk}, content_type="application/json"
+                "/api/posts", {**payload, "audience": audience(scoped.pk)}, content_type="application/json"
             ).status_code,
             400,
         )
@@ -202,9 +210,9 @@ class PortalTests(TestCase):
     def test_year_and_batch_announcements_use_scoped_permissions_and_recipients(self):
         batch = Membership.objects.get(student__user=self.student).batch
         batch_scope = Scope.objects.get(batch=batch)
-        year_scope = Scope.objects.create(name="Year 2", year=batch.year)
-        year_area = Area.objects.create(name="General", scope=year_scope, category=self.area.category)
-        batch_area = Area.objects.create(name="General", scope=batch_scope, category=self.area.category)
+        year_scope = Scope.objects.get(year=batch.year, batch=None, period=None, offering=None)
+        year_area = Area.objects.get(scope=year_scope, category=self.area.category)
+        batch_area = Area.objects.get(scope=batch_scope, category=self.area.category)
         staff = User.objects.create_user(username="announcement-batch-writer")
         role = Role.objects.create(
             name="Batch announcement publisher",
@@ -217,12 +225,12 @@ class PortalTests(TestCase):
         payload = {"kind": "general", "title": "Year or batch notice", "body": "Details", "summary": "Update"}
         self.assertEqual(
             client.post(
-                "/api/posts", {**payload, "area_id": year_area.pk}, content_type="application/json"
+                "/api/posts", {**payload, "audience": audience(year_area.pk)}, content_type="application/json"
             ).status_code,
             403,
         )
         response = client.post(
-            "/api/posts", {**payload, "area_id": batch_area.pk}, content_type="application/json"
+            "/api/posts", {**payload, "audience": audience(batch_area.pk)}, content_type="application/json"
         )
         self.assertEqual(response.status_code, 201)
         batch_revision = Revision.objects.get(pk=response.json()["revision_id"])
@@ -310,7 +318,7 @@ class PortalTests(TestCase):
     def test_category_selection_rejects_unknown_categories_and_unsupported_content(self):
         staff = self.client_for(self.owner)
         payload = {
-            "area_id": self.area.pk,
+            "audience": audience(self.area.pk),
             "kind": "general",
             "title": "Invalid topics",
             "body": "Body",
@@ -327,7 +335,7 @@ class PortalTests(TestCase):
         self.assertEqual(
             staff.post(
                 "/api/posts",
-                {**payload, "kind": "exam", "topics": ["clubs"]},
+                {**payload, "kind": "subject", "topics": ["clubs"]},
                 content_type="application/json",
             ).status_code,
             400,
@@ -439,7 +447,13 @@ class PortalTests(TestCase):
         c = self.client_for(self.student)
         response = c.post(
             "/api/posts",
-            {"area_id": self.area.pk, "title": "Bypass", "body": "No", "summary": "No", "kind": "general"},
+            {
+                "audience": audience(self.area.pk),
+                "title": "Bypass",
+                "body": "No",
+                "summary": "No",
+                "kind": "general",
+            },
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 403)
@@ -590,6 +604,7 @@ class PortalTests(TestCase):
         Meeting.objects.create(
             title="Private viva",
             area=self.area,
+            audience_keys=["college"],
             organizer=self.owner,
             starts=timezone.now(),
             join_uri="https://meet.google.com/abc-defg-hij",
@@ -785,7 +800,7 @@ class PortalTests(TestCase):
         c = self.client_for(self.owner)
         payload = {
             "form_id": version.form_id,
-            "area_id": version.form.area_id,
+            "audience": audience(version.form.area_id),
             "title": "Progress check",
             "schema": version.schema,
             "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
@@ -1073,14 +1088,14 @@ class PortalTests(TestCase):
         )
         c = self.client_for(staff)
         body = {
-            "area_id": self.area.pk,
+            "audience": audience(self.area.pk),
             "title": "Schedule update",
             "body": "Classes at 9 AM.",
             "summary": "Schedule",
             "kind": "timetable",
         }
         self.assertEqual(c.post("/api/posts", body, content_type="application/json").status_code, 400)
-        body["area_id"] = ContentItem.objects.get(kind="timetable").area_id
+        body["audience"] = audience(ContentItem.objects.get(kind="timetable").area_id)
         response = c.post("/api/posts", body, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         revision_id = response.json()["revision_id"]
@@ -1112,7 +1127,7 @@ class PortalTests(TestCase):
             "/api/forms",
             {
                 "form_id": version.form_id,
-                "area_id": version.form.area_id,
+                "audience": audience(version.form.area_id),
                 "title": new_title,
                 "schema": version.schema,
                 "deadline": version.deadline.isoformat(),

@@ -29,6 +29,14 @@ from portal.models import (
 )
 
 
+def audience(area_id):
+    """The audience keys of an area's scope, as the publishing API now expects."""
+    from portal.audiences import key_for_scope
+    from portal.models import Area
+
+    return [key_for_scope(Area.objects.get(pk=area_id).scope)]
+
+
 @override_settings(DEBUG=True)
 class AcademicAdministrationTests(TestCase):
     @classmethod
@@ -494,7 +502,7 @@ class AcademicAdministrationTests(TestCase):
             "body": "A revised policy.",
             "summary": "Clarify contribution records",
             "kind": "policy",
-            "area_id": item.area_id,
+            "audience": audience(item.area_id),
             "links": original["links"],
         }
         response = self.client.post("/api/posts", data, content_type="application/json")
@@ -507,10 +515,10 @@ class AcademicAdministrationTests(TestCase):
             ).status_code,
             400,
         )
-        other = Area.objects.exclude(pk=item.area_id).first()
+        other = Area.objects.exclude(scope=item.area.scope).exclude(scope__period__isnull=False).first()
         self.assertEqual(
             self.client.post(
-                "/api/posts", {**data, "area_id": other.pk}, content_type="application/json"
+                "/api/posts", {**data, "audience": audience(other.pk)}, content_type="application/json"
             ).status_code,
             400,
         )
@@ -559,7 +567,7 @@ class AcademicAdministrationTests(TestCase):
                     "title": "Blocked",
                     "body": "Blocked",
                     "summary": "Blocked",
-                    "area_id": item.area_id,
+                    "audience": audience(item.area_id),
                 },
                 content_type="application/json",
             ).status_code,
