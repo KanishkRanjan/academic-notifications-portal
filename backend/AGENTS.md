@@ -1,6 +1,6 @@
 # Django work
 
-Use `scripts/manage` from the repository root. PostgreSQL is required. Run `scripts/manage test backend/tests` and migration drift checks after domain changes.
+Use `scripts/manage` from the repository root. PostgreSQL is required. Run `scripts/manage test backend/tests` and migration drift checks after domain changes. During development keep the single regenerated `0001_initial.py` and no migration code; see the root `AGENTS.md`.
 
 `portal/access.py` owns authorization. Service functions enforce transaction and domain rules. `portal/api.py` is the HTTP boundary. Do not trust hidden frontend controls, client-supplied role lists, audience membership or form required flags.
 

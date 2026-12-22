@@ -70,7 +70,7 @@ scripts/agent claim groom --agent <name>   # branch groom/<timestamp> in the gro
 ## Shared-path merge rules
 
 - Keep shared edits minimal and close to your feature. Do not reformat or reorganize shared files.
-- **Migrations:** at most one new migration per task. Before you open the PR and again before it merges, rebase on `origin/main`. If `main` gained a migration, delete yours and run `scripts/manage makemigrations portal` again so it has the next number and the correct dependency. `scripts/agent check` rejects a number that already exists on `main`.
+- **Migrations:** while the portal is in development there is one migration, `0001_initial.py`, and no migration code (see `AGENTS.md`). A task that changes models deletes `0001_initial.py` and runs `scripts/manage makemigrations portal` to regenerate it. Before you open the PR, and again before it merges, merge `origin/main`. If `main` changed models too, take main's models plus yours, then regenerate `0001_initial.py` again; never hand-merge the generated file. After pulling a regenerated migration, rebuild your lane database with `scripts/manage seed_demo --reset`.
 - Merge PRs one at a time. After each merge, other open PRs rebase before they merge.
 - The owner reviews and merges. Agents do not merge their own PRs or force-push `main`.
 
