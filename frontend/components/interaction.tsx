@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 
@@ -88,13 +89,51 @@ export function SectionTabs<T extends string>({
   children: ReactNode;
 }) {
   const prefix = useId();
+  const strip = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<T | null>(null);
   const current = items.find((item) => item.id === selected) ?? items[0];
+  const names = items.map((item) => item.label).join();
+  // In a strip too narrow for every tab, the chosen one sits in the middle, also after the
+  // page is turned or the font arrives. Its edges fade where more tabs follow.
+  useLayoutEffect(() => {
+    const box = strip.current;
+    if (!box) return;
+    let width = 0;
+    const mark = () => {
+      const left = box.scrollLeft > 1;
+      const right = box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
+      if (left || right)
+        box.dataset.more = left && right ? "both" : left ? "left" : "right";
+      else delete box.dataset.more;
+    };
+    const centre = () => {
+      width = box.clientWidth;
+      const tab = box.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (tab)
+        box.scrollLeft =
+          tab.offsetLeft - box.offsetLeft - (width - tab.offsetWidth) / 2;
+      mark();
+    };
+    centre();
+    const watch = new ResizeObserver(() => {
+      if (box.clientWidth !== width) centre();
+    });
+    watch.observe(box);
+    box.addEventListener("scroll", mark, { passive: true });
+    let open = true;
+    void document.fonts.ready.then(() => open && centre());
+    return () => {
+      open = false;
+      watch.disconnect();
+      box.removeEventListener("scroll", mark);
+    };
+  }, [current?.id, names]);
   if (!current) return null;
 
   return (
     <>
       <div
+        ref={strip}
         className="admin-tabs"
         role="tablist"
         aria-label={label}
@@ -155,6 +194,74 @@ export function SectionTabs<T extends string>({
         </div>
       ))}
     </>
+  );
+}
+
+/** A page's name, one line of help, and what can be done from the top of it. */
+export function PageHeading({
+  title,
+  id,
+  help,
+  actions,
+}: {
+  title: ReactNode;
+  id?: string;
+  help?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="page-heading">
+      <div>
+        <h1 id={id}>{title}</h1>
+        {help && <p>{help}</p>}
+      </div>
+      {actions && <div className="page-heading-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/**
+ * The browser's file input with a readable face. Put it inside the field's label, or
+ * name it with aria-labelledby. `chosen` replaces the file names when the page keeps
+ * the file itself; `button` shows only the button, for a file that is sent at once.
+ */
+export function FileField({
+  chosen,
+  button,
+  onChange,
+  ...input
+}: Omit<ComponentProps<"input">, "type" | "className"> & {
+  chosen?: string;
+  button?: string;
+}) {
+  const [names, setNames] = useState("");
+  const shown = chosen ?? names;
+  const what = input.multiple ? "files" : "file";
+  return (
+    <span
+      className={`file-field${shown ? " chosen" : ""}${button ? " button-only" : ""}`}
+    >
+      <input
+        {...input}
+        type="file"
+        onChange={(event) => {
+          setNames(
+            Array.from(event.currentTarget.files ?? [], (f) => f.name).join(
+              ", ",
+            ),
+          );
+          onChange?.(event);
+        }}
+      />
+      <span className="button" aria-hidden="true">
+        {button ?? (shown ? `Change ${what}` : `Choose ${what}`)}
+      </span>
+      {!button && (
+        <span className="file-field-name" aria-hidden="true">
+          {shown || `No ${what} chosen`}
+        </span>
+      )}
+    </span>
   );
 }
 

@@ -9,7 +9,7 @@ import {
   errorMessage,
 } from "../lib/academic";
 import { updatePortalLocation, usePortalTab } from "../lib/portal-location";
-import { LoadError, SectionTabs } from "./interaction";
+import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { BatchesPage } from "./batches";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
@@ -17,6 +17,7 @@ import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 import { MinorAllocations } from "./student-groups";
 import { DocumentImports } from "./document-import";
 import { addTimetablePath } from "./timetables";
+import { moment } from "../lib/reports";
 
 const tabSchema = z.enum([
   "students",
@@ -117,11 +118,7 @@ export function AcademicAdmin({
   const current = tabs.find((item) => item.id === tab)?.id ?? tabs[0]?.id;
   return (
     <section>
-      <div className="page-heading">
-        <div>
-          <h1>Academic administration</h1>
-        </div>
-      </div>
+      <PageHeading title="Academic administration" />
       {current && (
         <SectionTabs
           label="Academic administration"
@@ -482,7 +479,7 @@ function AcademicStructure({
                     "Unavailable"
                   ) : (
                     <button
-                      className="button compact"
+                      className="button"
                       disabled={busy}
                       onClick={async () => {
                         setBusy(true);
@@ -942,13 +939,11 @@ function StudentAccounts({
                           </span>
                           <small>
                             {m.cancelled_at ? (
-                              `Planned for ${new Date(m.starts).toLocaleString()}; cancelled ${new Date(m.cancelled_at).toLocaleString()}`
+                              `Planned for ${moment(m.starts)}; cancelled ${moment(m.cancelled_at)}`
                             ) : (
                               <>
-                                {new Date(m.starts).toLocaleString()} to{" "}
-                                {m.ends
-                                  ? new Date(m.ends).toLocaleString()
-                                  : "ongoing"}
+                                {moment(m.starts)} to{" "}
+                                {m.ends ? moment(m.ends) : "ongoing"}
                               </>
                             )}
                           </small>

@@ -20,9 +20,10 @@ import {
   type CatalogueEntry,
   type RolesData,
 } from "../lib/management";
-import { Dialog, LoadError, SectionTabs } from "./interaction";
+import { Dialog, LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ScopeSection, scopeNodes, type Place } from "./audience-picker";
 import { Picker, groupedOptions, singleValue } from "./picker";
+import { moment } from "../lib/reports";
 
 type Role = RolesData["roles"][number];
 type Assignment = RolesData["assignments"][number];
@@ -81,17 +82,6 @@ function sameDraft(a: Draft, b: Draft) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function dateTimeLabel(value: string, timeZone?: string) {
-  return new Date(value).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone,
-  });
-}
-
 function zoneName(timeZone: string) {
   return (
     new Intl.DateTimeFormat("en-IN", { timeZone, timeZoneName: "short" })
@@ -139,16 +129,10 @@ export function RolesManager() {
 
   return (
     <section className="roles-page">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">PERMISSIONS</div>
-          <h1>Roles</h1>
-          <p>
-            Roles are bundles of permissions you name yourself. People can hold
-            several roles, each within an academic scope.
-          </p>
-        </div>
-      </div>
+      <PageHeading
+        title="Permissions"
+        help="Roles are bundles of permissions you name yourself. People can hold several roles, each within an academic scope."
+      />
       {error && !data && <LoadError message={error} retry={refresh} />}
       {data && (
         <SectionTabs
@@ -413,7 +397,7 @@ function RoleEditor({
         {role && role.can_edit && (
           <button
             type="button"
-            className="button compact danger-button"
+            className="button danger-button"
             disabled={role.members > 0}
             title={
               role.members > 0
@@ -534,7 +518,7 @@ function RoleEditor({
           <div className="unsaved-actions">
             <button
               type="button"
-              className="button compact"
+              className="button"
               onClick={() => {
                 setDraft(initial);
                 setMessage("");
@@ -544,7 +528,7 @@ function RoleEditor({
             </button>
             <button
               type="button"
-              className="button primary compact"
+              className="button primary"
               disabled={busy || !draft.name.trim() || !reason.trim()}
               onClick={() => void save()}
             >
@@ -765,7 +749,7 @@ function MembersPanel({
       {role.can_assign && (
         <button
           type="button"
-          className="button compact"
+          className="button"
           onClick={() => setAdding(true)}
         >
           <Plus size={14} aria-hidden /> Add member
@@ -1049,9 +1033,9 @@ function AssignmentTable({
                 <td>
                   {a.scope}
                   <div className="muted small nowrap">
-                    {dateTimeLabel(a.starts, data.time_zone)}
+                    {moment(a.starts, data.time_zone)}
                     {" – "}
-                    {a.ends ? dateTimeLabel(a.ends, data.time_zone) : "no end"}
+                    {a.ends ? moment(a.ends, data.time_zone) : "no end"}
                   </div>
                 </td>
                 <td>
@@ -1067,7 +1051,7 @@ function AssignmentTable({
                   {current && roles.get(a.role_id)?.can_assign && (
                     <button
                       type="button"
-                      className="button compact"
+                      className="button"
                       onClick={() => setRemoving(a)}
                     >
                       Remove
@@ -1146,7 +1130,7 @@ function PeopleTab({
         {data.can_assign && data.roles.some((r) => r.can_assign) && (
           <button
             type="button"
-            className="button compact"
+            className="button"
             onClick={() => setAdding(true)}
           >
             <Plus size={14} aria-hidden /> Add role to someone
@@ -1322,8 +1306,8 @@ function CheckerTab({ data }: { data: RolesData }) {
                   <li key={`${a.role}-${a.scope}-${a.starts}`}>
                     {a.role} · {a.scope}:{" "}
                     {a.status === "scheduled"
-                      ? `scheduled, starts ${dateTimeLabel(a.starts, data.time_zone)}`
-                      : `ended ${dateTimeLabel(a.ends ?? a.starts, data.time_zone)}`}
+                      ? `scheduled, starts ${moment(a.starts, data.time_zone)}`
+                      : `ended ${moment(a.ends ?? a.starts, data.time_zone)}`}
                   </li>
                 ))}
               </ul>
@@ -1420,7 +1404,7 @@ function ActivityTab({ data }: { data: RolesData }) {
         <tbody>
           {rows.map((row) => (
             <tr key={row.id}>
-              <td className="nowrap">{dateTimeLabel(row.at)}</td>
+              <td className="nowrap">{moment(row.at)}</td>
               <td>{row.actor}</td>
               <td>
                 <div>{ACTION_LABELS[row.action] ?? row.action}</div>

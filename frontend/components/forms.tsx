@@ -28,7 +28,9 @@ import {
 } from "../lib/api";
 
 import { AudiencePicker } from "./audience-picker";
+import { PageHeading } from "./interaction";
 import { ResponseUpload } from "./uploads";
+import { moment } from "../lib/reports";
 
 const fieldLabels: Record<Field["type"], string> = {
   text: "Short answer",
@@ -166,12 +168,6 @@ export function FormFields({
     </div>
   );
 }
-function momentLabel(value: string) {
-  return new Date(value).toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
 export function ResponseForm({
   form,
   done,
@@ -192,8 +188,7 @@ export function ResponseForm({
   const closed = new Date(form.deadline) < new Date();
   return (
     <section className="form-response">
-      <div className="eyebrow">FORM · VERSION {form.number}</div>
-      <h2>{form.title}</h2>
+      <h1>{form.title}</h1>
       <p className="muted">
         {form.audience} · Closes {dateLabel(form.deadline)}
       </p>
@@ -210,7 +205,7 @@ export function ResponseForm({
                 {form.submitted_at && form.submitted_at !== updated
                   ? "Last changed"
                   : "Recorded"}{" "}
-                {momentLabel(updated)}
+                {moment(updated)}
               </p>
             )}
           </div>
@@ -218,8 +213,8 @@ export function ResponseForm({
       ) : null}
       {receipt && form.editable && !closed && (
         <p className="muted">
-          You can change your answers until {momentLabel(form.deadline)}. Staff
-          see only your latest answers.
+          You can change your answers until {moment(form.deadline)}. Staff see
+          only your latest answers.
         </p>
       )}
       {!receipt || form.editable ? (
@@ -356,21 +351,16 @@ export function FormBuilder({
   }
   return (
     <section>
-      <div className="section-heading">
-        <div>
-          <div className="eyebrow">FORM STUDIO</div>
-          <h2>
-            {initial ? "Create the next version" : "Build a better way to ask."}
-          </h2>
-          <p className="muted">
-            Add fields, adjust the details, then publish to your audience.
-          </p>
-        </div>
-        <button className="button" onClick={() => setPreview((v) => !v)}>
-          <Eye size={16} />
-          {preview ? "Edit fields" : "Live preview"}
-        </button>
-      </div>
+      <PageHeading
+        title={initial ? "New version" : "New form"}
+        help="Add fields, adjust the details, then publish to your audience."
+        actions={
+          <button className="button" onClick={() => setPreview((v) => !v)}>
+            <Eye size={16} />
+            {preview ? "Edit fields" : "Live preview"}
+          </button>
+        }
+      />
       <div className="form-meta">
         <label className="field">
           Form title
@@ -448,7 +438,7 @@ export function FormBuilder({
                     className="field-select"
                     onClick={() => setSelected(f.id)}
                   >
-                    <span className="eyebrow">{fieldLabels[f.type]}</span>
+                    <span className="muted">{fieldLabels[f.type]}</span>
                     <strong>
                       {f.label}
                       {f.required ? " *" : ""}
@@ -457,6 +447,7 @@ export function FormBuilder({
                   </button>
                   <div className="field-actions">
                     <button
+                      className="icon-button"
                       aria-label={`Move ${f.label} up`}
                       disabled={index === 0}
                       onClick={() => move(f.id, index - 1)}
@@ -464,6 +455,7 @@ export function FormBuilder({
                       <ChevronUp size={16} />
                     </button>
                     <button
+                      className="icon-button"
                       aria-label={`Move ${f.label} down`}
                       disabled={index === fields.length - 1}
                       onClick={() => move(f.id, index + 1)}
@@ -471,6 +463,7 @@ export function FormBuilder({
                       <ChevronDown size={16} />
                     </button>
                     <button
+                      className="icon-button"
                       aria-label={`Delete ${f.label}`}
                       onClick={() => {
                         const tree = removeNode(orderedTree(), f.id);

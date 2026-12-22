@@ -501,7 +501,7 @@ function PostStudents({
                     {(r.groups.includes("missing") || r.exempt_reason) && (
                       <button
                         type="button"
-                        className="button compact"
+                        className="button"
                         onClick={() => {
                           setMessage("");
                           setExcusing(r);

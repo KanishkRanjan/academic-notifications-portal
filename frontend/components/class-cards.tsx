@@ -22,7 +22,7 @@ import {
   usePortalLocation,
   usePortalTab,
 } from "../lib/portal-location";
-import { LoadError, SectionTabs } from "./interaction";
+import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ClassDays, ClassItem, StaffNote } from "./my-schedule";
 import { addTimetablePath, changeTimetable } from "./timetables";
 
@@ -76,12 +76,11 @@ export function StaffClassCards({
   );
   return (
     <section className="class-cards" aria-labelledby="class-cards-heading">
-      <div className="page-heading">
-        <div>
-          <h1 id="class-cards-heading">Class cards</h1>
-          <p>Every batch’s classes, by week or for one day.</p>
-        </div>
-      </div>
+      <PageHeading
+        id="class-cards-heading"
+        title="Class cards"
+        help="Every batch’s classes, by week or for one day."
+      />
       <SectionTabs
         label="Class cards"
         items={[...views]}

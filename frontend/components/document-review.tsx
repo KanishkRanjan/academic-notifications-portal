@@ -11,14 +11,6 @@ const LEVEL_LABEL = { blocking: "Fix", warning: "Check", note: "Note" };
 export function message(err: unknown) {
   return err instanceof Error ? err.message : "Something went wrong.";
 }
-export function when(value: string) {
-  return new Date(value).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 /** One seating plan or timetable, kept current while its files are scanned and after every change. */
 export function useDocument<T extends { status: string }>(

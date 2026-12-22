@@ -277,7 +277,7 @@ export function Picker({
             )}
           </div>
           {multiple && (
-            <button type="button" className="button compact" onClick={close}>
+            <button type="button" className="button" onClick={close}>
               Done
             </button>
           )}

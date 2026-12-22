@@ -6,6 +6,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
 import { api } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
+import { FileField } from "./interaction";
+import { moment } from "../lib/reports";
 
 const personSchema = z.object({
   id: z.number(),
@@ -704,9 +706,10 @@ export function StudentGroupSetup({
               <span className="muted small">
                 Drop a CSV or Excel (.xlsx) file here, or choose a file.
               </span>
-              <input
-                type="file"
+              <FileField
                 accept=".csv,.xlsx"
+                chosen={file?.name ?? ""}
+                disabled={busy}
                 onChange={(event) => {
                   const selectedFile = event.currentTarget.files?.[0];
                   if (selectedFile) chooseRoster(selectedFile);
@@ -714,9 +717,11 @@ export function StudentGroupSetup({
                 }}
               />
             </label>
+            <span role="status" className="visually-hidden">
+              {file && `${file.name} chosen`}
+            </span>
             {file && (
               <div className="roster-upload-file">
-                <span role="status">{file.name}</span>
                 <button
                   type="button"
                   className="text-button"
@@ -814,11 +819,7 @@ export function StudentGroupSetup({
           ) : (
             <>
               <p>
-                Placements take effect{" "}
-                {new Date(preview.at).toLocaleString("en-GB", {
-                  timeZone: data.time_zone,
-                })}
-                .
+                Placements take effect {moment(preview.at, data.time_zone)}.
               </p>
               <ul>
                 {preview.batches.map((batch) => (
@@ -922,7 +923,7 @@ function MinorGroupFields({
           </label>
           <button
             type="button"
-            className="button compact"
+            className="button"
             aria-label={`Remove group ${index + 1}`}
             onClick={() =>
               setGroups(groups.filter((_, position) => position !== index))
@@ -934,7 +935,7 @@ function MinorGroupFields({
       ))}
       <button
         type="button"
-        className="button compact"
+        className="button"
         disabled={groups.length >= 20}
         onClick={() => setGroups([...groups, ""])}
       >
