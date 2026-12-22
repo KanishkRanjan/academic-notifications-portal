@@ -24,6 +24,8 @@ dev = [
     "pytest-django>=4.10",
     "moto[s3]>=5.1,<6",
     "reportlab>=4.2,<5",
+    # Local AWS profiles that sign in with `aws login` need awscrt. Deployments use an execution role.
+    "botocore[crt]>=1.40,<2",
 ]
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"

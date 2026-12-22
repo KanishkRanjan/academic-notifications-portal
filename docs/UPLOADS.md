@@ -8,6 +8,18 @@ Set `UPLOAD_S3_BUCKET` to a private general purpose bucket and `UPLOAD_S3_REGION
 
 Enable S3 Block Public Access, bucket owner enforced object ownership, and default server-side encryption. Use HTTPS and scope permissions to the bucket's `uploads/*` objects. The web service needs `s3:PutObject` and `s3:GetObject`, plus `s3:DeleteObject` for failed-write cleanup. The scanner needs `s3:GetObject`. Use S3 versioning and a retention policy that covers the age of your database backups. S3 charges for storage and requests, and transfer charges depend on where the portal runs. [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/)
 
+On a developer's machine, a profile that signs in with `aws login` also needs the `awscrt` package. `scripts/bootstrap` installs it with the development dependencies. The deployed image leaves it out, so use an execution role there.
+
+If people see "File storage is unavailable", read the server log. The line names the upload and the kind of error, and leaves out private details:
+
+| Log line ends with | Likely cause |
+| --- | --- |
+| `MissingDependencyException` | `awscrt` is not installed. Run `uv sync --locked`. |
+| `NoCredentialsError`, or a name starting with `Login` | Nobody is signed in to AWS, or the sign-in ended. Sign in again. |
+| `ClientError AccessDenied` | The signed-in identity may not use this bucket. |
+| `ClientError NoSuchBucket` | Wrong bucket name. |
+| `EndpointConnectionError` or a name ending in `TimeoutError` | No connection to AWS. |
+
 With no bucket configured, upload requests return an explicit error. Files previously written to disk are unavailable through the new storage path and must be uploaded again if needed.
 
 ## Configure and operate the scanner
