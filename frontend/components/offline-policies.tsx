@@ -67,7 +67,9 @@ export function SavePolicyLibrary({ offline }: { offline: boolean }) {
       >
         {save.kind === "saving" ? "Saving…" : "Save policy library"}
       </button>
-      <a href="/offline-policies.html">Saved policies</a>
+      <a className="text-button" href="/offline-policies.html">
+        Saved policies
+      </a>
       {save.kind === "saved" && (
         <p role="status">
           {save.count} {save.count === 1 ? "policy" : "policies"} saved on this

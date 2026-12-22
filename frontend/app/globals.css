@@ -14,6 +14,8 @@
   box-sizing: border-box;
 }
 body {
+  /* A word too long for its box breaks; every other word stays whole. */
+  overflow-wrap: break-word;
   margin: 0;
   background: var(--canvas);
   color: var(--ink);
@@ -751,6 +753,13 @@ main {
   align-items: center;
   gap: 4px;
 }
+/* Names, audiences and categories come from people, so they may be long. */
+.post-foot span,
+.section-heading h2,
+.policy-category-card span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .ack-pending {
   color: var(--warning-700);
 }
@@ -810,7 +819,7 @@ main {
 }
 .empty {
   text-align: center;
-  padding: 24px 0;
+  padding: 32px 16px;
   color: var(--muted);
   display: flex;
   flex-direction: column;
@@ -826,10 +835,9 @@ main {
 }
 .detail-container {
   max-width: 850px;
-  margin: auto;
 }
 .back {
-  margin-bottom: 24px;
+  margin-bottom: 16px;
 }
 .detail-panel h1 {
   font-size: var(--text-28);
@@ -1169,7 +1177,7 @@ main {
 }
 .form-response {
   max-width: 750px;
-  margin: 24px auto;
+  margin-bottom: 24px;
 }
 .form-response > .muted {
   font-size: var(--text-14);
@@ -1290,8 +1298,8 @@ main {
 }
 .response-card > .badge {
   position: absolute;
-  right: 20px;
-  top: 25px;
+  right: 16px;
+  top: 24px;
 }
 .response-card h3 {
   font-size: var(--text-18);
@@ -1320,12 +1328,16 @@ main {
   gap: 16px;
   margin-top: 24px;
 }
+.poll-card {
+  display: flex;
+  flex-direction: column;
+}
 .poll-card h3 {
-  margin: 16px 0 8px;
+  margin: 8px 0;
   font-size: var(--text-18);
 }
 .poll-card .muted {
-  margin-bottom: 24px;
+  margin-bottom: 16px;
 }
 .poll-option {
   display: flex;
@@ -1335,20 +1347,26 @@ main {
   border-radius: 8px;
   padding: 12px;
   font-size: var(--text-14);
-  margin: 8px 0;
+  margin: 0 0 8px;
 }
 .poll-option.chosen {
   border-color: var(--brand-200);
   background: var(--brand-0);
 }
+.poll-option span {
+  min-width: 0;
+}
 .poll-option b {
   margin-left: auto;
+  flex-shrink: 0;
   color: var(--muted);
 }
 .poll-footer {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-top: 24px;
+  margin-top: auto;
+  padding-top: 16px;
 }
 .poll-creator {
   margin-bottom: 24px;
@@ -1547,8 +1565,19 @@ td small {
   grid-template-columns: 1fr 70px 70px;
   align-items: center;
   gap: 16px;
-  padding: 24px 16px;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 16px;
+  min-height: 64px;
+}
+.preference-row + .preference-row {
+  border-top: 1px solid var(--line);
+}
+.preference-row > :not(:first-child) {
+  text-align: center;
+}
+.preference-row > label {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
 }
 .preference-row strong {
   font-size: var(--text-14);
@@ -1558,9 +1587,18 @@ td small {
   font-size: var(--text-14);
   margin-top: 4px;
 }
+.preference-saved {
+  margin-top: 12px;
+  font-size: var(--text-14);
+}
 .preference-header {
+  min-height: 0;
   font-size: var(--text-12);
+  font-weight: 650;
   color: var(--muted);
+}
+.preference-header strong {
+  font-size: inherit;
 }
 .modal {
   position: fixed;
@@ -1595,36 +1633,16 @@ body:has(dialog[open]) {
 .modal > :not(.modal-close) + h2 {
   margin-top: 16px;
 }
-.modal > .muted {
+.modal form {
+  margin-top: 16px;
+}
+.modal > .muted,
+.modal form > .muted {
   font-size: var(--text-14);
   margin-bottom: 24px;
 }
 .full-width {
   width: 100%;
-}
-.sign-in-state {
-  text-align: center;
-  max-width: 630px;
-  margin: 64px auto;
-  padding: 48px;
-}
-.sign-in-state h1 {
-  font-size: var(--text-28);
-  margin: 24px 0 16px;
-}
-.sign-in-state p {
-  font-size: var(--text-14);
-  color: var(--muted);
-  margin-bottom: 24px;
-}
-.large-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 65px;
-  height: 65px;
-  background: var(--brand-0);
-  border-radius: 12px;
-  color: var(--muted);
 }
 .upload-area {
   display: flex;
@@ -1826,10 +1844,6 @@ pre {
   }
   .content-grid {
     gap: 16px;
-  }
-  .sign-in-state {
-    padding: 32px 16px;
-    margin: 24px auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2392,6 +2406,14 @@ pre {
   gap: 12px;
   margin: 16px 0;
 }
+.meeting-card h3 {
+  font-size: var(--text-18);
+}
+.meeting-card > p {
+  margin-top: 4px;
+  font-size: var(--text-14);
+  color: var(--muted);
+}
 .meeting-conference {
   border-top: 1px solid var(--border);
   padding-top: 16px;
@@ -2475,7 +2497,6 @@ pre {
   flex-basis: 100%;
   margin: 0;
 }
-.policy-offline-controls a,
 .policy-offline-status a {
   color: var(--brand-700);
   text-underline-offset: 3px;
@@ -2998,7 +3019,8 @@ pre {
 }
 .announcement-dates {
   display: grid;
-  justify-items: start;
+  justify-items: end;
+  text-align: right;
   gap: 8px;
   max-width: 16rem;
   color: var(--muted);
@@ -3038,6 +3060,8 @@ pre {
   }
   .announcement-dates {
     max-width: 100%;
+    justify-items: start;
+    text-align: left;
   }
 }
 .updates-filter-panel .update-filter-type {
@@ -3090,6 +3114,15 @@ pre {
 }
 .policy-category-card > span svg {
   flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .policy-category-card {
+    padding: 12px;
+  }
+  .policy-category-card > span {
+    gap: 4px;
+    font-size: var(--text-14);
+  }
 }
 .policy-category-back {
   display: inline-flex;
@@ -3888,7 +3921,7 @@ dialog .document-editor-grid + .field {
 }
 .my-seats {
   list-style: none;
-  margin: 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -3920,7 +3953,7 @@ dialog .document-editor-grid + .field {
 }
 .my-day li {
   display: grid;
-  grid-template-columns: 110px 1fr auto;
+  grid-template-columns: 110px minmax(0, 1fr) auto;
   gap: 12px;
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -3964,7 +3997,7 @@ dialog .document-editor-grid + .field {
 }
 @media (max-width: 600px) {
   .my-day li {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
   .class-note {
@@ -4325,13 +4358,6 @@ dialog .document-editor-grid + .field {
   margin: 0;
   white-space: pre-line;
   overflow-wrap: anywhere;
-}
-.reminder-badge {
-  background: var(--warning-0);
-  color: var(--warning-700);
-}
-.announcement-row .reminder-badge {
-  margin-bottom: 8px;
 }
 .reminder-note {
   font-weight: 550;

@@ -39,7 +39,7 @@ export function PasswordDialog({
         <KeyRound />
       </span>
       <h2 id="password-heading">
-        {required ? "Make this account yours." : "Change your password."}
+        {required ? "Choose your own password" : "Change password"}
       </h2>
       <p className="muted">
         {required

@@ -1352,7 +1352,7 @@ export function Preferences({
     <section>
       <PageHeading
         title="Preferences"
-        help="Optional updates follow your choices. Required notifications always appear in your inbox."
+        help="Choose where optional notifications reach you. Required ones always reach your inbox and email."
         actions={
           <button className="button" onClick={changePassword}>
             Change password
@@ -1374,33 +1374,36 @@ export function Preferences({
             <div className="preference-row" key={cat.id}>
               <div>
                 <strong>{cat.name}</strong>
-                <small className="muted">
-                  {cat.notification_rule === "forced"
-                    ? "Required notifications override preferences"
-                    : "Your optional notification preferences"}
-                </small>
+                {cat.notification_rule === "forced" && (
+                  <small className="muted">
+                    Always sent to your inbox and email
+                  </small>
+                )}
               </div>
-              <input
-                aria-label={`${cat.name} inbox`}
-                type="checkbox"
-                checked={pref.inbox}
-                onChange={(e) => void update(cat.id, "inbox", e.target.checked)}
-              />
-              <input
-                aria-label={`${cat.name} email`}
-                type="checkbox"
-                checked={pref.email}
-                onChange={(e) => void update(cat.id, "email", e.target.checked)}
-              />
+              {(["inbox", "email"] as const).map((key) => (
+                <label key={key}>
+                  <input
+                    aria-label={`${cat.name} ${key}`}
+                    type="checkbox"
+                    checked={pref[key]}
+                    onChange={(e) => void update(cat.id, key, e.target.checked)}
+                  />
+                </label>
+              ))}
             </div>
           );
         })}
       </div>
-      <p className="notice">
-        Email transport: {session.integrations.email}. Inbox settings do not
-        affect public visibility.
-      </p>
-      {message && <p role="status">{message}</p>}
+      {session.user?.category === "management" && (
+        <p className="fine-print">
+          How this portal sends email: {session.integrations.email}.
+        </p>
+      )}
+      {message && (
+        <p role="status" className="preference-saved">
+          {message}
+        </p>
+      )}
     </section>
   );
 }
