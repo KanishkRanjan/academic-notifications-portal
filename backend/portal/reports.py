@@ -1,0 +1,1114 @@
+"""Who opened, acted on or missed a published post, and what may explain it.
+
+Every report, download, exemption and reminder goes through `Viewer`. A person with the report
+permission on a post's own area sees all its recipients. Anyone else sees only recipients whose batch
+at publication is one where their role allows reports for that type of post. Forms and polls keep
+their own permissions and are never opened by batch.
+
+An open is recorded only while signed in, and posts can be read without signing in. Nothing here may
+call a missing open "unread".
+"""
+
+import csv
+import datetime
+import io
+import json
+from collections import Counter
+from statistics import median
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Count, Max, Q
+from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+
+from . import access, audiences, documents, polls, view_analytics
+from .models import (
+    AcademicPeriod,
+    Area,
+    Batch,
+    ContentItem,
+    FormVersion,
+    GuestViewDaily,
+    IdentifiedAnswer,
+    Membership,
+    Outbox,
+    Participation,
+    Poll,
+    Preference,
+    Recipient,
+    Reminder,
+    Revision,
+    Student,
+    Submission,
+    SubmissionRevision,
+    Upload,
+)
+from .roster import current_membership
+
+EVERYONE = None  # a scope with no batch limit
+ATTENTION_LIMIT = 10
+
+
+def zone():
+    return ZoneInfo(settings.ACADEMIC_TIME_ZONE)
+
+
+def local_day(moment):
+    return moment.astimezone(zone()).date()
+
+
+def visible_from(revision):
+    """When recipients could first open this version."""
+    return max(revision.published_at or revision.effective_at, revision.effective_at)
+
+
+def mandatory(revision):
+    return revision.mandatory or revision.resolved_rule == "forced"
+
+
+def important(revision):
+    return bool(revision.acknowledgement or revision.deadline or mandatory(revision))
+
+
+# One definition of "missing", as a query for totals and as a function for a single row. The tests
+# compare the two for every state.
+NEEDS = Q(revision__acknowledgement=True)
+DONE = Q(revision__acknowledgement=True, acknowledged_at__isnull=False) | Q(
+    revision__acknowledgement=False, opened_at__isnull=False
+)
+TODO = Q(revision__acknowledgement=True, acknowledged_at=None, exempt_reason="")
+MISSING = TODO | Q(revision__acknowledgement=False, opened_at=None, exempt_reason="")
+
+
+def overdue(now):
+    return TODO & Q(revision__deadline__lt=now)
+
+
+def counts(now):
+    return {
+        "sent": Count("pk"),
+        "opened": Count("pk", filter=Q(opened_at__isnull=False)),
+        "done": Count("pk", filter=DONE),
+        "missing": Count("pk", filter=MISSING),
+        "required": Count("pk", filter=TODO | (NEEDS & Q(acknowledged_at__isnull=False))),
+        "confirmed": Count("pk", filter=NEEDS & Q(acknowledged_at__isnull=False)),
+        "todo": Count("pk", filter=TODO),
+        "overdue": Count("pk", filter=overdue(now)),
+    }
+
+
+def groups(recipient, revision, now):
+    """Every list this recipient belongs to. `all` is implied."""
+    done = recipient.acknowledged_at if revision.acknowledgement else recipient.opened_at
+    late = revision.acknowledgement and revision.deadline
+    if done:
+        found = ["done"]
+        if late and done > revision.deadline:
+            found.append("late")
+        return found
+    if recipient.exempt_reason:
+        return ["excused"]
+    found = ["missing", "opened_not_done" if recipient.opened_at else "not_opened"]
+    if late and revision.deadline < now:
+        found.append("late")
+    return found
+
+
+GROUPS = {"all", "missing", "not_opened", "opened_not_done", "late", "done", "excused"}
+
+
+def batch_label(batch):
+    return f"Year {batch.year.number} · {batch.name}" if batch else "No batch"
+
+
+def person(user):
+    student = getattr(user, "student", None)
+    return {
+        "user_id": user.pk,
+        "name": user.get_full_name() or user.username,
+        "username": user.username,
+        "registration": student.registration if student else "",
+    }
+
+
+class Viewer:
+    """What one person may see, resolved once for any number of posts."""
+
+    def __init__(self, user):
+        self.user, self.now = user, timezone.now()
+        self.resolver = access.Resolver(user, self.now)
+        self._areas = None
+        self._batches = {}
+
+    def areas(self):
+        if self._areas is None:
+            self._areas = list(
+                Area.objects.select_related("scope__batch", "scope__offering", "category").order_by("pk")
+            )
+        return self._areas
+
+    def require_any(self):
+        """Refuse people without a report permission anywhere, instead of showing them empty lists."""
+        if not any(
+            self.resolver.content_allowed("reports", area, kind)
+            for area in self.areas()
+            for kind in access.CONTENT_KINDS
+        ):
+            raise PermissionDenied("You do not have permission to see reports.")
+
+    def batches(self, action, kind):
+        """Batches where this person holds the permission for this type of post."""
+        if (action, kind) not in self._batches:
+            self._batches[action, kind] = frozenset(
+                area.scope.batch_id
+                for area in self.areas()
+                if area.scope.batch_id
+                and not area.scope.offering_id
+                and area.category.name == audiences.CATEGORY[kind]
+                and self.resolver.content_allowed(action, area, kind)
+            )
+        return self._batches[action, kind]
+
+    def scope(self, revision, action="reports"):
+        """EVERYONE, or the batches whose recipients this person may act on. Empty means none."""
+        item = revision.item
+        if self.resolver.content_allowed(action, item.area, item.kind):
+            return EVERYONE
+        return self.batches(action, item.kind)
+
+    def covers(self, revision, batch_id, action="reports"):
+        scope = self.scope(revision, action)
+        return scope is EVERYONE or batch_id in scope
+
+    def recipients(self, revisions, action="reports"):
+        """Every recipient of these versions this person may see, in one query."""
+        everyone, limited = [], {}
+        for revision in revisions:
+            scope = self.scope(revision, action)
+            if scope is EVERYONE:
+                everyone.append(revision.pk)
+            elif scope:
+                limited.setdefault(scope, []).append(revision.pk)
+        allowed = Q(revision__in=everyone)
+        for scope, ids in limited.items():
+            allowed |= Q(revision__in=ids, batch__in=scope)
+        return Recipient.objects.filter(allowed)
+
+    def require(self, recipient, action="reports"):
+        if not self.covers(recipient.revision, recipient.batch_id, action):
+            raise PermissionDenied("This student is outside your reporting permissions.")
+
+
+REPORT_FIELDS = ("item__area__scope__batch", "item__area__scope__offering", "item__area__category", "author")
+
+
+def current_versions(now):
+    """The version students see now, for every post that has not been withdrawn."""
+    return list(
+        Revision.objects.filter(state="published", effective_at__lte=now, item__withdrawn=False)
+        .select_related(*REPORT_FIELDS)
+        .defer("body")
+        .order_by("item_id", "-effective_at", "-number")
+        .distinct("item_id")
+    )
+
+
+# --- filters -------------------------------------------------------------------------------------
+
+
+def _whole(value, message):
+    if not value:
+        return None
+    if not str(value).isdecimal():
+        raise ValidationError(message)
+    return int(value)
+
+
+def filters(params):
+    since = params.get("since") or "year"
+    if since not in {"7", "30", "year", "all"}:
+        raise ValidationError("Choose a period from the list.")
+    kind = params.get("kind") or None
+    if kind and kind not in access.CONTENT_KINDS:
+        raise ValidationError("Choose a type of post from the list.")
+    return {
+        "since": since,
+        "kind": kind,
+        "batch": _whole(params.get("batch"), "Choose a batch from the list."),
+    }
+
+
+def _since(value, now):
+    if value == "all":
+        return None
+    if value == "year":
+        today = local_day(now)
+        period = AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).first()
+        if period is None:
+            return None
+        return datetime.datetime.combine(period.starts, datetime.time(), tzinfo=zone())
+    return now - datetime.timedelta(days=int(value))
+
+
+def _matching(viewer, chosen, action="reports"):
+    """The current versions inside the filters, and their visible recipients."""
+    start = _since(chosen["since"], viewer.now)
+    revisions = [
+        r
+        for r in current_versions(viewer.now)
+        if (not chosen["kind"] or r.item.kind == chosen["kind"])
+        and (start is None or visible_from(r) >= start)
+    ]
+    rows = viewer.recipients(revisions, action)
+    if chosen["batch"]:
+        rows = rows.filter(batch=chosen["batch"])
+    return revisions, rows
+
+
+def choices(viewer, params=None):
+    """Batches and types of post this person has any report for, for the filter lists."""
+    revisions = current_versions(viewer.now)
+    found = {
+        (row["batch"], row["revision__item__kind"])
+        for row in viewer.recipients(revisions).values("batch", "revision__item__kind").distinct()
+    }
+    batches = Batch.objects.filter(pk__in={b for b, _ in found if b}).select_related("year", "period")
+    kinds = {kind for _, kind in found}
+    return {
+        "batches": [
+            {"id": b.pk, "label": batch_label(b), "period": b.period.name}
+            for b in batches.order_by("-period__starts", "year__number", "name")
+        ],
+        "kinds": [
+            {"id": kind, "label": label} for kind, label in access.CONTENT_KINDS.items() if kind in kinds
+        ],
+    }
+
+
+# --- posts ---------------------------------------------------------------------------------------
+
+
+def _post_row(revision, count, viewer):
+    return {
+        "id": revision.item_id,
+        "revision_id": revision.pk,
+        "number": revision.number,
+        "title": revision.title,
+        "kind": revision.item.kind,
+        "audience": revision.item.audience_label,
+        "visible_from": visible_from(revision).isoformat(),
+        "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "acknowledgement": revision.acknowledgement,
+        "important": important(revision),
+        "own_batches_only": viewer.scope(revision) is not EVERYONE,
+        **{key: count[key] for key in ("sent", "opened", "done", "missing", "overdue")},
+    }
+
+
+def _post_rows(viewer, revisions, rows):
+    totals = {
+        row["revision"]: row for row in rows.order_by().values("revision").annotate(**counts(viewer.now))
+    }
+    return [_post_row(r, totals[r.pk], viewer) for r in revisions if r.pk in totals]
+
+
+def posts(viewer, params):
+    found = _post_rows(viewer, *_matching(viewer, filters(params)))
+    return sorted(found, key=lambda row: row["visible_from"], reverse=True)
+
+
+def _urgency(row):
+    """Overdue first, then the nearest deadline, then the most students missing."""
+    return (
+        not row["overdue"],
+        -row["overdue"],
+        row["deadline"] is None or not row["acknowledgement"],
+        row["deadline"] or "",
+        -row["missing"],
+    )
+
+
+def overview(viewer, params):
+    revisions, rows = _matching(viewer, filters(params))
+    found = _post_rows(viewer, revisions, rows)
+    attention = sorted((r for r in found if r["important"] and r["missing"]), key=_urgency)
+    by_batch = {row["batch"]: row for row in rows.order_by().values("batch").annotate(**counts(viewer.now))}
+    named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
+    behind = [row for row in _student_rows(rows, viewer.now) if row["todo"]]
+    behind.sort(key=lambda r: (-r["overdue"], -r["todo"], r["name"]))
+    return {
+        "totals": {
+            "posts": len(found),
+            "important": len([r for r in found if r["important"]]),
+            "attention": len(attention),
+            **{key: sum(r[key] for r in found) for key in ("sent", "opened", "missing", "overdue")},
+        },
+        "attention": attention[:ATTENTION_LIMIT],
+        "batches": [
+            {
+                "id": batch.pk,
+                "label": batch_label(batch),
+                **{k: by_batch[batch.pk][k] for k in ("sent", "opened", "required", "confirmed", "overdue")},
+            }
+            for batch in named.order_by("year__number", "name")
+        ],
+        "students": behind[:ATTENTION_LIMIT],
+        "students_behind": len(behind),
+    }
+
+
+def _state(revision, current, now):
+    if revision.item.withdrawn:
+        return "withdrawn"
+    if revision.effective_at > now:
+        return "upcoming"
+    return "current" if current and current.pk == revision.pk else "replaced"
+
+
+def _reason(recipient, email, seen, revision):
+    """A possible explanation for a missing open, from facts the portal already holds."""
+    user, shown = recipient.user, visible_from(revision)
+    if recipient.opened_at:
+        return "Opened it, but has not confirmed it"
+    if user.last_login is None:
+        return "Has never signed in"
+    if email == "failed":
+        return "The email could not be delivered"
+    if seen is None or seen < shown:
+        return "Has not signed in since it was posted"
+    if email == "off":
+        return "Has turned off emails for these posts"
+    return "Has used the portal since, without opening it"
+
+
+def _emails(revision, recipients):
+    """The publication email's state for each recipient. `off` means none was asked for."""
+    sent = dict(
+        Outbox.objects.filter(recipient__in=recipients, reason="publication").values_list(
+            "recipient_id", "status"
+        )
+    )
+    return {r.pk: sent.get(r.pk, "off") for r in recipients}
+
+
+def wants_email(revision, user_ids):
+    """Users who receive email about this post: all when it is mandatory, else as each one chose."""
+    ids = set(user_ids)
+    if not mandatory(revision):
+        ids -= set(
+            Preference.objects.filter(
+                category=revision.item.area.category_id, email=False, user__in=ids
+            ).values_list("user_id", flat=True)
+        )
+    return ids
+
+
+def _timeline(revision, recipients, now):
+    """Opens since publication, by hour for the first two days and by day after that."""
+    start = visible_from(revision).astimezone(zone())
+    opens = sorted(max(r.opened_at.astimezone(zone()), start) for r in recipients if r.opened_at)
+    hourly = now - start <= datetime.timedelta(days=2)
+    if hourly:
+        step, first = datetime.timedelta(hours=1), start.replace(minute=0, second=0, microsecond=0)
+    else:
+        step, first = datetime.timedelta(days=1), start.replace(hour=0, minute=0, second=0, microsecond=0)
+    limit = 48 if hourly else 60
+    points, edge, index = [], first, 0
+    while edge <= now and len(points) < limit:
+        before = index
+        while index < len(opens) and opens[index] < edge + step:
+            index += 1
+        points.append({"at": edge.isoformat(), "opened": index - before, "total": index})
+        edge += step
+    return {"unit": "hour" if hourly else "day", "points": points, "later": len(opens) - index}
+
+
+def _reminders(revision, visible):
+    """Reminders about this version, counting only the recipients this person may see."""
+    found = []
+    for reminder in (
+        revision.reminders.select_related("sent_by").prefetch_related("recipients").order_by("at")
+    ):
+        reached = [visible[r.pk] for r in reminder.recipients.all() if r.pk in visible]
+        if not reached:
+            continue
+        found.append(
+            {
+                "id": reminder.pk,
+                "at": reminder.at.isoformat(),
+                "kind": reminder.kind,
+                "by": (reminder.sent_by.get_full_name() or reminder.sent_by.username)
+                if reminder.sent_by
+                else None,
+                "note": reminder.note,
+                "students": len(reached),
+                "opened_after": len([r for r in reached if r.opened_at and r.opened_at > reminder.at]),
+                "done_after": len(
+                    [r for r in reached if r.acknowledged_at and r.acknowledged_at > reminder.at]
+                ),
+            }
+        )
+    return found
+
+
+def reminded(recipients):
+    """When each recipient was last reminded about their post."""
+    return dict(
+        Reminder.recipients.through.objects.filter(recipient__in=recipients)
+        .values_list("recipient_id")
+        .annotate(Max("reminder__at"))
+    )
+
+
+def _recipient_rows(viewer, revision, state, action="reports"):
+    recipients = list(
+        viewer.recipients([revision], action)
+        .select_related("user__student", "batch__year")
+        .order_by("batch__year__number", "batch__name", "user__first_name", "user__last_name", "pk")
+    )
+    now = viewer.now
+    waiting = {r.user_id for r in recipients if not r.opened_at and "missing" in groups(r, revision, now)}
+    seen = {
+        row["user"]: row["last"]
+        for row in Recipient.objects.filter(user__in=waiting).values("user").annotate(last=Max("opened_at"))
+    }
+    emails, last = _emails(revision, recipients), reminded(recipients)
+    by_email = wants_email(revision, [r.user_id for r in recipients])
+    may_remind = viewer.scope(revision, "publish")
+    rows = []
+    for r in recipients:
+        lists = groups(r, revision, now)
+        missing = "missing" in lists
+        active = [moment for moment in (r.user.last_login, seen.get(r.user_id)) if moment]
+        blocked = None
+        if missing and state == "current":
+            if not r.user.is_active:
+                blocked = "The account is not active"
+            elif not r.inbox and not (r.user_id in by_email and r.user.email):
+                blocked = "Has turned off these notices"
+            elif r.pk in last and local_day(last[r.pk]) == local_day(now):
+                blocked = "Already reminded today"
+        rows.append(
+            {
+                "id": r.pk,
+                **person(r.user),
+                "batch_id": r.batch_id,
+                "batch": batch_label(r.batch),
+                "opened_at": r.opened_at.isoformat() if r.opened_at else None,
+                "acknowledged_at": r.acknowledged_at.isoformat() if r.acknowledged_at else None,
+                "exempt_reason": r.exempt_reason,
+                "groups": lists,
+                "email": emails[r.pk],
+                "reason": _reason(r, emails[r.pk], max(active, default=None), revision) if missing else None,
+                "reminded_at": last[r.pk].isoformat() if r.pk in last else None,
+                "can_remind": missing
+                and state == "current"
+                and blocked is None
+                and (may_remind is EVERYONE or r.batch_id in may_remind),
+                "blocked": blocked,
+            }
+        )
+    return recipients, rows
+
+
+def _version(viewer, item_id, version, action="reports"):
+    item = get_object_or_404(ContentItem, pk=item_id)
+    published = list(
+        item.revisions.filter(state="published").select_related(*REPORT_FIELDS).order_by("-number")
+    )
+    live = [r for r in published if r.effective_at <= viewer.now]
+    current = max(live, key=lambda r: (r.effective_at, r.number), default=None)
+    chosen = next((r for r in published if r.pk == version), None) if version else current or None
+    if chosen is None and not version and published:
+        chosen = published[0]
+    if chosen is None:
+        raise Http404
+    if viewer.scope(chosen, action) == frozenset():
+        raise PermissionDenied(f"Missing permission for {item.kind}: {action}.")
+    return chosen, published, current
+
+
+def post(viewer, item_id, params):
+    version = _whole(params.get("version"), "Choose a version from the list.")
+    revision, published, current = _version(viewer, item_id, version)
+    state = _state(revision, current, viewer.now)
+    recipients, rows = _recipient_rows(viewer, revision, state)
+    everyone = viewer.scope(revision) is EVERYONE
+    if not rows and not everyone:
+        raise PermissionDenied("None of your students received this post.")
+    totals = Counter(name for row in rows for name in row["groups"])
+    batches = {}
+    for r, row in zip(recipients, rows):
+        entry = batches.setdefault(
+            r.batch_id,
+            {"id": r.batch_id, "label": row["batch"], "sent": 0, "opened": 0, "done": 0, "missing": 0},
+        )
+        entry["sent"] += 1
+        entry["opened"] += bool(r.opened_at)
+        entry["done"] += "done" in row["groups"]
+        entry["missing"] += "missing" in row["groups"]
+    waits = [
+        max(r.opened_at - visible_from(revision), datetime.timedelta()) for r in recipients if r.opened_at
+    ]
+    may_remind = viewer.scope(revision, "publish")
+    return {
+        "id": revision.item_id,
+        "revision_id": revision.pk,
+        "number": revision.number,
+        "title": revision.title,
+        "kind": revision.item.kind,
+        "audience": revision.item.audience_label,
+        "author": revision.author.get_full_name() or revision.author.username,
+        "visible_from": visible_from(revision).isoformat(),
+        "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "acknowledgement": revision.acknowledgement,
+        "mandatory": mandatory(revision),
+        "state": state,
+        "versions": [
+            {"revision_id": r.pk, "number": r.number, "state": _state(r, current, viewer.now)}
+            for r in published
+            if viewer.scope(r) != frozenset()
+        ],
+        "own_batches_only": not everyone,
+        "can_export": viewer.scope(revision, "export") != frozenset(),
+        "can_remind": state == "current" and may_remind != frozenset(),
+        "totals": {
+            "sent": len(rows),
+            "opened": len(waits),
+            **{key: totals[key] for key in sorted(GROUPS - {"all"})},
+        },
+        "typical_seconds": round(median(w.total_seconds() for w in waits)) if waits else None,
+        "timeline": _timeline(revision, recipients, viewer.now),
+        "reminders": _reminders(revision, {r.pk: r for r in recipients}),
+        "batches": list(batches.values()),
+        "recipients": rows,
+        # Signed-out views cover the whole post, so they are not shown for one batch.
+        "guest_views": view_analytics.report(revision) if everyone else None,
+    }
+
+
+# --- students ------------------------------------------------------------------------------------
+
+
+def _student_rows(rows, now):
+    """One row per student over these recipients, with a fixed number of queries."""
+    totals = {row["user"]: row for row in rows.order_by().values("user").annotate(**counts(now))}
+    batches = dict(
+        rows.order_by("user", "-revision__published_at", "-pk").distinct("user").values_list("user", "batch")
+    )
+    named = {
+        b.pk: batch_label(b)
+        for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related("year")
+    }
+    return [
+        {
+            **person(user),
+            "batch_id": batches[user.pk],
+            "batch": named.get(batches[user.pk], "No batch"),
+            "last_login": user.last_login.isoformat() if user.last_login else None,
+            **{k: totals[user.pk][k] for k in ("sent", "opened", "missing", "todo", "overdue")},
+        }
+        for user in User.objects.filter(pk__in=list(totals)).select_related("student")
+    ]
+
+
+def students(viewer, params, action="reports"):
+    _, rows = _matching(viewer, filters(params), action)
+    found = _student_rows(rows, viewer.now)
+    found.sort(key=lambda r: (-r["overdue"], -r["todo"], -r["missing"], r["name"], r["user_id"]))
+    return found
+
+
+def student(viewer, user_id):
+    """Everything one student received, with what they are missing first."""
+    revisions = current_versions(viewer.now)
+    rows = list(viewer.recipients(revisions).filter(user=user_id).select_related("batch__year"))
+    by_revision = {r.pk: r for r in revisions}
+    forms_due = _asked(viewer, user_id)
+    if not rows and not forms_due:
+        raise PermissionDenied("No authorized recipient records for this account.")
+    last = reminded(rows)
+    found = []
+    for r in rows:
+        revision = by_revision[r.revision_id]
+        found.append(
+            {
+                "id": r.pk,
+                "item_id": revision.item_id,
+                "title": revision.title,
+                "kind": revision.item.kind,
+                "important": important(revision),
+                "acknowledgement": revision.acknowledgement,
+                "visible_from": visible_from(revision).isoformat(),
+                "deadline": revision.deadline.isoformat() if revision.deadline else None,
+                "opened_at": r.opened_at.isoformat() if r.opened_at else None,
+                "acknowledged_at": r.acknowledged_at.isoformat() if r.acknowledged_at else None,
+                "exempt_reason": r.exempt_reason,
+                "reminded_at": last[r.pk].isoformat() if r.pk in last else None,
+                "groups": groups(r, revision, viewer.now),
+            }
+        )
+    found.sort(key=lambda row: row["visible_from"], reverse=True)
+    found.sort(
+        key=lambda row: (
+            "missing" not in row["groups"],
+            "late" not in row["groups"],
+            not row["acknowledgement"],
+            not row["important"],
+        )
+    )
+    user = User.objects.select_related("student").get(pk=user_id)
+    newest = max(rows, key=lambda r: (by_revision[r.revision_id].published_at, r.pk), default=None)
+    return {
+        **person(user),
+        "batch": batch_label(newest.batch if newest else None),
+        "last_login": user.last_login.isoformat() if user.last_login else None,
+        "posts": found,
+        "forms": forms_due,
+    }
+
+
+# --- forms and polls -----------------------------------------------------------------------------
+
+
+def _form_versions(viewer):
+    """Published form versions whose responses this person may read, newest first."""
+    versions = list(
+        FormVersion.objects.filter(published=True)
+        .select_related("form__area__scope__batch", "form__area__scope__offering", "form__area__category")
+        .order_by("-deadline", "-pk")
+    )
+    return [v for v in versions if viewer.resolver.allows("form.responses", v.form.area)]
+
+
+def _polls(viewer):
+    found = Poll.objects.select_related("area__scope__batch", "area__scope__offering", "area__category")
+    return [
+        p for p in found.order_by("-deadline", "-pk") if viewer.resolver.allows("poll.participation", p.area)
+    ]
+
+
+def _per(through, field, ids):
+    return dict(
+        through.objects.filter(**{f"{field}__in": ids}).values_list(field).annotate(Count("pk")).order_by()
+    )
+
+
+def forms(viewer):
+    """Every form and poll this person may report on, with how many finished."""
+    versions, voted = _form_versions(viewer), _polls(viewer)
+    asked = _per(FormVersion.audience.through, "formversion_id", [v.pk for v in versions])
+    answered = _per(Submission, "version_id", [v.pk for v in versions])
+    eligible = _per(Poll.audience.through, "poll_id", [p.pk for p in voted])
+    took_part = _per(Participation, "poll_id", [p.pk for p in voted])
+    newest = {}
+    for v in versions:
+        newest[v.form_id] = max(newest.get(v.form_id, 0), v.number)
+    return {
+        "forms": [
+            {
+                "id": v.pk,
+                "title": v.title or v.form.title,
+                "number": v.number,
+                "replaced": newest[v.form_id] != v.number,
+                "audience": v.form.audience_label,
+                "deadline": v.deadline.isoformat(),
+                "open": v.deadline > viewer.now,
+                "asked": asked.get(v.pk, 0),
+                "finished": answered.get(v.pk, 0),
+            }
+            for v in versions
+        ],
+        "polls": [
+            {
+                "id": p.pk,
+                "title": p.title,
+                "mode": p.mode,
+                "audience": p.audience_label,
+                "deadline": p.deadline.isoformat(),
+                "open": p.opened and p.deadline > viewer.now,
+                "asked": eligible.get(p.pk, 0),
+                "finished": took_part.get(p.pk, 0),
+            }
+            for p in voted
+            if p.opened or p.pk in eligible
+        ],
+    }
+
+
+def _asked(viewer, user_id):
+    """The forms and polls one student was asked to answer. Never when they voted."""
+    versions = {v.pk: v for v in _form_versions(viewer)}
+    voted = {p.pk: p for p in _polls(viewer)}
+    form_ids = FormVersion.audience.through.objects.filter(
+        user_id=user_id, formversion_id__in=versions
+    ).values_list("formversion_id", flat=True)
+    poll_ids = Poll.audience.through.objects.filter(user_id=user_id, poll_id__in=voted).values_list(
+        "poll_id", flat=True
+    )
+    answered = set(
+        Submission.objects.filter(user=user_id, version__in=versions).values_list("version_id", flat=True)
+    )
+    took_part = set(
+        Participation.objects.filter(user=user_id, poll__in=voted).values_list("poll_id", flat=True)
+    )
+    newest = {}
+    for v in versions.values():
+        newest[v.form_id] = max(newest.get(v.form_id, 0), v.number)
+    found = [
+        {
+            "type": "form",
+            "id": pk,
+            "title": versions[pk].title or versions[pk].form.title,
+            "deadline": versions[pk].deadline.isoformat(),
+            "closed": versions[pk].deadline <= viewer.now,
+            "finished": pk in answered,
+        }
+        for pk in form_ids
+        if pk in answered or newest[versions[pk].form_id] == versions[pk].number
+    ] + [
+        {
+            "type": "poll",
+            "id": pk,
+            "title": voted[pk].title,
+            "deadline": voted[pk].deadline.isoformat(),
+            "closed": voted[pk].deadline <= viewer.now,
+            "finished": pk in took_part,
+        }
+        for pk in poll_ids
+    ]
+    return sorted(found, key=lambda row: (row["finished"], row["deadline"]))
+
+
+def _people(users, deadline, now):
+    """People with the batch they were in at the deadline, or today while it is still open."""
+    at = min(deadline, now)
+    placed = {}
+    for membership in (
+        Membership.objects.filter(student__user__in=users, starts__lte=at, cancelled_at=None)
+        .filter(Q(ends__isnull=True) | Q(ends__gt=at))
+        .select_related("student", "batch__year")
+        .order_by("starts", "pk")
+    ):
+        placed[membership.student.user_id] = membership.batch
+    found = []
+    for user in users:
+        batch = placed.get(user.pk)
+        found.append({**person(user), "batch_id": batch.pk if batch else None, "batch": batch_label(batch)})
+    return sorted(found, key=lambda p: (p["batch"], p["name"], p["user_id"]))
+
+
+def _empty(field, value):
+    return value is None or value == "" or value == [] or (field["type"] == "checkbox" and value is False)
+
+
+def _question(field, answers):
+    """How one question was answered. `blank` counts submitted responses that left it empty."""
+    given = [a.get(field["id"]) for a in answers]
+    given = [value for value in given if not _empty(field, value)]
+    row = {
+        "id": field["id"],
+        "label": field["label"],
+        "type": field["type"],
+        "required": bool(field.get("required")),
+        "answered": len(given),
+        "blank": len(answers) - len(given),
+        "options": [],
+        "range": None,
+    }
+    if field["type"] in {"select", "radio", "multi"}:
+        picked = Counter(x for value in given for x in (value if isinstance(value, list) else [value]))
+        row["options"] = [{"label": option, "count": picked[option]} for option in field["options"]]
+    elif field["type"] in {"number", "date"} and given:
+        average = sum(given) / len(given) if field["type"] == "number" else None
+        row["range"] = {
+            "lowest": str(min(given)),
+            "highest": str(max(given)),
+            "average": f"{average:.1f}" if average is not None else None,
+        }
+    return row
+
+
+def form(viewer, version_id):
+    version = get_object_or_404(
+        FormVersion.objects.select_related(
+            "form__area__scope__batch", "form__area__scope__offering", "form__area__category"
+        ),
+        pk=version_id,
+        published=True,
+    )
+    if not viewer.resolver.allows("form.responses", version.form.area):
+        raise PermissionDenied("Missing permission: form.responses.")
+    saved = {}
+    for row in (
+        SubmissionRevision.objects.filter(submission__version=version)
+        .order_by("at", "pk")
+        .values("submission__user_id", "at", "data")
+    ):
+        entry = saved.setdefault(row["submission__user_id"], {"first": row["at"]})
+        entry.update(last=row["at"], data=row["data"])
+    fields = version.schema["fields"]
+    uploads = {
+        str(u.pk): {"id": str(u.pk), "filename": u.filename, "scan": u.scan}
+        for u in Upload.objects.filter(submission__version=version)
+    }
+    users = list(version.audience.select_related("student"))
+    people = _people(users, version.deadline, viewer.now)
+    for row in people:
+        entry = saved.get(row["user_id"])
+        row["finished"] = entry is not None
+        row["submitted_at"] = entry["first"].isoformat() if entry else None
+        row["edited_at"] = entry["last"].isoformat() if entry and entry["last"] != entry["first"] else None
+        row["answers"] = (
+            [
+                uploads.get(entry["data"].get(f["id"]))
+                if f["type"] == "upload"
+                else None
+                if _empty(f, entry["data"].get(f["id"]))
+                else entry["data"][f["id"]]
+                for f in fields
+            ]
+            if entry
+            else None
+        )
+    return {
+        "id": version.pk,
+        "title": version.title or version.form.title,
+        "number": version.number,
+        "audience": version.form.audience_label,
+        "deadline": version.deadline.isoformat(),
+        "open": version.deadline > viewer.now,
+        "can_export": viewer.resolver.allows("form.export", version.form.area),
+        "questions": [_question(f, [e["data"] for e in saved.values()]) for f in fields],
+        "people": people,
+    }
+
+
+def poll(viewer, poll_id):
+    found = get_object_or_404(
+        Poll.objects.select_related("area__scope__batch", "area__scope__offering", "area__category"),
+        pk=poll_id,
+    )
+    if not viewer.resolver.allows("poll.participation", found.area):
+        raise PermissionDenied("Missing permission: poll.participation.")
+    voters = set(found.participation_set.values_list("user_id", flat=True))
+    sees_answers = viewer.resolver.allows("poll.answers", found.area)
+    picked = (
+        dict(
+            IdentifiedAnswer.objects.filter(participation__poll=found).values_list(
+                "participation__user_id", "choice"
+            )
+        )
+        if sees_answers and found.mode == "identified"
+        else {}
+    )
+    people = _people(list(found.audience.select_related("student")), found.deadline, viewer.now)
+    for row in people:
+        # Participation has no time on purpose: it could be matched with an anonymous answer.
+        row["finished"] = row["user_id"] in voters
+        row["choice"] = picked.get(row["user_id"])
+    return {
+        "id": found.pk,
+        "title": found.title,
+        "mode": found.mode,
+        "options": found.options,
+        "audience": found.audience_label,
+        "deadline": found.deadline.isoformat(),
+        "open": found.opened and found.deadline > viewer.now,
+        "can_export": viewer.resolver.allows("poll.export", found.area),
+        "results": polls.aggregate(found) if sees_answers else None,
+        "people": people,
+    }
+
+
+# --- downloads -----------------------------------------------------------------------------------
+
+
+def safe_csv(rows, name="report"):
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    for row in rows:
+        writer.writerow(
+            ["'" + str(v) if str(v).lstrip().startswith(("=", "+", "-", "@")) else str(v) for v in row]
+        )
+    response = HttpResponse(stream.getvalue(), content_type="text/csv")
+    response["Content-Disposition"] = f'attachment; filename="{name}.csv"'
+    return response
+
+
+def _when(value):
+    """A stored time, written in the college's timezone."""
+    if not value:
+        return ""
+    if isinstance(value, str):
+        value = datetime.datetime.fromisoformat(value)
+    return value.astimezone(zone()).strftime("%Y-%m-%d %H:%M")
+
+
+def _download(viewer, what, target, rows, details=None):
+    access.audit(viewer.user, "report.export", target, what, details)
+    return safe_csv(rows, what.lower().replace(" ", "-"))
+
+
+def export_post(viewer, revision_id, params):
+    revision = get_object_or_404(Revision, pk=revision_id, state="published")
+    revision, _, current = _version(viewer, revision.item_id, revision.pk, "export")
+    wanted, batch = params.get("show") or "all", _whole(params.get("batch"), "Choose a batch from the list.")
+    if wanted not in GROUPS:
+        raise ValidationError("Choose a list to download.")
+    term = (params.get("q") or "").strip().lower()[:100]
+    _, rows = _recipient_rows(viewer, revision, _state(revision, current, viewer.now), "export")
+    rows = [
+        r
+        for r in rows
+        if (wanted == "all" or wanted in r["groups"])
+        and (batch is None or r["batch_id"] == batch)
+        and (not term or term in f"{r['name']} {r['username']} {r['registration']}".lower())
+    ]
+    names = {"done": "Done", "excused": "Excused", "missing": "Missing"}
+    table = [
+        ["Name", "Username", "Roll number", "Batch", "Status", "Late", "Opened while signed in"]
+        + ["Confirmed", "Excused because", "Possible reason", "Email", "Last reminded"]
+    ]
+    for r in rows:
+        table.append(
+            [
+                r["name"],
+                r["username"],
+                r["registration"],
+                r["batch"],
+                names[r["groups"][0]],
+                "Yes" if "late" in r["groups"] else "",
+                _when(r["opened_at"]),
+                _when(r["acknowledged_at"]),
+                r["exempt_reason"],
+                r["reason"] or "",
+                r["email"],
+                _when(r["reminded_at"]),
+            ]
+        )
+    return _download(viewer, "Post report", revision.pk, table, {"show": wanted, "students": len(rows)})
+
+
+def export_students(viewer, params):
+    rows = students(viewer, params, "export")
+    if not rows:
+        raise PermissionDenied("You cannot download a student report.")
+    table = [["Name", "Username", "Roll number", "Batch", "Received", "Opened while signed in"]]
+    table[0] += ["Not opened or not done", "Still to do", "Overdue", "Last sign-in"]
+    for r in rows:
+        table.append(
+            [r["name"], r["username"], r["registration"], r["batch"], r["sent"], r["opened"]]
+            + [r["missing"], r["todo"], r["overdue"], _when(r["last_login"])]
+        )
+    return _download(viewer, "Student report", "students", table, {"students": len(rows)})
+
+
+def export_views(viewer, revision_id):
+    revision = get_object_or_404(Revision, pk=revision_id)
+    access.require_content(viewer.user, "export", revision.item.area, revision.item.kind)
+    rows = [["Revision", "UTC date", "Signed-out detail views"]] + [
+        [revision.number, b.day.isoformat(), b.views]
+        for b in GuestViewDaily.objects.filter(revision=revision).order_by("day")
+    ]
+    return _download(viewer, "Signed-out views", revision.pk, rows)
+
+
+def export_form(viewer, version_id):
+    version = get_object_or_404(FormVersion, pk=version_id)
+    access.require(viewer.user, "form.export", version.form.area)
+    rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
+    for s in (
+        version.submission_set.select_related("user").prefetch_related("revisions").order_by("user__username")
+    ):
+        revisions = sorted(s.revisions.all(), key=lambda r: (r.at, r.pk))
+        edited = revisions[-1].at.isoformat() if len(revisions) > 1 else ""
+        rows.append(
+            [s.user.username, s.pk, revisions[0].at.isoformat(), edited, json.dumps(revisions[-1].data)]
+        )
+    return _download(viewer, "Form responses", version.pk, rows)
+
+
+def export_poll(viewer, poll_id):
+    found = get_object_or_404(Poll, pk=poll_id)
+    access.require(viewer.user, "poll.export", found.area)
+    # Anonymous exports contain participation only, never answer-level records.
+    voters = set(found.participation_set.values_list("user_id", flat=True))
+    people = _people(list(found.audience.select_related("student")), found.deadline, viewer.now)
+    rows = [["Name", "Username", "Roll number", "Batch", "Participated"]] + [
+        [p["name"], p["username"], p["registration"], p["batch"], "Yes" if p["user_id"] in voters else "No"]
+        for p in people
+    ]
+    return _download(viewer, "Poll participation", found.pk, rows)
+
+
+# --- routes --------------------------------------------------------------------------------------
+
+
+def _number(value):
+    if not value.isdecimal():
+        raise ValidationError("Use a numeric record ID.")
+    return int(value)
+
+
+def open_class_card(user, week):
+    """Seeing the class card opens the post that announced that week's timetable to this student."""
+    try:
+        start = datetime.date.fromisoformat(week)
+    except (TypeError, ValueError) as error:
+        raise ValidationError("Choose a week.") from error
+    student = Student.objects.filter(user=user).first()
+    membership = student and current_membership(student, timezone.now())
+    if not membership:
+        return
+    batch = membership.batch_id
+    shown = documents.Shown(start, start + datetime.timedelta(days=6), [batch]).all(batch)
+    if not shown:
+        return
+    notice = (
+        Recipient.objects.filter(
+            user=user,
+            batch=batch,
+            revision__documents=shown[0].document_id,
+            revision__state="published",
+            revision__effective_at__lte=timezone.now(),
+        )
+        .order_by("-revision__number")
+        .first()
+    )
+    if notice:
+        Recipient.objects.filter(pk=notice.pk, opened_at=None).update(opened_at=timezone.now())
+
+
+def read(request, parts):
+    """GET /api/reports/…"""
+    viewer, params = Viewer(request.user), request.query_params
+    lists = {"choices": choices, "overview": overview, "posts": posts, "students": students}
+    if len(parts) == 1 and parts[0] in lists:
+        viewer.require_any()
+        return lists[parts[0]](viewer, params)
+    if parts == ["forms"]:
+        return forms(viewer)
+    if len(parts) == 2 and parts[0] == "posts":
+        return post(viewer, _number(parts[1]), params)
+    one = {"students": student, "forms": form, "polls": poll}
+    if len(parts) == 2 and parts[0] in one:
+        return one[parts[0]](viewer, _number(parts[1]))
+    raise Http404
+
+
+def download(request, parts):
+    """GET /api/export/…"""
+    viewer, params = Viewer(request.user), request.query_params
+    if parts == ["students"]:
+        return export_students(viewer, params)
+    if len(parts) == 2 and parts[0] == "content":
+        return export_post(viewer, _number(parts[1]), params)
+    one = {"views": export_views, "form": export_form, "poll": export_poll}
+    if len(parts) == 2 and parts[0] in one:
+        return one[parts[0]](viewer, _number(parts[1]))
+    raise Http404

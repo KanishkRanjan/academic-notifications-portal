@@ -28,7 +28,10 @@ async function schemas(name) {
     },
   });
   const file = path.join(output, name + ".mjs");
-  await fs.writeFile(file, compiled.outputText);
+  await fs.writeFile(
+    file,
+    compiled.outputText.replace(/from "\.\/(\w+)"/g, 'from "./$1.mjs"'),
+  );
   return import(pathToFileURL(file).href);
 }
 const client = await schemas("api");
@@ -39,6 +42,7 @@ const meetings = await schemas("meetings");
 const uploads = await schemas("uploads");
 const documents = await schemas("documents");
 const audiences = await schemas("audiences");
+const reporting = await schemas("reports");
 const cookies = new Map();
 let csrf = "";
 async function request(route, schema, body) {
@@ -149,19 +153,24 @@ if (year.draft?.groups[0])
     academic.yearStudentsSchema,
   );
 const controls = await request("management", management.managementSchema);
-const reports = await request("reports", management.reportsSchema);
-const people = new Set();
-for (const report of reports) {
-  const detail = await request(
-    "reports/content/" + report.revision_id,
-    management.contentReportSchema,
+await request("reports/choices", reporting.choicesSchema);
+const overview = await request("reports/overview", reporting.overviewSchema);
+for (const student of overview.students)
+  await request(
+    "reports/students/" + student.user_id,
+    reporting.studentReportSchema,
   );
-  for (const recipient of detail.recipients) people.add(recipient.user_id);
-}
-for (const id of people)
-  await request("management/people/" + id, management.personalSchema);
-for (const poll of controls.polls)
-  await request("reports/poll/" + poll.id, management.pollReportSchema);
+await request("reports/students?since=30", reporting.studentsSchema);
+for (const post of await request(
+  "reports/posts?since=all",
+  reporting.postsSchema,
+))
+  await request("reports/posts/" + post.id, reporting.postReportSchema);
+const asked = await request("reports/forms", reporting.formsSchema);
+for (const form of asked.forms)
+  await request("reports/forms/" + form.id, reporting.formReportSchema);
+for (const poll of asked.polls)
+  await request("reports/polls/" + poll.id, reporting.pollReportSchema);
 function places(nodes) {
   return nodes.flatMap((node) => [
     ...node.sections.map(
@@ -246,5 +255,5 @@ for (const { id } of timetables.batches.slice(0, 1))
 await request("timetables/day", documents.collegeDaySchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, seating plans, timetables, staff class cards and calendar status.",
+  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls, reports on posts, students, forms and polls, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, seating plans, timetables, staff class cards and calendar status.",
 );

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
+import { api, okSchema } from "../lib/api";
 import {
   addDays,
   classTitle,
@@ -89,16 +89,15 @@ export function MySchedule() {
   const [error, setError] = useState("");
   async function load() {
     setError("");
+    const monday = addDays(mondayOf(collegeToday()), week * 7);
     try {
-      setData(
-        await api(
-          `my-schedule?week=${addDays(mondayOf(collegeToday()), week * 7)}`,
-          scheduleSchema,
-        ),
-      );
+      setData(await api(`my-schedule?week=${monday}`, scheduleSchema));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load.");
+      return;
     }
+    // Seeing the week counts as opening its timetable post. Reading still works if this fails.
+    await api("my-schedule/open", okSchema, { week: monday }).catch(() => {});
   }
   useEffect(() => {
     void load();

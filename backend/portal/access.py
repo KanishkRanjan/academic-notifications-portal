@@ -33,7 +33,7 @@ CONTENT_ACTIONS = {
     "review": ("Review", "Record a review of a draft."),
     "approve": ("Approve", "Approve an exact revision. Authors can never approve their own."),
     "publish": ("Publish", "Publish, schedule, correct or withdraw."),
-    "reports": ("View reports", "See named opens, acknowledgements and pending lists."),
+    "reports": ("View reports", "See who opened, confirmed or missed posts, by name."),
     "export": ("Export reports", "Download reports as CSV."),
 }
 

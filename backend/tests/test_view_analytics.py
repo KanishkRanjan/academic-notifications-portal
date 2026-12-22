@@ -92,7 +92,7 @@ class GuestViewAnalyticsTests(TestCase):
 
     def test_reports_are_private_and_export_permission_is_independent(self):
         self.post()
-        self.assertEqual(self.client.get(f"/api/reports/content/{self.revision.pk}").status_code, 403)
+        self.assertEqual(self.client.get(f"/api/reports/posts/{self.revision.item_id}").status_code, 403)
         user = User.objects.create_user(username="policy.viewer")
         role = Role.objects.create(name="Policy reports only", capabilities=["content.policy.reports"])
         Assignment.objects.create(
@@ -103,7 +103,7 @@ class GuestViewAnalyticsTests(TestCase):
             reason="Reporting test",
         )
         self.client.force_login(user)
-        report = self.client.get(f"/api/reports/content/{self.revision.pk}").json()["guest_views"]
+        report = self.client.get(f"/api/reports/posts/{self.revision.item_id}").json()["guest_views"]
         self.assertEqual(report["total"], 1)
         self.assertEqual(len(report["daily"]), 30)
         self.assertEqual(sum(r["views"] for r in report["daily"]), 1)

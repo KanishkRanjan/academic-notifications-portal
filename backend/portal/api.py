@@ -1,11 +1,9 @@
-import csv
-import io
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
-from django.db.models import prefetch_related_objects, Count, Prefetch, Q
-from django.http import Http404, HttpResponse
+from django.db.models import prefetch_related_objects, Prefetch, Q
+from django.http import Http404
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -38,6 +36,8 @@ from . import (
     batches,
     year_change,
     timetables,
+    reminders,
+    reports,
 )
 from .models import (
     AnnouncementTopic,
@@ -261,6 +261,33 @@ def _revision_row(revision, request, record, imported, versions):
     return result
 
 
+def inbox_rows(request, visibility):
+    """This person's notices. Ones they were reminded about and still have to act on come first."""
+    now = timezone.now()
+    records = list(
+        Recipient.objects.filter(
+            user=request.user,
+            inbox=True,
+            revision__effective_at__lte=now,
+            revision__item__withdrawn=False,
+        )
+        .filter(visibility)
+        .select_related(*(f"revision__{field}" for field in REVISION_FIELDS))
+        .order_by("-pk")
+    )
+    sent = reminders.latest(records)
+    for record in records:
+        record.reminder = (
+            sent.get(record.pk) if "missing" in reports.groups(record, record.revision, now) else None
+        )
+    records.sort(key=lambda r: r.reminder.at.timestamp() if r.reminder else 0, reverse=True)
+    rows = revision_rows((r.revision for r in records), request)
+    for row, record in zip(rows, records):
+        if record.reminder:
+            row["reminded_at"], row["reminder_note"] = record.reminder.at.isoformat(), record.reminder.note
+    return rows
+
+
 def allowed_forms(request):
     return [
         v
@@ -325,18 +352,6 @@ def poll_data(poll, user):
         "threshold": poll.threshold,
         "voted": Participation.objects.filter(poll=poll, user=user).exists(),
     }
-
-
-def safe_csv(rows):
-    stream = io.StringIO()
-    writer = csv.writer(stream)
-    for row in rows:
-        writer.writerow(
-            ["'" + str(v) if str(v).lstrip().startswith(("=", "+", "-", "@")) else str(v) for v in row]
-        )
-    response = HttpResponse(stream.getvalue(), content_type="text/csv")
-    response["Content-Disposition"] = 'attachment; filename="report.csv"'
-    return response
 
 
 @api_view(["GET", "POST"])
@@ -698,23 +713,7 @@ def handle(request, route):
         visibility = ~Q(revision__item__kind="timetable")
         if batch_id is not None:
             visibility |= Q(revision__item__area__scope__batch_id=batch_id)
-        return Response(
-            revision_rows(
-                (
-                    r.revision
-                    for r in Recipient.objects.filter(
-                        user=request.user,
-                        inbox=True,
-                        revision__effective_at__lte=timezone.now(),
-                        revision__item__withdrawn=False,
-                    )
-                    .filter(visibility)
-                    .select_related(*(f"revision__{field}" for field in REVISION_FIELDS))
-                    .order_by("-pk")
-                ),
-                request,
-            )
-        )
+        return Response(inbox_rows(request, visibility))
     if route == "preferences":
         if method == "GET":
             return Response(
@@ -797,6 +796,9 @@ def handle(request, route):
             return Response({"id": str(upload.pk), "scan": upload.scan})
         else:
             raise ValidationError("Unknown revision action.")
+        return Response({"ok": True})
+    if route == "my-schedule/open" and method == "POST":
+        reports.open_class_card(request.user, data.get("week"))
         return Response({"ok": True})
     if route == "forms" and method == "GET":
         return Response([form_data(v, request.user) for v in allowed_forms(request)])
@@ -912,10 +914,6 @@ def handle(request, route):
             request.query_params.get("scope", ""), request.query_params.get("section", "")
         )
         return Response(management_views.area_controls(request.user, area))
-    if len(parts) == 3 and parts[:2] == ["management", "people"] and method == "GET":
-        if not parts[2].isdecimal():
-            raise ValidationError("Use a numeric record ID.")
-        return Response(management_views.person_report(request.user, int(parts[2])))
     if route == "notification-rules" and method == "POST":
         reason = text(data, "reason", 500)
         management_views.change_rule(
@@ -1024,154 +1022,21 @@ def handle(request, route):
     if route == "roster/year" or route.startswith("roster/year/"):
         access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
         return Response(year_change.handle(request, route, method, data))
-    if len(parts) == 3 and parts[0] == "reports" and method == "GET":
-        if parts[1] == "content":
-            rev = get_object_or_404(Revision, pk=parts[2])
-            access.require_content(request.user, "reports", rev.item.area, rev.item.kind)
-            return Response(
-                {
-                    "guest_views": view_analytics.report(rev),
-                    "recipients": list(
-                        rev.recipients.values(
-                            "id",
-                            "user_id",
-                            "user__username",
-                            "user__first_name",
-                            "user__last_name",
-                            "opened_at",
-                            "acknowledged_at",
-                            "exempt_reason",
-                            "batch_id",
-                            "batch__name",
-                            "batch__year__number",
-                            "batch__period__name",
-                        )
-                    ),
-                    "outbox": list(
-                        Outbox.objects.filter(recipient__revision=rev).values(
-                            "id", "recipient_id", "status", "attempts", "error"
-                        )
-                    ),
-                }
+    if parts[0] == "reports" and method == "GET":
+        return Response(reports.read(request, parts[1:]))
+    if route == "reports/remind" and method == "POST":
+        return Response(
+            reminders.remind(
+                request.user,
+                number(data.get("revision_id")),
+                data.get("recipient_ids"),
+                data.get("note", ""),
             )
-        if parts[1] == "poll":
-            poll = get_object_or_404(Poll, pk=parts[2])
-            access.require(request.user, "poll.participation", poll.area)
-            voters = set(poll.participation_set.values_list("user_id", flat=True))
-            people = [
-                {"id": u.pk, "username": u.username, "voted": u.pk in voters} for u in poll.audience.all()
-            ]
-            response = {"mode": poll.mode, "people": people}
-            if "poll.answers" in access.resolve(request.user, poll.area)["permissions"]:
-                response["aggregate"] = polls.aggregate(poll)
-                if poll.mode == "identified":
-                    from .models import IdentifiedAnswer
-
-                    response["answers"] = list(
-                        IdentifiedAnswer.objects.filter(participation__poll=poll).values(
-                            "participation__user__username", "choice"
-                        )
-                    )
-            return Response(response)
-    if route == "reports" and method == "GET":
-        reports = []
-        resolver = access.Resolver(request.user)
-        allowed = [
-            rev
-            for rev in Revision.objects.filter(state="published")
-            .select_related("item__area__scope__batch", "item__area__scope__offering")
-            .defer("body")
-            .order_by("pk")
-            if resolver.content_allowed("reports", rev.item.area, rev.item.kind)
-        ]
-        totals = {
-            row["revision"]: row
-            for row in Recipient.objects.filter(revision__in=allowed)
-            .values("revision")
-            .annotate(
-                recipients=Count("pk"),
-                opened=Count("opened_at"),
-                acknowledged=Count("acknowledged_at"),
-                pending=Count("pk", filter=Q(acknowledged_at=None, exempt_reason="")),
-            )
-        }
-        failed = dict(
-            Outbox.objects.filter(recipient__revision__in=allowed, status="failed")
-            .values_list("recipient__revision")
-            .annotate(Count("pk"))
         )
-        for rev in allowed:
-            counts = totals.get(rev.pk, {})
-            reports.append(
-                {
-                    "revision_id": rev.pk,
-                    "area_id": rev.item.area_id,
-                    "acknowledgement": rev.acknowledgement,
-                    "can_export": resolver.content_allowed("export", rev.item.area, rev.item.kind),
-                    "title": rev.title,
-                    "number": rev.number,
-                    "recipients": counts.get("recipients", 0),
-                    "opened": counts.get("opened", 0),
-                    "acknowledged": counts.get("acknowledged", 0),
-                    "pending": counts.get("pending", 0) if rev.acknowledgement else 0,
-                    "failed_email": failed.get(rev.pk, 0),
-                }
-            )
-        return Response(reports)
     if route == "audit" and method == "GET":
         return Response(management_views.audit_log(request.user))
-    if len(parts) == 3 and parts[0] == "export" and method == "GET":
-        if parts[1] == "views":
-            if not parts[2].isdecimal():
-                raise ValidationError("Use a numeric revision ID.")
-            rev = get_object_or_404(Revision, pk=int(parts[2]))
-            access.require_content(request.user, "export", rev.item.area, rev.item.kind)
-            from .models import GuestViewDaily
-
-            return safe_csv(
-                [["Revision", "UTC date", "Signed-out detail views"]]
-                + [
-                    [rev.number, b.day.isoformat(), b.views]
-                    for b in GuestViewDaily.objects.filter(revision=rev).order_by("day")
-                ]
-            )
-        if parts[1] == "content":
-            rev = get_object_or_404(Revision, pk=parts[2])
-            access.require_content(request.user, "export", rev.item.area, rev.item.kind)
-            return safe_csv(
-                [["Student", "Opened at", "Acknowledged at", "Exemption"]]
-                + [
-                    [r.user.username, r.opened_at or "", r.acknowledged_at or "", r.exempt_reason]
-                    for r in rev.recipients.select_related("user")
-                ]
-            )
-        if parts[1] == "form":
-            version = get_object_or_404(FormVersion, pk=parts[2])
-            access.require(request.user, "form.export", version.form.area)
-            import json
-
-            rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
-            for s in version.submission_set.select_related("user").order_by("user__username"):
-                revisions = list(s.revisions.order_by("at", "pk"))
-                edited = revisions[-1].at.isoformat() if len(revisions) > 1 else ""
-                rows.append(
-                    [
-                        s.user.username,
-                        s.pk,
-                        revisions[0].at.isoformat(),
-                        edited,
-                        json.dumps(revisions[-1].data),
-                    ]
-                )
-            return safe_csv(rows)
-        if parts[1] == "poll":
-            poll = get_object_or_404(Poll, pk=parts[2])
-            access.require(request.user, "poll.export", poll.area)
-            # Anonymous exports contain participation only, never answer-level records.
-            rows = [["Student", "Participated"]]
-            for user in poll.audience.all():
-                rows.append([user.username, Participation.objects.filter(poll=poll, user=user).exists()])
-            return safe_csv(rows)
+    if parts[0] == "export" and method == "GET":
+        return reports.download(request, parts[1:])
     if route == "google/status" and method == "GET":
         return Response(
             {

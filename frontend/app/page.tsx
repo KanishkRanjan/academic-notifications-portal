@@ -416,7 +416,15 @@ export default function Portal() {
                 (policyCategory &&
                   post.topics.some((topic) => topic.id === policyCategory.id))),
           );
-  const filtered = filterUpdates(feedPosts, params, view, readingTree);
+  const found = filterUpdates(feedPosts, params, view, readingTree);
+  // Reminders stay on top of the inbox unless the student picks another order.
+  const filtered =
+    view === "inbox" && !params.get("sort")
+      ? [
+          ...found.filter((post) => post.reminded_at),
+          ...found.filter((post) => !post.reminded_at),
+        ]
+      : found;
   const groupByPostedDay =
     view === "general" &&
     !["oldest", "title"].includes(params.get("sort") ?? "");
@@ -436,6 +444,7 @@ export default function Portal() {
           p === "content.reports" ||
           /^content\.\w+\.reports$/.test(p) ||
           [
+            "form.responses",
             "poll.participation",
             "notification.retry",
             "notification.rules.manage",
@@ -1486,6 +1495,9 @@ function PostCard({
       {post.title}
     </a>
   );
+  const reminder = post.reminded_at && (
+    <span className="badge reminder-badge">Reminder</span>
+  );
   const labels = (
     <>
       {post.topics.map((topic) => (
@@ -1511,21 +1523,28 @@ function PostCard({
       )}
       <div className="post-content">
         {announcement ? (
-          <div className="announcement-row-heading">
-            {title}
-            {date}
-          </div>
+          <>
+            {reminder}
+            <div className="announcement-row-heading">
+              {title}
+              {date}
+            </div>
+          </>
         ) : (
           <>
             <div className="post-meta">
               <span className={`badge ${post.kind}`}>
                 {kindLabel[post.kind]}
               </span>
+              {reminder}
               {labels}
               {date}
             </div>
             {title}
           </>
+        )}
+        {post.reminder_note && (
+          <p className="reminder-note">Note from staff: {post.reminder_note}</p>
         )}
         <p>
           {post.body.slice(0, 150)}

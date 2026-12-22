@@ -103,9 +103,13 @@ Broad capabilities such as `content.write` are conveniences for a publishing bun
 
 ## Management reporting
 
-`management_views.py` supplies permission-filtered management read models and transactional rule, exemption and retry services. The content report retains each version's recipient snapshot; the per-person view combines only records whose content type and area the viewer may report on. Export permissions are independent. Poll participation and identified answers retain their separate permissions, and anonymous reports never expose answer-level records.
+`reports.py` answers every report, download, exemption check and reminder check through one `Viewer`. Its `scope` for a post is either everyone or a set of batches, taken from the viewer's roles, and it filters recipients before anything is counted. `counts` (SQL) and `groups` (Python) define the same states, so totals always match their lists; tests compare them for every state. Each retained version keeps its own recipient snapshot. Forms and polls check their own permissions and are never opened by batch.
 
-Rules and permission overrides use the existing category and scope resolver. The interface edits the selected area's scope and shows broader inherited rows for context. Synchronization copies restrictions when becoming independent; synchronizing again uses category rules. Mutations validate reasons before persistence and record audit events. The outbox worker rechecks reminder obligations before sending. Reporting uses actual recorded opens and transport statuses, with no guaranteed-read or guaranteed-delivery claims.
+`reminders.py` sends staff and automatic reminders. A `Reminder` records the version, sender, note, time and recipients, and queues one `Outbox` row for each recipient who wants email. It runs under the portal lock, so two people reminding at once reach each student once. The delivery worker checks again that a reminder is still needed before sending.
+
+`management_views.py` supplies the delivery, rule and override read models and the transactional rule, exemption and retry services.
+
+Rules and permission overrides use the existing category and scope resolver. The interface edits the selected area's scope and shows broader inherited rows for context. Synchronization copies restrictions when becoming independent; synchronizing again uses category rules. Mutations validate reasons before persistence and record audit events. Reporting uses actual recorded opens and transport statuses, with no guaranteed-read or guaranteed-delivery claims.
 
 
 ## Account onboarding and recovery

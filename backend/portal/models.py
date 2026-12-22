@@ -444,6 +444,32 @@ class Recipient(models.Model):
         constraints = [models.UniqueConstraint(fields=["revision", "user"], name="unique_recipient")]
 
 
+class Reminder(models.Model):
+    """One reminder about a published version, sent to the students who still had to act on it."""
+
+    class Kind(models.TextChoices):
+        STAFF = "staff", "Sent by staff"
+        DUE = "due", "Day before the deadline"
+        LATE = "late", "After the deadline"
+        WEEKLY = "weekly", "Weekly, no deadline"
+
+    revision = models.ForeignKey(Revision, related_name="reminders", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=6, choices=Kind)
+    sent_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT)
+    note = models.CharField(max_length=300, blank=True)
+    at = models.DateTimeField(default=timezone.now)
+    recipients = models.ManyToManyField(Recipient, related_name="reminders")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(kind="staff", sent_by__isnull=False)
+                | (~Q(kind="staff") & Q(sent_by__isnull=True)),
+                name="staff_reminder_has_sender",
+            )
+        ]
+
+
 class PublicView(models.Model):
     revision = models.OneToOneField(Revision, on_delete=models.PROTECT)
     count = models.PositiveBigIntegerField(default=0)

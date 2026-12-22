@@ -6,8 +6,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from . import access, audiences, publishing
-from .models import Area, Category, Role, Scope, Overwrite, Recipient, Outbox, Poll
+from . import access, audiences, publishing, reports
+from .models import Area, Category, Role, Scope, Overwrite, Outbox
 
 
 def sections_by_scope(areas):
@@ -54,34 +54,15 @@ def overview(actor):
                 "reason": row.reason,
             }
         )
-    poll_rows = []
-    for poll in Poll.objects.select_related("area"):
-        permissions = area_permissions[poll.area_id]
-        if "poll.participation" in permissions:
-            poll_rows.append(
-                {
-                    "id": poll.pk,
-                    "title": poll.title,
-                    "mode": poll.mode,
-                    "options": poll.options,
-                    "can_export": "poll.export" in permissions,
-                }
-            )
     rules = "notification.rules.manage" in global_permissions
     if not (
         rules
         or any(
-            any(
-                p == "content.reports"
-                or p.startswith("content.")
-                and p.endswith(".reports")
-                or p in {"overwrites.manage", "notification.retry", "poll.participation"}
-                for p in permissions
-            )
+            permissions & {"overwrites.manage", "notification.retry"}
             for permissions in area_permissions.values()
         )
     ):
-        raise PermissionDenied("Management reporting or control permission is required.")
+        raise PermissionDenied("Management control permission is required.")
     return {
         "rules": [
             {
@@ -96,7 +77,6 @@ def overview(actor):
         else [],
         "scope_tree": audiences.scope_tree(sections_by_scope(areas)),
         "deliveries": deliveries,
-        "polls": poll_rows,
     }
 
 
@@ -158,7 +138,7 @@ def change_rule(actor, category, rule, reason):
 @transaction.atomic
 def exempt(actor, recipient, reason, enabled=True):
     access.lock_portal()
-    access.require_content(actor, "reports", recipient.revision.item.area, recipient.revision.item.kind)
+    reports.Viewer(actor).require(recipient)
     if type(enabled) is not bool:
         raise ValidationError("Choose whether this recipient is exempt.")
     recipient.exempt_reason = reason if enabled else ""
@@ -177,26 +157,6 @@ def retry(actor, row, reason):
     row.next_attempt = timezone.now()
     row.save(update_fields=["status", "next_attempt"])
     access.audit(actor, "notification.retry", row.pk, reason)
-
-
-def person_report(actor, user_id):
-    records = []
-    for r in Recipient.objects.filter(user_id=user_id).select_related("revision__item__area"):
-        rev = r.revision
-        if access.content_allowed(actor, "reports", rev.item.area, rev.item.kind):
-            records.append(
-                {
-                    "id": r.pk,
-                    "title": rev.title,
-                    "number": rev.number,
-                    "opened_at": r.opened_at,
-                    "acknowledged_at": r.acknowledged_at,
-                    "exempt_reason": r.exempt_reason,
-                }
-            )
-    if not records:
-        raise PermissionDenied("No authorized recipient records for this account.")
-    return records
 
 
 def role_overview(actor):

@@ -1,6 +1,7 @@
 import uuid
 import tempfile
 from datetime import timedelta
+from unittest.mock import patch
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection
@@ -770,10 +771,10 @@ class PortalTests(TestCase):
     def test_anonymous_report_never_returns_individual_answers(self):
         poll = Poll.objects.get(mode="anonymous")
         polls.vote(self.student, poll, 0)
-        response = self.client_for(self.owner).get(f"/api/reports/poll/{poll.pk}").json()
-        self.assertTrue(any(person["voted"] for person in response["people"]))
+        response = self.client_for(self.owner).get(f"/api/reports/polls/{poll.pk}").json()
+        self.assertTrue(any(person["finished"] for person in response["people"]))
         self.assertNotIn("answers", response)
-        self.assertTrue(response["aggregate"]["suppressed"])
+        self.assertTrue(response["results"]["suppressed"])
 
     def test_replaced_form_version_cannot_receive_new_answers(self):
         from portal.models import FormVersion
@@ -1072,7 +1073,7 @@ class PortalTests(TestCase):
         self.assertEqual((failed.status, failed.attempts), ("sent", 2))
         self.assertFalse(any(m.to == [reader.email] for m in mail.outbox))
 
-    def test_category_rules_exemption_and_daily_reminders(self):
+    def test_category_rules_exemption_and_weekly_reminders(self):
         c = self.client_for(self.owner)
         self.assertEqual(
             c.post(
@@ -1091,10 +1092,13 @@ class PortalTests(TestCase):
             ).status_code,
             200,
         )
-        call_command("queue_reminders", verbosity=0)
+        later = timezone.now() + timedelta(days=8)
+        with patch("django.utils.timezone.now", return_value=later):
+            call_command("queue_reminders", verbosity=0)
         count = Outbox.objects.filter(reason__startswith="reminder:").count()
         self.assertEqual(count, 1)
-        call_command("queue_reminders", verbosity=0)
+        with patch("django.utils.timezone.now", return_value=later):
+            call_command("queue_reminders", verbosity=0)
         self.assertEqual(Outbox.objects.filter(reason__startswith="reminder:").count(), count)
 
     def test_timetable_notices_follow_the_current_batch(self):
@@ -1349,7 +1353,7 @@ class QueryCountTests(TestCase):
             "public/announcements": [None, self.student],
             "inbox": [self.student],
             "workspace": [self.owner, self.publisher, self.writer],
-            "reports": [self.owner, self.publisher, self.writer],
+            "reports/posts": [self.owner, self.publisher, self.writer],
         }
         pairs = [(user, route) for route, users in viewers.items() for user in users]
         self.fill(2)
@@ -1376,12 +1380,10 @@ class QueryCountTests(TestCase):
         self.assertEqual((later["upcoming"], later["current_revision"]), (True, exam["revision_id"]))
 
         Recipient.objects.filter(revision_id=exam["revision_id"]).update(acknowledged_at=timezone.now())
-        report = {r["revision_id"]: r for r in self.client_get(self.writer, "reports")}
+        report = {r["revision_id"]: r for r in self.client_get(self.writer, "reports/posts")}
         row = report[exam["revision_id"]]
-        counts = ["recipients", "opened", "acknowledged", "pending", "failed_email"]
-        self.assertEqual([row[k] for k in counts], [1, 0, 1, 0, 1])
-        self.assertEqual([report[later["revision_id"]][k] for k in counts], [1, 0, 0, 1, 1])
-        self.assertFalse(row["can_export"])
+        self.assertEqual([row[k] for k in ("sent", "opened", "done", "missing")], [1, 0, 1, 0])
+        self.assertNotIn(later["revision_id"], report)
         mine = {r["revision_id"]: r for r in self.client_get(self.student, "public/posts")}
         guest = {r["revision_id"]: r for r in self.client_get(None, "public/posts")}
         self.assertTrue(mine[exam["revision_id"]]["acknowledged"])
