@@ -693,10 +693,13 @@ class MeetJob(models.Model):
 
 
 class DocumentImport(models.Model):
-    """An uploaded exam seating plan or weekly timetable, read, reviewed and then published."""
+    """An exam seating plan or class timetable: uploaded or typed in, checked and then published.
 
-    KINDS = [("seating", "Exam seating plan"), ("timetable", "Weekly timetable")]
-    STATES = ["scanning", "review", "failed", "published", "discarded"]
+    A typed timetable has no files; `result` says so and `edits` holds its classes.
+    """
+
+    KINDS = [("seating", "Exam seating plan"), ("timetable", "Class timetable")]
+    STATES = ["scanning", "review", "failed", "published", "discarded", "withdrawn"]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=12, choices=KINDS)
@@ -752,7 +755,27 @@ class Seat(models.Model):
         constraints = [models.UniqueConstraint(fields=["document", "student"], name="unique_document_seat")]
 
 
+class TimetableCoverage(models.Model):
+    """The dates a published timetable decides for one batch, including days off without classes.
+
+    The newest published timetable covering a batch and date is the one everybody sees.
+    """
+
+    document = models.ForeignKey(DocumentImport, on_delete=models.PROTECT, related_name="coverages")
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="timetables")
+    starts = models.DateField()
+    ends = models.DateField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(ends__gte=models.F("starts")), name="coverage_in_order"),
+            models.UniqueConstraint(fields=["document", "batch"], name="unique_document_batch"),
+        ]
+
+
 class ClassSession(models.Model):
+    """One class on one date. A timetable that runs for weeks has a session for each of them."""
+
     document = models.ForeignKey(DocumentImport, on_delete=models.PROTECT, related_name="sessions")
     key = models.CharField(max_length=20)
     starts = models.DateTimeField()
@@ -769,6 +792,7 @@ class ClassSession(models.Model):
             models.CheckConstraint(condition=Q(ends__gt=models.F("starts")), name="class_session_positive"),
             models.UniqueConstraint(fields=["document", "key"], name="unique_document_session"),
         ]
+        indexes = [models.Index(fields=["starts"], name="class_session_starts")]
 
 
 class CalendarEvent(models.Model):

@@ -7,8 +7,17 @@ from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
-from portal import batches, polls, publishing, roster, student_groups, account_recovery, year_change
-from portal.models import Membership, Batch, AccountMail, AuthRateLimit
+from portal import (
+    batches,
+    documents,
+    polls,
+    publishing,
+    roster,
+    student_groups,
+    account_recovery,
+    year_change,
+)
+from portal.models import Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
 
 
 def audience(area_id):
@@ -85,6 +94,26 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         student = User.objects.get(username="student").student
         self.assertEqual(Membership.objects.filter(student=student).count(), 2)
         self.assertEqual(Batch.objects.exclude(period=draft.source).count(), 12)
+
+    def test_simultaneous_timetable_publication_happens_once(self):
+        publisher = User.objects.get(username="publisher")
+        copy = documents.copy(publisher, DocumentImport.objects.get(kind="timetable"))
+        documents.edit_row(publisher, copy, "m1", {"rooms": ["303"]})
+        copy.refresh_from_db()
+        reviewed = documents.review(copy)["fingerprint"]
+
+        def publish():
+            try:
+                documents.publish(User.objects.get(username="publisher"), copy, reviewed)
+                return "published"
+            except ValidationError:
+                return "refused"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [publish, publish]))
+        self.assertCountEqual(results, ["published", "refused"])
+        self.assertEqual(copy.coverages.count(), 2)
+        self.assertEqual(Recipient.objects.filter(revision__documents=copy).count(), 2)
 
     def test_simultaneous_lab_splits_save_once(self):
         batch = Membership.objects.get(student__user__username="student").batch

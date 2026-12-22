@@ -1,18 +1,12 @@
 "use client";
 
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { Plus } from "lucide-react";
-import { z } from "zod";
-import {
-  api,
-  contentAllowed,
-  postSchema,
-  type Post,
-  type Session,
-} from "../lib/api";
-import { workspacePath } from "../lib/content-navigation";
+import { useEffect, useState, type MouseEvent } from "react";
+import { Pencil, Plus } from "lucide-react";
+import type { z } from "zod";
+import { api } from "../lib/api";
 import {
   addDays,
+  classTitle,
   batchWeekSchema,
   clockLabel,
   collegeDaySchema,
@@ -29,12 +23,11 @@ import {
   usePortalTab,
 } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
-import { ClassDays, ClassItem } from "./my-schedule";
-
-const weekSchema = batchWeekSchema.extend({ cards: z.array(postSchema) });
+import { ClassDays, ClassItem, StaffNote } from "./my-schedule";
+import { addTimetablePath, changeTimetable } from "./timetables";
 
 /** Loads a route, keeping nothing from the previous one so old classes never sit under a new heading. */
-function useRoute<T>(route: string | null, schema: z.ZodType<T>) {
+export function useRoute<T>(route: string | null, schema: z.ZodType<T>) {
   const [reply, setReply] = useState<{
     route: string;
     data?: T;
@@ -72,13 +65,9 @@ const views = [
 ] as const;
 
 export function StaffClassCards({
-  areas,
   navigate,
-  card,
 }: {
-  areas: Session["areas"];
   navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
-  card: (post: Post) => ReactNode;
 }) {
   const [view, setView] = usePortalTab(
     "view",
@@ -90,7 +79,7 @@ export function StaffClassCards({
       <div className="page-heading">
         <div>
           <h1 id="class-cards-heading">Class cards</h1>
-          <p>Every batch’s classes and published class cards.</p>
+          <p>Every batch’s classes, by week or for one day.</p>
         </div>
       </div>
       <SectionTabs
@@ -100,7 +89,7 @@ export function StaffClassCards({
         onSelect={setView}
       >
         {view === "batch" ? (
-          <BatchWeek areas={areas} navigate={navigate} card={card} />
+          <BatchWeek navigate={navigate} />
         ) : (
           <CollegeDayView />
         )}
@@ -110,14 +99,11 @@ export function StaffClassCards({
 }
 
 function BatchWeek({
-  areas,
   navigate,
-  card,
 }: {
-  areas: Session["areas"];
   navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
-  card: (post: Post) => ReactNode;
 }) {
+  const [problem, setProblem] = useState("");
   const { params } = usePortalLocation();
   const directory = useRoute("timetables", timetableDirectorySchema);
   const batches = directory.data?.batches ?? [];
@@ -130,7 +116,7 @@ function BatchWeek({
   const week = asked ? mondayOf(asked) : thisWeek;
   const loaded = useRoute(
     batch ? `timetables/batch/${batch.id}?week=${week}` : null,
-    weekSchema,
+    batchWeekSchema,
   );
 
   if (directory.error)
@@ -142,14 +128,12 @@ function BatchWeek({
     );
 
   const years = [...new Set(batches.map((item) => item.year))];
-  const canWrite =
-    !!batch &&
-    areas.some(
-      (area) =>
-        area.batch_id === batch.id &&
-        contentAllowed(area, "write", "timetable"),
-    );
-  const show = (id: number) => updatePortalParams({ batch: String(id) });
+  const found = loaded.data;
+  const timetable = found?.timetable;
+  const show = (id: number) => {
+    setProblem("");
+    updatePortalParams({ batch: String(id) });
+  };
   const go = (date: string) =>
     updatePortalParams({ week: date === thisWeek ? null : date }, true);
 
@@ -208,13 +192,49 @@ function BatchWeek({
                 next={() => go(addDays(week, 7))}
               />
             </div>
+            {problem && (
+              <p className="notice" role="alert">
+                {problem}
+              </p>
+            )}
+            {found?.can_write && (
+              <div className="document-publish-actions class-card-actions">
+                {timetable ? (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      setProblem("");
+                      changeTimetable(timetable.id).catch((err: unknown) =>
+                        setProblem(
+                          err instanceof Error
+                            ? err.message
+                            : "Could not open the timetable.",
+                        ),
+                      );
+                    }}
+                  >
+                    <Pencil size={16} aria-hidden="true" /> Change timetable
+                  </button>
+                ) : (
+                  <a
+                    className="button primary"
+                    href={addTimetablePath(batch.id)}
+                    onClick={navigate}
+                  >
+                    <Plus size={16} aria-hidden="true" /> Add timetable
+                  </a>
+                )}
+              </div>
+            )}
+            {found && <StaffNote note={found.note} />}
             {loaded.error ? (
               <LoadError message={loaded.error} retry={loaded.retry} />
-            ) : !loaded.data ? (
+            ) : !found ? (
               <p role="status">Loading classes…</p>
-            ) : loaded.data.sessions.length ? (
+            ) : found.sessions.length ? (
               <ClassDays
-                sessions={loaded.data.sessions}
+                sessions={found.sessions}
                 note={(session) =>
                   session.labs.length > 0 && (
                     <span className="class-note">
@@ -225,32 +245,12 @@ function BatchWeek({
               />
             ) : (
               <p className="empty">
-                No timetable has been published for Batch {batch.name}{" "}
+                {found.covered
+                  ? `Batch ${batch.name} has no classes`
+                  : `No timetable has been published for Batch ${batch.name}`}{" "}
                 {week === thisWeek ? "this week" : "that week"}.
               </p>
             )}
-          </section>
-          <section aria-labelledby="batch-cards-heading">
-            <div className="document-section-head">
-              <h2 id="batch-cards-heading">Published class cards</h2>
-              {canWrite && (
-                <a
-                  className="button"
-                  href={`${workspacePath("timetable", "drafts")}?compose=targeted&audience=batch:${batch.id}`}
-                  onClick={navigate}
-                >
-                  <Plus size={16} aria-hidden="true" /> New class card
-                </a>
-              )}
-            </div>
-            {loaded.data &&
-              (loaded.data.cards.length ? (
-                <div className="feed-list">{loaded.data.cards.map(card)}</div>
-              ) : (
-                <p className="empty">
-                  No class card has been published for Batch {batch.name}.
-                </p>
-              ))}
           </section>
         </>
       )}
@@ -358,7 +358,7 @@ function CollegeDayView() {
           <>
             {data.missing.length > 0 && (
               <p className="notice">
-                Not included, because no timetable was published for that week:{" "}
+                Not included, because they have no timetable on this day:{" "}
                 {data.missing
                   .map((row) => `Year ${row.year} (${row.batches.join(", ")})`)
                   .join(", ")}
@@ -395,7 +395,7 @@ function ByRoom({ day }: { day: CollegeDay }) {
   const unplaced = day.sessions.filter((session) => !session.rooms.length);
   if (!day.rooms.length && !unplaced.length)
     return (
-      <p className="empty">No rooms are listed in this year’s timetables.</p>
+      <p className="empty">No rooms are listed in this week’s timetables.</p>
     );
   return (
     <div className="room-list">
@@ -458,7 +458,7 @@ function Details({
       {session.audience.join(", ")}
       {others.map(({ room: shared, other }) => (
         <span key={`${shared}-${other.id}`} className="room-overlap">
-          Room {shared} also used by {other.subject} {other.kind},{" "}
+          Room {shared} also used by {classTitle(other.subject, other.kind)},{" "}
           {clockLabel(other.starts)}–{clockLabel(other.ends)}
         </span>
       ))}

@@ -6,10 +6,9 @@ import { api, contentAllowed, type Session } from "../lib/api";
 import {
   academicSchema,
   type AcademicData,
-  type WorkspaceStart,
   errorMessage,
 } from "../lib/academic";
-import { usePortalTab } from "../lib/portal-location";
+import { updatePortalLocation, usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { BatchesPage } from "./batches";
@@ -17,6 +16,7 @@ import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
 import { DocumentImports } from "./document-import";
+import { addTimetablePath } from "./timetables";
 
 const tabSchema = z.enum([
   "students",
@@ -31,11 +31,9 @@ const tabSchema = z.enum([
 export function AcademicAdmin({
   session,
   changed,
-  compose,
 }: {
   session: Session;
   changed: () => Promise<void>;
-  compose: (start: WorkspaceStart) => void;
 }) {
   const can = (permission: string) =>
     session.areas.some((a) => a.permissions.includes(permission));
@@ -78,7 +76,7 @@ export function AcademicAdmin({
       },
       {
         id: "documents",
-        label: "Seating plans & timetables",
+        label: "Seating plans",
         allowed: can("documents.import"),
       },
     ] satisfies {
@@ -158,7 +156,6 @@ export function AcademicAdmin({
               data={data}
               session={session}
               changed={refresh}
-              compose={compose}
             />
           ) : current === "calendar" ? (
             <CollegeCalendar data={data} changed={refresh} />
@@ -180,12 +177,10 @@ function AcademicStructure({
   data,
   session,
   changed,
-  compose,
 }: {
   data: AcademicData;
   session: Session;
   changed: () => Promise<void>;
-  compose: (start: WorkspaceStart) => void;
 }) {
   const [kind, setKind] = useState<z.infer<typeof setupSchema>>("subjects");
   const [name, setName] = useState("");
@@ -262,20 +257,16 @@ function AcademicStructure({
       setBusy(false);
     }
   }
-  function classCard(batch: AcademicData["batches"][number]) {
+  function addTimetable(batch: AcademicData["batches"][number]) {
     const areaId = batch.areas.find(
       (a) => a.category__name === "Timetable",
     )?.id;
     const area = session.areas.find((a) => a.id === areaId);
     if (area && contentAllowed(area, "write", "timetable"))
-      compose({
-        type: "targeted",
-        kind: "timetable",
-        audience: `batch:${batch.id}`,
-      });
+      updatePortalLocation(addTimetablePath(batch.id));
     else
       setMessage(
-        "Enable publishing and check your timetable posting permission for this batch.",
+        "You cannot add a timetable for this batch. Enable publishing and check your timetable permission.",
       );
   }
   return (
@@ -464,15 +455,13 @@ function AcademicStructure({
         tabIndex={0}
       >
         <h2>Batches & publishing</h2>
-        <p className="muted small">
-          Publish a timetable or update to a specific year and batch.
-        </p>
+        <p className="muted small">Add a timetable for a batch.</p>
         <table>
           <thead>
             <tr>
               <th>Batch</th>
               <th>Publishing</th>
-              <th>Class card</th>
+              <th>Timetable</th>
             </tr>
           </thead>
           <tbody>
@@ -521,9 +510,9 @@ function AcademicStructure({
                     <button
                       className="text-button"
                       disabled={!b.area_count}
-                      onClick={() => classCard(b)}
+                      onClick={() => addTimetable(b)}
                     >
-                      Create class card
+                      Add timetable
                     </button>
                   )}
                 </td>

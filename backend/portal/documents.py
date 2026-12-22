@@ -1,8 +1,12 @@
-"""Import exam seating plans and weekly timetables, review what was read, then publish.
+"""Exam seating plans and class timetables: add, check, then publish.
 
-Reading is exact (see document_import). Staff then correct, exclude or resolve anything the checks
-raise, map document labels to batches, lab groups and subjects, and publish. Publication is the
-only step that notifies students, and it reaches exactly the students named in the document.
+Uploads are read exactly (see document_import). Staff then correct, exclude or resolve anything the
+checks raise, map document labels to batches, lab groups and subjects, and publish. A timetable can
+also be typed in: it has no files, and its classes name batches and lab groups by id.
+
+A timetable runs between two dates and repeats weekly. For each batch and date the most recently
+published timetable covering it is the one shown, so a one-week change sits on top of a longer one.
+Publication is the only step that notifies students, and it reaches only those whose plan changed.
 """
 
 import datetime
@@ -14,7 +18,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.db.models.functions import Upper
 from django.utils import timezone
 
@@ -33,12 +37,16 @@ from .models import (
     Seat,
     Student,
     Subject,
+    TimetableCoverage,
+    with_labs,
 )
 
 SEAT_FIELDS = ("roll", "name", "room", "position")
+ROW_LIMITS = {"subject": 120, "kind": 20}
 SESSION_FIELDS = ("day", "start", "end", "subject", "kind", "rooms", "groups")
 TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+FULL_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
 def zone():
@@ -49,8 +57,20 @@ def normal(text):
     return re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
 
 
-def require_import(actor):
-    access.require_global(actor, "documents.import")
+def today():
+    return timezone.localdate(timezone=zone())
+
+
+def monday(day):
+    return day - datetime.timedelta(days=day.weekday())
+
+
+def batch_name(batch):
+    return f"Year {batch.year.number} · Batch {batch.name}"
+
+
+def spoken(day, year=False):
+    return f"{day.day} {day:%b %Y}" if year else f"{day.day} {day:%b}"
 
 
 def clean_text(value, field, limit):
@@ -59,13 +79,86 @@ def clean_text(value, field, limit):
     return re.sub(r"\s+", " ", value).strip()
 
 
+def short_text(value, limit):
+    """Optional text that keeps its line breaks."""
+    if not isinstance(value or "", str) or len((value or "").strip()) > limit:
+        raise ValidationError(f"Keep the text to {limit} characters.")
+    return (value or "").strip()
+
+
+# Who may work on what -------------------------------------------------------------------------
+
+
+class TimetableRights:
+    """The batches this person may write or publish timetables for, with a fixed number of queries."""
+
+    def __init__(self, actor):
+        self.actor, self.resolver = actor, access.Resolver(actor)
+        self.areas = {
+            area.scope.batch_id: area
+            for area in Area.objects.filter(
+                scope__batch__isnull=False, category__name="Timetable"
+            ).select_related("scope__batch", "category")
+        }
+
+    def may(self, action, batch_id):
+        area = self.areas.get(batch_id)
+        return area is not None and self.resolver.content_allowed(action, area, "timetable")
+
+    def all(self, action, batch_ids):
+        return all(self.may(action, batch_id) for batch_id in batch_ids)
+
+    def any(self, action):
+        return any(self.may(action, batch_id) for batch_id in self.areas)
+
+    def open(self, document):
+        """A draft is open to its author and to staff who may write timetables for all its batches."""
+        batches = batch_ids(document)
+        if document.status in {"published", "withdrawn"}:
+            return any(self.may("write", b) or self.may("publish", b) for b in batches)
+        if document.author_id == self.actor.pk:
+            return self.any("write")
+        return self.all("write", batches or self.areas) and self.any("write")
+
+
+def require_open(actor, document):
+    if document.kind == "seating":
+        access.require_global(actor, "documents.import")
+    elif not TimetableRights(actor).open(document):
+        raise PermissionDenied("You cannot work on this timetable.")
+
+
+def is_typed(document):
+    return bool(document.result.get("typed"))
+
+
+def batch_ids(document):
+    """The batches a timetable is for."""
+    if document.status in {"published", "withdrawn"}:
+        return {c.batch_id for c in document.coverages.all()}
+    if is_typed(document):
+        return {b.pk for b in _typed_batches(document)}
+    if document.status != "review":
+        return set()
+    return {v["id"] for v in resolve_labels(document)["batch"].values() if v["id"]}
+
+
 # Creating and reading -------------------------------------------------------------------------
 
 
-def create(actor, kind, title, uploads, replaces=None):
-    require_import(actor)
-    if kind not in dict(DocumentImport.KINDS):
+def create(actor, kind, title, uploads, replaces=None, details=None):
+    if kind == "seating":
+        access.require_global(actor, "documents.import")
+    elif kind != "timetable":
         raise ValidationError("Choose a seating plan or a timetable.")
+    elif not TimetableRights(actor).any("write"):
+        raise PermissionDenied("You cannot add timetables.")
+    elif replaces is not None:
+        raise ValidationError("Use Change on the published timetable instead.")
+    if kind == "timetable" and not uploads:
+        return _type_in(actor, title, details or {})
+    if kind == "timetable" and not title and uploads:
+        title = uploads[0].name.rsplit(".", 1)[0][:200]
     title = clean_text(title, "a title", 200)
     if not 1 <= len(uploads) <= 2:
         raise ValidationError("Upload the PDF export, the .xlsx sheet, or one of each.")
@@ -79,11 +172,41 @@ def create(actor, kind, title, uploads, replaces=None):
             raise ValidationError("That document already has a newer version. Replace the newest one.")
     with transaction.atomic():
         document = DocumentImport.objects.create(kind=kind, title=title, author=actor, replaces=replaces)
+        if details:
+            _set_context(document, details)
+            document.save(update_fields=["context", "title"])
         for upload in uploads:
             stored = files.store(actor, upload)
             DocumentFile.objects.create(document=document, upload=stored)
         access.audit(actor, "document.upload", document.pk, details={"kind": kind, "files": len(uploads)})
     refresh(document)
+    return document
+
+
+def _default_title(batches):
+    return ", ".join(batch_name(b) for b in batches)[:200]
+
+
+@transaction.atomic
+def _type_in(actor, title, details, replaces=None, edits=None):
+    """Start a timetable whose classes staff type in."""
+    document = DocumentImport(
+        kind="timetable",
+        title=title or "Timetable",
+        author=actor,
+        status="review",
+        result={"typed": True},
+        replaces=replaces,
+        edits=edits or {},
+    )
+    if not details.get("batches"):
+        raise ValidationError("Choose at least one batch.")
+    _set_context(document, details, TimetableRights(actor))
+    if not title:
+        document.title = _default_title(_typed_batches(document))
+    document.title = clean_text(document.title, "a title", 200)
+    document.save()
+    access.audit(actor, "document.type", document.pk, details={"batches": document.context["batches"]})
     return document
 
 
@@ -107,8 +230,14 @@ def refresh(document):
         locked.result = result
         locked.parser_version = PARSER_VERSION
         locked.status = "review"
-        if document.kind == "timetable" and result.get("week_start"):
-            locked.context = {**locked.context, "week_start": result["week_start"]}
+        if document.kind == "timetable" and result.get("week_start") and not span(locked):
+            first = datetime.date.fromisoformat(result["week_start"])
+            last = first + datetime.timedelta(days=6)
+            locked.context = {
+                **locked.context,
+                "starts_on": first.isoformat(),
+                "ends_on": last.isoformat(),
+            }
         locked.save()
     return locked
 
@@ -176,9 +305,38 @@ def compare(kind, first, second):
 # Review state -----------------------------------------------------------------------------------
 
 
+def _typed_batches(document):
+    return list(
+        Batch.objects.open()
+        .filter(pk__in=document.context.get("batches", []))
+        .select_related("year", "period")
+        .prefetch_related(with_labs())
+        .order_by("year__number", "name")
+    )
+
+
+def class_groups(document):
+    """The batches and lab groups a class in this timetable can be for."""
+    if not is_typed(document):
+        left_out = set(document.context.get("left_out", []))
+        # A sheet repeats its label columns for each block of days.
+        found = {(r["batch"], r["group"]): r for r in document.result.get("rows", [])}
+        return [r for r in found.values() if normal(r["batch"]) not in left_out]
+    return [
+        {"batch": batch_name(b), "group": lab.name if lab else "", "batch_id": b.pk, "lab_id": lab and lab.pk}
+        for b in _typed_batches(document)
+        for lab in [None, *sorted(b.lab_groups.all(), key=lambda g: g.name)]
+    ]
+
+
 def rows(document):
-    """The document's rows after corrections, with manual additions; excluded rows are marked."""
+    """The document's rows after corrections, with manual additions; excluded rows are marked.
+
+    Classes only for batches that were left out are not listed.
+    """
     base = document.result.get("seats" if document.kind == "seating" else "sessions", [])
+    left_out = set(document.context.get("left_out", []))
+    names = {(g["batch_id"], g["lab_id"]): g for g in class_groups(document)} if is_typed(document) else None
     found = []
     for row in base + [
         r for k, r in document.edits.items() if k.startswith("m") and isinstance(r, dict) and "key" in r
@@ -188,13 +346,43 @@ def rows(document):
         row.update(changes)
         row["edited"] = sorted(changes) if changes else ([] if not row["key"].startswith("m") else ["added"])
         row["excluded"] = document.excluded.get(row["key"])
+        if names is not None:
+            row["groups"] = [
+                {
+                    **g,
+                    **names.get(
+                        (g["batch_id"], g["lab_id"]), {"batch": "Removed", "group": "", "gone": True}
+                    ),
+                }
+                for g in row["groups"]
+            ]
+        elif left_out and "groups" in row:
+            row["groups"] = [g for g in row["groups"] if g.get("all") or normal(g["batch"]) not in left_out]
+            if not row["groups"]:
+                continue
         found.append(row)
     return found
 
 
-def week_start(document):
-    value = document.context.get("week_start")
-    return datetime.date.fromisoformat(value) if value else None
+def span(document):
+    """The first and last date a timetable runs, or None until both are chosen."""
+    first, last = document.context.get("starts_on"), document.context.get("ends_on")
+    if not (first and last):
+        return None
+    return datetime.date.fromisoformat(first), datetime.date.fromisoformat(last)
+
+
+def days_off(document):
+    return {datetime.date.fromisoformat(d) for d in document.context.get("days_off", [])}
+
+
+def class_dates(document):
+    """Every date with classes, which leaves out days off."""
+    if not (dates := span(document)):
+        return []
+    off = days_off(document)
+    every = (dates[0] + datetime.timedelta(days=n) for n in range((dates[1] - dates[0]).days + 1))
+    return [d for d in every if d not in off]
 
 
 def labels_of(document):
@@ -203,7 +391,7 @@ def labels_of(document):
         if row["excluded"]:
             continue
         for g in row.get("groups", []):
-            if g.get("all"):
+            if g.get("all") or "batch_id" in g:
                 continue
             batches.setdefault(normal(g["batch"]), g["batch"])
             if g["group"]:
@@ -213,7 +401,9 @@ def labels_of(document):
 
 
 def candidate_batches(document):
-    start = week_start(document)
+    if is_typed(document):
+        return _typed_batches(document)
+    start = document.context.get("starts_on")
     found = Batch.objects.open().select_related("year", "period")
     if start:
         found = found.filter(period__starts__lte=start, period__ends__gte=start)
@@ -221,21 +411,31 @@ def candidate_batches(document):
 
 
 def offered_subjects(document):
-    """Subjects taught in the academic period of this week, the only ones a class can link to."""
+    """Subjects taught in the academic period of these dates, the only ones a class can link to."""
     periods = {b.period_id for b in candidate_batches(document)}
     return Subject.objects.filter(offering__period__in=periods).distinct().order_by("code")
 
 
 def resolve_labels(document):
-    """Map each batch, sub-batch and subject label to a portal record, by saved alias or exact name."""
+    """Map each batch, sub-batch and subject label to a portal record.
+
+    A choice made for this document comes first, then a saved alias, then an exact name. Publishing
+    keeps the mapping, so later aliases never change what a published timetable says.
+    """
+    if document.status in {"published", "withdrawn"} and "mapping" in document.result:
+        return document.result["mapping"]
     batches, groups, subjects = labels_of(document)
     options = candidate_batches(document)
     mapping = {"batch": {}, "group": {}, "subject": {}}
     offered = list(offered_subjects(document))
-    aliases = {(a.kind, a.label): a for a in LabelAlias.objects.all()}
+    aliases = {(a.kind, a.label): a for a in LabelAlias.objects.select_related("batch", "lab_group")}
+    chosen = document.context.get("mapped", {})
+    open_labs = {g.pk: g for g in LabGroup.objects.open().filter(batch__in=options)}
     for key, label in batches.items():
         alias = aliases.get(("batch", key))
-        match = alias.batch if alias and alias.batch in options else None
+        match = next((b for b in options if b.pk == chosen.get("batch", {}).get(key)), None)
+        if match is None:
+            match = alias.batch if alias and alias.batch in options else None
         if match is None:
             bare = re.sub(r"\b(batch|section)\b", "", key).strip()
             same = [b for b in options if normal(b.name) in {key, bare}]
@@ -244,16 +444,17 @@ def resolve_labels(document):
     for key, (batch_label, label) in groups.items():
         batch_id = mapping["batch"].get(normal(batch_label), {}).get("id")
         alias = aliases.get(("group", key))
-        match = (
-            alias.lab_group
-            if alias
-            and alias.lab_group
-            and alias.lab_group.batch_id == batch_id
-            and not alias.lab_group.archived_at
-            else None
+        match = next(
+            (
+                open_labs[pk]
+                for pk in (chosen.get("group", {}).get(key), alias and alias.lab_group_id)
+                if pk in open_labs and open_labs[pk].batch_id == batch_id
+            ),
+            None,
         )
         if match is None and batch_id:
-            same = list(LabGroup.objects.open().filter(batch_id=batch_id, name__iexact=label.strip()))
+            wanted = label.strip().casefold()
+            same = [g for g in open_labs.values() if g.batch_id == batch_id and g.name.casefold() == wanted]
             match = same[0] if len(same) == 1 else None
         mapping["group"][key] = {
             "label": f"{batch_label} · {label}",
@@ -265,7 +466,9 @@ def resolve_labels(document):
         if not key:
             continue
         alias = aliases.get(("subject", key))
-        match = alias.subject if alias and alias.subject in offered else None
+        match = next((s for s in offered if s.pk == chosen.get("subject", {}).get(key)), None)
+        if match is None and alias:
+            match = next((s for s in offered if s.pk == alias.subject_id), None)
         if match is None:
             same = [s for s in offered if label.strip().casefold() in {s.code.casefold(), s.name.casefold()}]
             match = same[0] if len(same) == 1 else None
@@ -285,17 +488,32 @@ def issue(code, level, message, row=None):
     }
 
 
+# These must be put right: a reason cannot take their place, because publishing needs the answer.
+MUST_FIX = (
+    "missing_dates",
+    "outside_year",
+    "unmapped_batch",
+    "unmapped_group",
+    "no_permission",
+    "bad_time",
+    "class_gone",
+)
 RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash", "colour_mismatch"}
 
 
-def review(document):
-    """Rows, issues and readiness. Static issues on corrected or excluded rows are dropped."""
+def review(document, rights=None):
+    """Rows, issues and readiness. Static issues on corrected or excluded rows are dropped.
+
+    With somebody's timetable rights, batches they cannot write for are issues too.
+    """
     current = rows(document)
+    listed = {r["key"] for r in current}
     touched = {r["key"] for r in current if r["edited"] or r["excluded"]}
     issues = [
         i
         for i in document.result.get("issues", [])
         if not (i.get("row") in touched or i["code"] in RECOMPUTED)
+        and (not i.get("row") or i["row"] in listed)
     ]
     active = [r for r in current if not r["excluded"]]
     mapping = None
@@ -303,9 +521,10 @@ def review(document):
         issues += seating_checks(document, active)
     else:
         mapping = resolve_labels(document)
-        issues += timetable_checks(document, active, mapping)
+        issues += timetable_checks(document, active, mapping, rights)
     for item in issues:
-        item["resolution"] = document.resolved.get(item["id"])
+        item["must_fix"] = document.kind == "timetable" and item["code"].startswith(MUST_FIX)
+        item["resolution"] = None if item["must_fix"] else document.resolved.get(item["id"])
     open_blocking = [i for i in issues if i["level"] == "blocking" and not i["resolution"]]
     open_warnings = [i for i in issues if i["level"] == "warning" and not i["resolution"]]
     state = {
@@ -419,10 +638,97 @@ def seating_checks(document, active):
     return found
 
 
-def timetable_checks(document, active, mapping):
+def _date_checks(document, active, mapping):
+    dates = span(document)
+    if not dates:
+        return [issue("missing_dates", "blocking", "Choose the first and last date of this timetable.")]
     found = []
-    if not week_start(document):
-        found.append(issue("missing_week", "blocking", "Enter the Monday of the week this timetable covers."))
+    first, last = dates
+    named = {v["id"] for v in mapping["batch"].values()} | set(document.context.get("batches", []))
+    options = candidate_batches(document)
+    periods = {b.period for b in options if b.pk in named} or {b.period for b in options}
+    if not periods:
+        found.append(issue("outside_year", "blocking", f"No academic year covers {spoken(first, True)}."))
+    for period in periods:
+        if first < period.starts or last > period.ends:
+            found.append(
+                issue(
+                    "outside_year",
+                    "blocking",
+                    f"Choose dates inside {period.name}: {spoken(period.starts, True)} to "
+                    f"{spoken(period.ends, True)}.",
+                )
+            )
+    held = {d.weekday() for d in class_dates(document)}
+    for day in sorted({r["day"] for r in active} - held):
+        # Keyed by the dates, so acknowledging one choice does not cover a later one.
+        found.append(
+            issue(
+                "never_held",
+                "warning",
+                f"No {FULL_DAYS[day]} between these dates has classes, so {FULL_DAYS[day]}'s classes will not "
+                "be shown.",
+                f"{day}:{first}:{last}",
+            )
+            | {"row": None}
+        )
+    stated = document.result.get("week_start")
+    if stated:
+        week = datetime.date.fromisoformat(stated)
+        if last < week or first > week + datetime.timedelta(days=6):
+            found.append(
+                issue(
+                    "week_changed",
+                    "warning",
+                    f"The sheet is for the week of {spoken(week, True)}, but these dates do not include it.",
+                    f"{first}:{last}",
+                )
+                | {"row": None}
+            )
+    return found
+
+
+def _permission_checks(document, mapping, rights):
+    if is_typed(document):
+        named = {str(b.pk): (batch_name(b), b.pk) for b in _typed_batches(document)}
+    else:
+        named = {key: (v["label"], v["id"]) for key, v in mapping["batch"].items() if v["id"]}
+    return [
+        issue(
+            f"no_permission_{key}",
+            "blocking",
+            f"You cannot publish timetables for {label}. Leave this batch out, or ask someone who can.",
+        )
+        for key, (label, batch_id) in named.items()
+        if not rights.may("write", batch_id)
+    ]
+
+
+def timetable_checks(document, active, mapping, rights=None):
+    found = _date_checks(document, active, mapping)
+    if rights is not None:
+        found += _permission_checks(document, mapping, rights)
+    if is_typed(document):
+        used = {g["batch_id"] for r in active for g in r["groups"]}
+        for batch in _typed_batches(document):
+            if active and batch.pk not in used:
+                found.append(
+                    issue(
+                        f"no_classes_{batch.pk}",
+                        "warning",
+                        f"{batch_name(batch)} has no classes, so its students will see none on these dates.",
+                    )
+                )
+        for row in active:
+            if any(g.get("gone") for g in row["groups"]):
+                found.append(
+                    issue(
+                        "class_gone",
+                        "blocking",
+                        f"{row['subject']} is for a batch or lab group that was removed. Edit or remove it.",
+                        row["key"],
+                    )
+                )
     for key, value in mapping["batch"].items():
         if not value["id"]:
             found.append(
@@ -447,24 +753,29 @@ def timetable_checks(document, active, mapping):
             found.append(
                 issue("bad_time", "blocking", f"{row['subject']}: check the start and end times.", row["key"])
             )
+    labs = {}
+    for g in class_groups(document):
+        labs.setdefault(g["batch"], []).append(g)
+
+    def everyone(groups):
+        # A class for a whole batch is also a class for each of its lab groups.
+        return [m for g in groups for m in (labs.get(g["batch"], [g]) if not g["group"] else [g])]
+
     checks = timetable.Issues()
     timetable._check(
-        [{**r, "text": f"{r['subject']} {r['kind']}", "day_label": DAY_NAMES[r["day"]]} for r in active],
+        [
+            {
+                **r,
+                "groups": everyone(r["groups"]),
+                "text": class_title(r["subject"], r["kind"]),
+                "day_label": DAY_NAMES[r["day"]],
+            }
+            for r in active
+        ],
         checks,
     )
     for item in checks.items:
         found.append(issue(item["code"], item["level"], item["message"], item["row"]))
-    stated, chosen = document.result.get("week_start"), document.context.get("week_start")
-    if stated and chosen and stated != chosen:
-        # Keyed by the chosen week, so acknowledging one change does not cover a later one.
-        changed = issue(
-            "week_changed",
-            "warning",
-            f"The document is for the week of {stated}, but the week was set to {chosen}. "
-            "Every class will be dated in the chosen week.",
-        )
-        changed["id"] = f"d:week_changed:{chosen}"
-        found.append(changed)
     return found
 
 
@@ -472,8 +783,8 @@ def timetable_checks(document, active, mapping):
 
 
 def _locked(actor, document):
-    require_import(actor)
     document = DocumentImport.objects.select_for_update().get(pk=document.pk)
+    require_open(actor, document)
     if document.status != "review":
         raise ValidationError("Only a document under review can change.")
     return document
@@ -494,14 +805,20 @@ def _row_values(document, values, partial):
                 raise ValidationError("List up to six rooms.")
             clean[field] = [clean_text(v, "a room", 40) for v in value]
         elif field == "groups":
-            known = {(r["batch"], r["group"]) for r in document.result.get("rows", [])}
+            typed = is_typed(document)
+            fields = ("batch_id", "lab_id") if typed else ("batch", "group")
+            known = {tuple(g[f] for f in fields) for g in class_groups(document)}
             if not isinstance(value, list) or not value:
-                raise ValidationError("Choose at least one sub-batch.")
+                raise ValidationError("Choose who the class is for.")
             chosen = []
             for g in value:
-                pair = (g.get("batch"), g.get("group")) if isinstance(g, dict) else None
+                pair = tuple(g.get(f) for f in fields) if isinstance(g, dict) else None
                 if pair not in known:
-                    raise ValidationError("Choose sub-batches from the timetable's rows.")
+                    raise ValidationError("Choose batches and lab groups from the list.")
+                if typed:
+                    if (pair[0], None) not in {(c["batch_id"], c["lab_id"]) for c in chosen}:
+                        chosen.append(dict(zip(fields, pair)))
+                    continue
                 chosen.append({"batch": pair[0], "group": pair[1], "all": "all" in normal(pair[0]).split()})
             clean[field] = chosen
         elif field == "day":
@@ -517,18 +834,20 @@ def _row_values(document, values, partial):
         elif field == "name" and value == "":
             clean[field] = ""
         else:
-            clean[field] = clean_text(value, field, 200)
+            clean[field] = clean_text(value, f"a {field}", ROW_LIMITS.get(field, 200))
     return clean
 
 
 @transaction.atomic
-def edit_row(actor, document, key, values, reason):
+def edit_row(actor, document, key, values, reason=""):
+    """Add or change a row. Changing what a sheet says needs a reason; a typed class does not."""
     document = _locked(actor, document)
-    reason = access.clean_reason(reason)
+    typed = document.kind == "timetable" and (key == "new" or key.startswith("m"))
+    reason = short_text(reason, 500) if typed else access.clean_reason(reason)
     known = {r["key"]: r for r in rows(document)}
     if key == "new":
         row = _row_values(document, values, partial=False)
-        key = f"m{sum(1 for k in document.edits if k.startswith('m')) + 1}"
+        key = f"m{max((int(k[1:]) for k in document.edits if k.startswith('m')), default=0) + 1}"
         row.update({"key": key, "source": None})
         if document.kind == "seating":
             row.update({"column": "", "row": "", "fill": None})
@@ -556,9 +875,15 @@ def edit_row(actor, document, key, values, reason):
 
 @transaction.atomic
 def exclude_row(actor, document, key, reason):
+    """Leave out a row that was read, or put it back. A class somebody typed is simply removed."""
     document = _locked(actor, document)
     if key not in {r["key"] for r in rows(document)}:
         raise ValidationError("That row is not in this document.")
+    if document.kind == "timetable" and key.startswith("m"):
+        removed = document.edits.pop(key)
+        document.save(update_fields=["edits"])
+        access.audit(actor, "document.remove", document.pk, short_text(reason, 500), {"row": removed})
+        return document
     if reason is None:
         document.excluded.pop(key, None)
         access.audit(actor, "document.include", document.pk, details={"row": key})
@@ -573,9 +898,11 @@ def exclude_row(actor, document, key, reason):
 @transaction.atomic
 def resolve_issue(actor, document, issue_id, reason):
     document = _locked(actor, document)
-    current = {i["id"]: i for i in review(document)["issues"]}
+    current = {i["id"]: i for i in review(document, _rights(actor, document))["issues"]}
     if issue_id not in current:
         raise ValidationError("That issue is no longer open.")
+    if current[issue_id]["must_fix"]:
+        raise ValidationError(current[issue_id]["message"])
     level = current[issue_id]["level"]
     if reason is None:
         document.resolved.pop(issue_id, None)
@@ -594,37 +921,102 @@ def resolve_issue(actor, document, issue_id, reason):
     return document
 
 
-@transaction.atomic
-def set_context(actor, document, values):
-    document = _locked(actor, document)
-    allowed = {
-        "seating": {"title", "date", "starts", "ends"},
-        "timetable": {"title", "week_start"},
-    }
-    if not isinstance(values, dict) or set(values) - allowed[document.kind]:
+def _rights(actor, document):
+    return TimetableRights(actor) if document.kind == "timetable" else None
+
+
+def _date(value):
+    try:
+        return datetime.date.fromisoformat(value)
+    except (TypeError, ValueError) as error:
+        raise ValidationError("Enter a date.") from error
+
+
+def _choose_batches(document, value, rights):
+    """Set a typed timetable's batches. Classes lose any batch that is no longer chosen."""
+    if not isinstance(value, list) or not value or any(type(pk) is not int for pk in value):
+        raise ValidationError("Choose at least one batch.")
+    chosen = list(
+        Batch.objects.open().filter(pk__in=value).select_related("year").order_by("year__number", "name")
+    )
+    if len(chosen) != len(set(value)) or len({b.period_id for b in chosen}) != 1:
+        raise ValidationError("Choose batches of one academic year from the list.")
+    held = set(document.context.get("batches", []))
+    for batch in chosen:
+        if batch.pk not in held and not rights.may("write", batch.pk):
+            raise PermissionDenied(f"You cannot add timetables for {batch_name(batch)}.")
+    named = _default_title(_typed_batches(document))
+    ids = [b.pk for b in chosen]
+    for key, row in list(document.edits.items()):
+        groups = [g for g in row["groups"] if g["batch_id"] in ids]
+        if groups:
+            document.edits[key] = {**row, "groups": groups}
+        else:
+            del document.edits[key]
+    if document.title == named:
+        document.title = _default_title(chosen)
+    return ids
+
+
+def _set_context(document, values, rights=None):
+    allowed = {"title", "date", "starts", "ends"}
+    if document.kind == "timetable":
+        allowed = {"title", "starts_on", "ends_on", "days_off", "note"}
+        allowed.add("batches" if is_typed(document) else "left_out")
+    if not isinstance(values, dict) or set(values) - allowed:
         raise ValidationError("Unexpected details.")
     context = dict(document.context)
     for field, value in values.items():
         if field == "title":
             document.title = clean_text(value, "a title", 200)
+        elif field == "batches":
+            context[field] = _choose_batches(document, value, rights)
+        elif field == "note":
+            context[field] = short_text(value, 1000)
+        elif field == "days_off":
+            if not isinstance(value, list) or len(value) > 200:
+                raise ValidationError("List up to 200 days off.")
+            context[field] = sorted({_date(d).isoformat() for d in value})
+        elif field == "left_out":
+            known = {normal(r["batch"]) for r in document.result.get("rows", [])}
+            if not isinstance(value, list) or set(map(str, value)) - known:
+                raise ValidationError("Choose batches from the timetable.")
+            context[field] = sorted(set(value))
         elif value in (None, ""):
             context.pop(field, None)
-        elif field in {"date", "week_start"}:
-            try:
-                day = datetime.date.fromisoformat(value)
-            except (TypeError, ValueError) as error:
-                raise ValidationError("Enter a date.") from error
-            if field == "week_start" and day.weekday() != 0:
-                raise ValidationError("The week must start on a Monday.")
-            context[field] = day.isoformat()
+        elif field in {"date", "starts_on", "ends_on"}:
+            context[field] = _date(value).isoformat()
         elif field in {"starts", "ends"}:
             if not isinstance(value, str) or not TIME.match(value):
                 raise ValidationError("Enter times as HH:MM.")
             context[field] = value
+    first, last = context.get("starts_on"), context.get("ends_on")
+    if first and last:
+        if last < first:
+            raise ValidationError("The last date must be on or after the first.")
+        if values.get("days_off") and any(not first <= d <= last for d in context["days_off"]):
+            raise ValidationError("Choose days off between the first and last date.")
+        context["days_off"] = [d for d in context.get("days_off", []) if first <= d <= last]
     document.context = context
-    document.save(update_fields=["context", "title"])
+
+
+@transaction.atomic
+def set_context(actor, document, values):
+    document = _locked(actor, document)
+    _set_context(document, values, _rights(actor, document))
+    document.save(update_fields=["context", "title", "edits"])
     access.audit(actor, "document.details", document.pk, details={"fields": sorted(values)})
     return document
+
+
+def _may_remember(actor, rights, alias, kind):
+    """Whether a choice also becomes the college's saved alias, which others' uploads start from."""
+    if alias is None or alias.updated_by_id == actor.pk:
+        return True
+    if kind == "subject":
+        return rights.all("write", rights.areas)
+    current = alias.batch_id if kind == "batch" else alias.lab_group and alias.lab_group.batch_id
+    return current is None or rights.may("write", current)
 
 
 @transaction.atomic
@@ -634,12 +1026,15 @@ def map_label(actor, document, kind, label_key, target_id):
     if kind not in mapping or label_key not in mapping[kind]:
         raise ValidationError("That label is not in this document.")
     entry = mapping[kind][label_key]
+    rights = TimetableRights(actor)
     values = {"batch": None, "lab_group": None, "subject": None}
     if target_id is not None:
         if kind == "batch":
             batch = Batch.objects.get(pk=int(target_id))
             if batch not in candidate_batches(document):
-                raise ValidationError("Choose a batch in the academic period of this week.")
+                raise ValidationError("Choose a batch in the academic year of these dates.")
+            if not rights.may("write", batch.pk):
+                raise PermissionDenied(f"You cannot add timetables for {batch_name(batch)}.")
             values["batch"] = batch
         elif kind == "group":
             group = LabGroup.objects.open().get(pk=int(target_id))
@@ -649,9 +1044,16 @@ def map_label(actor, document, kind, label_key, target_id):
         else:
             subject = Subject.objects.get(pk=int(target_id))
             if subject not in offered_subjects(document):
-                raise ValidationError("Choose a subject offered in the academic period of this week.")
+                raise ValidationError("Choose a subject offered in the academic period of these dates.")
             values["subject"] = subject
-    if target_id is None:
+    chosen = {k: dict(v) for k, v in document.context.get("mapped", {}).items()}
+    chosen.setdefault(kind, {})[label_key] = int(target_id) if target_id is not None else None
+    document.context = {**document.context, "mapped": chosen}
+    document.save(update_fields=["context"])
+    alias = LabelAlias.objects.filter(kind=kind, label=label_key).select_related("lab_group").first()
+    if not _may_remember(actor, rights, alias, kind):
+        pass
+    elif target_id is None:
         LabelAlias.objects.filter(kind=kind, label=label_key).delete()
     else:
         LabelAlias.objects.update_or_create(
@@ -671,7 +1073,8 @@ def discard(actor, document, reason):
     document = _locked(actor, document)
     document.status = "discarded"
     document.save(update_fields=["status"])
-    access.audit(actor, "document.discard", document.pk, access.clean_reason(reason))
+    reason = short_text(reason, 500) if document.kind == "timetable" else access.clean_reason(reason)
+    access.audit(actor, "document.discard", document.pk, reason)
     return document
 
 
@@ -694,36 +1097,33 @@ def current_batches(student_ids, moment):
 
 
 def plan(document, state=None):
-    """Who publication will notify, compared with the version it replaces."""
+    """Who publication will notify, compared with what they see now."""
     state = state or review(document)
     active = [r for r in state["rows"] if not r["excluded"]]
-    if document.kind == "seating":
-        seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
-        previous = {}
-        if document.replaces_id:
-            previous = {
-                s.student_id: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
-                for s in document.replaces.seats.all()
-            }
-        times = _exam_times(document)
-        changed = [
-            sid
-            for sid, r in seats.items()
-            if not times
-            or previous.get(sid) != (r["room"], r["position"], times[0].timestamp(), times[1].timestamp())
-        ]
-        removed = [sid for sid in previous if sid not in seats]
-        return {
-            "students": len(seats),
-            "notify": len(changed) + len(removed),
-            "changed": len(changed),
-            "removed": len(removed),
-            "not_in_portal": sum(1 for r in active if not r.get("student")),
+    if document.kind == "timetable":
+        return _timetable_plan(document, active, state["mapping"])
+    seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
+    previous = {}
+    if document.replaces_id:
+        previous = {
+            s.student_id: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
+            for s in document.replaces.seats.all()
         }
-    mapping = state["mapping"]
-    batches = _session_batches(active, mapping)
-    changed = _changed_batches(document, active, mapping) if document.replaces_id else set(batches)
-    return {"sessions": len(active), "batches": len(batches), "notify_batches": len(changed)}
+    times = _exam_times(document)
+    changed = [
+        sid
+        for sid, r in seats.items()
+        if not times
+        or previous.get(sid) != (r["room"], r["position"], times[0].timestamp(), times[1].timestamp())
+    ]
+    removed = [sid for sid in previous if sid not in seats]
+    return {
+        "students": len(seats),
+        "notify": len(changed) + len(removed),
+        "changed": len(changed),
+        "removed": len(removed),
+        "not_in_portal": sum(1 for r in active if not r.get("student")),
+    }
 
 
 def _exam_times(document):
@@ -735,94 +1135,157 @@ def _exam_times(document):
 
 
 def _session_targets(row, mapping):
-    """Batches and lab groups a session reaches."""
-    batch_ids, group_ids = set(), set()
+    """The whole batches and the lab groups a class is for, by id."""
+    whole, labs = set(), set()
     for g in row["groups"]:
+        if "batch_id" in g:
+            if not g.get("gone"):
+                (labs if g["lab_id"] else whole).add(g["lab_id"] or g["batch_id"])
+            continue
         if g.get("all"):
-            batch_ids |= {v["id"] for v in mapping["batch"].values() if v["id"]}
+            whole |= {v["id"] for v in mapping["batch"].values() if v["id"]}
             continue
         batch = mapping["batch"].get(normal(g["batch"]), {}).get("id")
         if g["group"]:
-            group = mapping["group"].get(normal(g["batch"]) + "/" + normal(g["group"]), {}).get("id")
-            if group:
-                group_ids.add(group)
+            lab = mapping["group"].get(normal(g["batch"]) + "/" + normal(g["group"]), {}).get("id")
+            if lab:
+                labs.add(lab)
         elif batch:
-            batch_ids.add(batch)
-    return batch_ids, group_ids
+            whole.add(batch)
+    return whole, labs
 
 
-def _session_batches(active, mapping):
-    found = set()
-    for row in active:
-        batch_ids, group_ids = _session_targets(row, mapping)
-        found |= batch_ids | set(LabGroup.objects.filter(pk__in=group_ids).values_list("batch_id", flat=True))
+def _covered(document, mapping):
+    if is_typed(document):
+        return {b.pk for b in _typed_batches(document)}
+    return {v["id"] for v in mapping["batch"].values() if v["id"]}
+
+
+def _open_labs(batches):
+    """Each batch's lab groups, as {batch id: {lab id: name}}."""
+    found = {pk: {} for pk in batches}
+    for lab in LabGroup.objects.open().filter(batch__in=batches).order_by("name"):
+        found[lab.batch_id][lab.pk] = lab.name
     return found
 
 
-def _signature(starts, ends, subject, kind, rooms, groups):
+def _part(batch_id, whole, labs, open_labs):
+    """The lab groups of a batch that a class is for: none means everyone, None means nobody."""
+    if batch_id in whole:
+        return ()
+    own = set(labs) & set(open_labs[batch_id])
+    if not own:
+        return None
+    return () if own == set(open_labs[batch_id]) else tuple(sorted(own))
+
+
+def class_title(subject, kind):
+    """ "Data Structures Lecture", but "Systems Lab" rather than "Systems Lab Lab"."""
+    return subject if f" {subject}".lower().endswith(f" {kind}".lower()) else f"{subject} {kind}".strip()
+
+
+def _signature(starts, ends, subject, kind, rooms, part):
     # instants, not ISO text: stored times come back in UTC, new ones are in the academic zone
-    return (
-        starts.timestamp(),
-        ends.timestamp(),
-        normal(subject),
-        kind,
-        tuple(sorted(rooms)),
-        tuple(sorted(groups)),
-    )
+    return (starts.timestamp(), ends.timestamp(), normal(subject), kind, tuple(sorted(rooms)), part)
 
 
 def _changed_batches(document, active, mapping):
-    start = week_start(document)
-    new = {}
+    """The batches whose classes on these dates would differ from what their students see now."""
+    batches = _covered(document, mapping)
+    if not (dates := span(document)) or not batches:
+        return batches
+    open_labs = _open_labs(batches)
+    new, old = {pk: set() for pk in batches}, {pk: set() for pk in batches}
+
+    def note(found, batch_id, part, *details):
+        if part is not None:
+            found[batch_id].add(_signature(*details, part))
+
+    parts = []
     for row in active:
-        batch_ids, group_ids = _session_targets(row, mapping)
-        day = start + datetime.timedelta(days=row["day"]) if start else None
-        if not day:
-            continue
-        groups = sorted(group_ids)
-        sig = _signature(
-            at(day, row["start"]), at(day, row["end"]), row["subject"], row["kind"], row["rooms"], groups
-        )
-        for batch in batch_ids | set(
-            LabGroup.objects.filter(pk__in=group_ids).values_list("batch_id", flat=True)
-        ):
-            new.setdefault(batch, set()).add(sig)
-    old = {}
-    for session in document.replaces.sessions.prefetch_related("batches", "lab_groups"):
-        groups = sorted(session.lab_groups.values_list("pk", flat=True))
-        sig = _signature(
-            session.starts, session.ends, session.subject_label, session.kind, session.rooms, groups
-        )
-        for batch in set(session.batches.values_list("pk", flat=True)) | set(
-            session.lab_groups.values_list("batch_id", flat=True)
-        ):
-            old.setdefault(batch, set()).add(sig)
-    return {b for b in set(new) | set(old) if new.get(b) != old.get(b)}
+        whole, labs = _session_targets(row, mapping)
+        parts.append((row, {pk: _part(pk, whole, labs, open_labs) for pk in batches}))
+    for day in class_dates(document):
+        for row, reached in parts:
+            if row["day"] != day.weekday():
+                continue
+            details = (at(day, row["start"]), at(day, row["end"]), row["subject"], row["kind"], row["rooms"])
+            for pk, part in reached.items():
+                note(new, pk, part, *details)
+    every_lab = {pk for labs in open_labs.values() for pk in labs}
+    for s in classes(dates[0], (dates[1] - dates[0]).days + 1, batches, every_lab):
+        whole, labs = {b.pk for b in s.for_batches}, {g.pk for g in s.for_labs}
+        for pk in batches:
+            part = _part(pk, whole, labs, open_labs)
+            note(old, pk, part, s.starts, s.ends, s.subject_label, s.kind, s.rooms)
+    return {pk for pk in batches if new[pk] != old[pk]}
+
+
+def _timetable_plan(document, active, mapping):
+    """What publishing a timetable does: its batches and students, and the timetables it covers up."""
+    ids = _covered(document, mapping)
+    batches = Batch.objects.filter(pk__in=ids).select_related("year").order_by("year__number", "name")
+    changed = _changed_batches(document, active, mapping)
+    students = {}
+    for batch_id in audiences.recipients([f"batch:{pk}" for pk in ids]).values():
+        students[batch_id] = students.get(batch_id, 0) + 1
+    replaces = {}
+    if dates := span(document):
+        shown = Shown(*dates, ids)
+        for batch in batches:
+            for coverage in shown.all(batch.pk):
+                old = replaces.setdefault(coverage.document_id, {"coverage": coverage, "batches": []})
+                old["batches"].append(batch_name(batch))
+    return {
+        "classes": len(active),
+        "batches": [
+            {
+                "id": b.pk,
+                "label": batch_name(b),
+                "students": students.get(b.pk, 0),
+                "changed": b.pk in changed,
+            }
+            for b in batches
+        ],
+        "notify": sum(count for pk, count in students.items() if pk in changed),
+        "replaces": [
+            {
+                "title": old["coverage"].document.title,
+                "starts_on": old["coverage"].starts.isoformat(),
+                "ends_on": old["coverage"].ends.isoformat(),
+                "batches": old["batches"],
+            }
+            for old in replaces.values()
+        ],
+    }
 
 
 @transaction.atomic
 def publish(actor, document, fingerprint):
     access.lock_portal()
     document = _locked(actor, document)
-    state = review(document)
+    rights = _rights(actor, document)
+    state = review(document, rights)
     if state["fingerprint"] != fingerprint:
         raise ValidationError(
             "The document changed after you reviewed it. Review it again before publishing."
         )
     if state["open_blocking"] or state["open_warnings"]:
         raise ValidationError("Resolve every blocking issue and acknowledge every warning first.")
-    if document.replaces_id:
+    if document.kind == "seating" and document.replaces_id:
         previous = DocumentImport.objects.select_for_update().get(pk=document.replaces_id)
         if previous.replacements.filter(status="published").exists():
             raise ValidationError("Another version already replaced that document.")
     active = [r for r in state["rows"] if not r["excluded"]]
     if not active:
-        raise ValidationError("There is nothing left to publish.")
-    summary = plan(document, state)
+        raise ValidationError(
+            "There is nothing left to publish." if document.kind == "seating" else "Add at least one class."
+        )
     if document.kind == "seating":
+        summary = plan(document, state)
         _publish_seating(actor, document, active)
     else:
-        _publish_timetable(actor, document, active, state["mapping"])
+        summary = _publish_timetable(actor, document, active, state["mapping"], rights)
     document.status = "published"
     document.published_at = timezone.now()
     document.published_by = actor
@@ -917,76 +1380,196 @@ def _publish_seating(actor, document, active):
     document.revisions.add(revision)
 
 
-def _publish_timetable(actor, document, active, mapping):
-    start = week_start(document)
-    changed = _changed_batches(document, active, mapping) if document.replaces_id else None
-    per_batch = {}
+def _publish_timetable(actor, document, active, mapping, rights):
+    """Date every class, record which batches and dates this timetable decides, and tell students."""
+    first, last = span(document)
+    covered = _covered(document, mapping)
+    batches = list(Batch.objects.filter(pk__in=covered).select_related("year", "period"))
+    for batch in batches:
+        if not rights.may("publish", batch.pk):
+            raise PermissionDenied(f"You cannot publish timetables for {batch_name(batch)}.")
+    changed = _changed_batches(document, active, mapping)
+    dates = class_dates(document)
+    sessions, targets = [], []
     for row in active:
-        day = start + datetime.timedelta(days=row["day"])
-        batch_ids, group_ids = _session_targets(row, mapping)
-        session = ClassSession.objects.create(
-            document=document,
-            key=row["key"],
-            starts=at(day, row["start"]),
-            ends=at(day, row["end"]),
-            subject_label=row["subject"][:120],
-            subject_id=mapping["subject"].get(normal(row["subject"]), {}).get("id"),
-            kind=row["kind"][:20],
-            rooms=row["rooms"],
+        reached = _session_targets(row, mapping)
+        subject_id = mapping["subject"].get(normal(row["subject"]), {}).get("id")
+        for day in dates:
+            if day.weekday() == row["day"]:
+                sessions.append(
+                    ClassSession(
+                        document=document,
+                        key=f"{row['key']}@{day:%y%m%d}",
+                        starts=at(day, row["start"]),
+                        ends=at(day, row["end"]),
+                        subject_label=row["subject"][:120],
+                        subject_id=subject_id,
+                        kind=row["kind"][:20],
+                        rooms=row["rooms"],
+                    )
+                )
+                targets.append(reached)
+    ClassSession.objects.bulk_create(sessions, batch_size=1000)
+    for number, field in enumerate((ClassSession.batches, ClassSession.lab_groups)):
+        name = "batch_id" if number == 0 else "labgroup_id"
+        field.through.objects.bulk_create(
+            (
+                field.through(classsession_id=session.pk, **{name: pk})
+                for session, reached in zip(sessions, targets)
+                for pk in reached[number]
+            ),
+            batch_size=2000,
         )
-        session.batches.set(batch_ids)
-        session.lab_groups.set(group_ids)
-        for batch in batch_ids | set(
-            LabGroup.objects.filter(pk__in=group_ids).values_list("batch_id", flat=True)
-        ):
-            per_batch.setdefault(batch, []).append(session)
-    week = f"{start:%d %b} – {start + datetime.timedelta(days=6):%d %b %Y}"
-    for batch in Batch.objects.filter(pk__in=per_batch).select_related("year", "period"):
-        if changed is not None and batch.pk not in changed:
+    TimetableCoverage.objects.bulk_create(
+        TimetableCoverage(document=document, batch=batch, starts=first, ends=last) for batch in batches
+    )
+    document.result = {**document.result, "mapping": mapping}
+    notified = 0
+    for batch in batches:
+        if batch.pk in changed:
+            notified += _notify_batch(actor, document, batch, active, mapping, rights.areas[batch.pk])
+    return {"classes": len(sessions), "batches": len(batches), "changed": len(changed), "notified": notified}
+
+
+def _notify_batch(actor, document, batch, active, mapping, area):
+    """Send one batch its new weekly classes, under the staff note. Returns how many it reaches."""
+    first, last = span(document)
+    open_labs = _open_labs([batch.pk])
+    dates = f"{spoken(first)} – {spoken(last, True)}"
+    lines = []
+    for row in sorted(active, key=lambda r: (r["day"], r["start"], r["end"])):
+        part = _part(batch.pk, *_session_targets(row, mapping), open_labs)
+        if part is None:
             continue
-        area = Area.objects.filter(scope__batch=batch, category__name="Timetable").first()
-        if area is None:
-            raise ValidationError(f"Batch {batch.name} has no Timetable area for class cards.")
-        if not access.content_allowed(actor, "publish", area, "timetable"):
-            raise PermissionDenied(f"You cannot publish class cards for batch {batch.name}.")
-        lines = []
-        for session in sorted(per_batch[batch.pk], key=lambda s: s.starts):
-            local = session.starts.astimezone(zone())
-            groups = (
-                ", ".join(sorted(session.lab_groups.filter(batch=batch).values_list("name", flat=True)))
-                or "Whole batch"
-            )
-            rooms = ", ".join(session.rooms) or "room to be announced"
-            lines.append(
-                f"{local:%a %d %b} {local:%H:%M}–{session.ends.astimezone(zone()):%H:%M} · {session.subject_label} "
-                f"{session.kind} · {rooms} · {groups}"
-            )
-        item = (
-            ContentItem.objects.filter(kind="timetable", area=area, withdrawn=False).order_by("-pk").first()
+        who = ", ".join(open_labs[batch.pk][pk] for pk in part) or "Whole batch"
+        lines.append(
+            f"{DAY_NAMES[row['day']]} {row['start']}–{row['end']} · {class_title(row['subject'], row['kind'])} · "
+            f"{', '.join(row['rooms']) or 'room to be announced'} · {who}"
         )
-        revision = publishing.write_revision(
-            actor,
-            {
-                "area": area,
-                "kind": "timetable",
-                "title": f"Timetable · {week}"[:200],
-                "body": "\n".join(lines),
-                "summary": (
-                    f"Updated timetable for {week}" if document.replaces_id else f"Timetable for {week}"
-                )[:500],
-            },
-            item,
-        )
-        publishing.transition(actor, revision, "publish")
-        document.revisions.add(revision)
+    off = ", ".join(spoken(d) for d in sorted(days_off(document)))
+    body = [
+        document.context.get("note", ""),
+        "\n".join(lines) or "No classes on these dates.",
+        f"No classes on {off}." if off else "",
+    ]
+    item = None
+    if document.replaces_id:
+        item = ContentItem.objects.filter(
+            revisions__documents=document.replaces_id, area=area, withdrawn=False
+        ).first()
+    revision = publishing.write_revision(
+        actor,
+        {
+            "area": area,
+            "kind": "timetable",
+            "title": f"Timetable · {dates}"[:200],
+            "body": "\n\n".join(part for part in body if part),
+            "summary": f"{'Updated timetable' if document.replaces_id else 'Timetable'} for {dates}",
+        },
+        item,
+    )
+    publishing.transition(actor, revision, "publish")
+    document.revisions.add(revision)
+    return revision.recipients.count()
 
 
-# Reading for students ---------------------------------------------------------------------------
+# Changing and taking down a published timetable -------------------------------------------------
 
 
-def live_documents(kind):
-    """Published documents that no later published version replaces."""
-    return DocumentImport.objects.filter(kind=kind, status="published").exclude(
+@transaction.atomic
+def copy(actor, document):
+    """Open a copy of a published timetable as a draft, for the batches this person may write for.
+
+    The published one stays until the copy is published over it.
+    """
+    document = DocumentImport.objects.select_for_update().get(pk=document.pk)
+    rights = TimetableRights(actor)
+    if document.kind != "timetable" or document.status not in {"published", "withdrawn"}:
+        raise ValidationError("Only a published timetable can be changed.")
+    covered = list(
+        Batch.objects.open()
+        .filter(timetables__document=document)
+        .select_related("year")
+        .order_by("year__number", "name")
+    )
+    batches = [b.pk for b in covered if rights.may("write", b.pk)]
+    if not batches:
+        raise PermissionDenied("You cannot change this timetable.")
+    draft = DocumentImport.objects.filter(replaces=document, author=actor, status="review").first()
+    if draft:
+        return draft
+    lab_batch = dict(LabGroup.objects.open().filter(batch__in=batches).values_list("pk", "batch_id"))
+    mapping = resolve_labels(document)
+    edits = {}
+    for row in rows(document):
+        if row["excluded"]:
+            continue
+        whole, labs = _session_targets(row, mapping)
+        groups = [{"batch_id": pk, "lab_id": None} for pk in sorted(whole & set(batches))]
+        groups += [
+            {"batch_id": lab_batch[pk], "lab_id": pk}
+            for pk in sorted(labs & set(lab_batch))
+            if lab_batch[pk] not in whole
+        ]
+        if groups:
+            key = f"m{len(edits) + 1}"
+            edits[key] = {
+                **{f: row[f] for f in SESSION_FIELDS if f != "groups"},
+                "groups": groups,
+                "key": key,
+                "source": None,
+                "day_label": DAY_NAMES[row["day"]],
+                "named_group": None,
+                "text": row["subject"],
+            }
+    first, last = span(document)
+    if last >= today():
+        first = max(first, today())
+    return _type_in(
+        actor,
+        "" if document.title == _default_title(covered) else document.title,
+        {
+            "batches": batches,
+            "starts_on": first.isoformat(),
+            "ends_on": last.isoformat(),
+            "days_off": [d.isoformat() for d in sorted(days_off(document)) if d >= first],
+        },
+        replaces=document,
+        edits=edits,
+    )
+
+
+@transaction.atomic
+def withdraw(actor, document, reason):
+    """Take a timetable down. Any earlier one for the same batches and dates shows again."""
+    access.lock_portal()
+    document = DocumentImport.objects.select_for_update().get(pk=document.pk)
+    if document.kind != "timetable" or document.status != "published":
+        raise ValidationError("Only a published timetable can be taken down.")
+    rights = TimetableRights(actor)
+    if not rights.all("publish", batch_ids(document)):
+        raise PermissionDenied("You can take down only a timetable whose batches you all publish to.")
+    reason = access.clean_reason(reason)
+    document.status = "withdrawn"
+    document.save(update_fields=["status"])
+    # Its notices list classes that no longer apply, and unsent ones must not go out.
+    for revision in document.revisions.select_related("item"):
+        if publishing.operative(revision.item) == revision:
+            revision.item.withdrawn = True
+            revision.item.save(update_fields=["withdrawn"])
+    access.audit(actor, "document.withdraw", document.pk, reason)
+    from . import google_calendar
+
+    google_calendar.queue_document(document)
+    return document
+
+
+# Reading for students# Reading for students ---------------------------------------------------------------------------
+
+
+def live_plans():
+    """Published seating plans that no later published version replaces."""
+    return DocumentImport.objects.filter(kind="seating", status="published").exclude(
         replacements__status="published"
     )
 
@@ -995,7 +1578,7 @@ def my_seats(user):
     now = timezone.now()
     seats = (
         Seat.objects.filter(student__user=user, ends__gte=now - datetime.timedelta(days=1))
-        .filter(document__in=live_documents("seating"))
+        .filter(document__in=live_plans())
         .select_related("document")
         .order_by("starts")
     )
@@ -1011,16 +1594,77 @@ def my_seats(user):
     ]
 
 
-def classes(reach, start, days):
-    """Classes from current timetables on these days, in the college's time zone."""
-    begin = datetime.datetime.combine(start, datetime.time(), tzinfo=zone())
-    end = datetime.datetime.combine(start + datetime.timedelta(days=days), datetime.time(), tzinfo=zone())
-    return (
-        ClassSession.objects.filter(reach, document__in=live_documents("timetable"))
-        .filter(starts__gte=begin, starts__lt=end)
+class Shown:
+    """Which published timetable each batch follows on each date: the newest one that covers it."""
+
+    def __init__(self, first, last, batches=None):
+        self.first, self.last = first, last
+        found = TimetableCoverage.objects.filter(
+            document__status="published", starts__lte=last, ends__gte=first
+        )
+        if batches is not None:
+            found = found.filter(batch__in=batches)
+        self.by_batch = {}
+        for coverage in (
+            found.select_related("document")
+            .defer("document__result", "document__edits", "document__excluded", "document__resolved")
+            .order_by("-document__published_at", "-pk")
+        ):
+            self.by_batch.setdefault(coverage.batch_id, []).append(coverage)
+
+    def on(self, batch_id, day):
+        return next((c for c in self.by_batch.get(batch_id, ()) if c.starts <= day <= c.ends), None)
+
+    def all(self, batch_id):
+        """Every timetable the batch follows on some of these dates, newest first."""
+        days = (self.first + datetime.timedelta(days=n) for n in range((self.last - self.first).days + 1))
+        used = {c.pk for day in days if (c := self.on(batch_id, day))}
+        return [c for c in self.by_batch.get(batch_id, ()) if c.pk in used]
+
+
+def classes(first, days, batches, labs, shown=None):
+    """The classes these batches and lab groups have on these days, in the college's time zone.
+
+    Each class says in `for_batches` and `for_labs` which of them still follow the timetable it is in.
+    """
+    begin, end = at(first, "00:00"), at(first + datetime.timedelta(days=days), "00:00")
+    batches, labs = set(batches), set(labs)
+    shown = shown or Shown(first, first + datetime.timedelta(days=days - 1))
+    documents = {c.document_id for found in shown.by_batch.values() for c in found}
+    found = []
+    for session in (
+        ClassSession.objects.filter(document__in=documents, starts__gte=begin, starts__lt=end)
+        .filter(Q(batches__in=batches) | Q(lab_groups__in=labs))
         .distinct()
         .order_by("starts", "ends", "pk")
-    )
+        .prefetch_related(
+            Prefetch("batches", queryset=Batch.objects.filter(pk__in=batches)),
+            Prefetch("lab_groups", queryset=LabGroup.objects.filter(pk__in=labs)),
+        )
+    ):
+        day = session.starts.astimezone(zone()).date()
+
+        def follows(batch_id):
+            current = shown.on(batch_id, day)
+            return current is not None and current.document_id == session.document_id
+
+        session.for_batches = [b for b in session.batches.all() if follows(b.pk)]
+        session.for_labs = [g for g in session.lab_groups.all() if follows(g.batch_id)]
+        if session.for_batches or session.for_labs:
+            found.append(session)
+    return found
+
+
+def week_state(shown, batch_id):
+    """Whether a timetable covers a batch in these dates, and the note staff left on the newest one."""
+    current = next(iter(shown.all(batch_id)), None)
+    if current is None:
+        return {"covered": False, "note": None}
+    note = current.document.context.get("note")
+    return {
+        "covered": True,
+        "note": {"text": note, "published_at": current.document.published_at.isoformat()} if note else None,
+    }
 
 
 def class_row(session):
@@ -1044,15 +1688,14 @@ def my_sessions(user, week=None):
         .first()
     )
     if membership is None:
-        return {"week_start": None, "sessions": []}
-    today = timezone.localdate(timezone=zone())
-    start = week or today - datetime.timedelta(days=today.weekday())
-    reach = Q(batches=membership.batch_id)
-    if membership.lab_group_id:
-        reach |= Q(lab_groups=membership.lab_group_id)
+        return {"week_start": None, "sessions": [], "covered": False, "note": None}
+    start = week or monday(today())
+    labs = [membership.lab_group_id] if membership.lab_group_id else []
+    shown = Shown(start, start + datetime.timedelta(days=6), [membership.batch_id])
     return {
         "week_start": start.isoformat(),
-        "sessions": [class_row(session) for session in classes(reach, start, 7)],
+        "sessions": [class_row(s) for s in classes(start, 7, [membership.batch_id], labs, shown)],
+        **week_state(shown, membership.batch_id),
     }
 
 
@@ -1063,7 +1706,7 @@ def personal_lines(revision, user):
         return []
     if document.kind == "seating":
         seat = Seat.objects.filter(
-            document__in=live_documents("seating"),
+            document__in=live_plans(),
             student__user=user,
             document__revisions__item=revision.item,
         ).first()
@@ -1074,14 +1717,18 @@ def personal_lines(revision, user):
             f"Your seat: Room {seat.room} · {seat.position}",
             f"{local:%A %d %B %Y}, {local:%H:%M}–{seat.ends.astimezone(zone()):%H:%M}",
         ]
-    start = week_start(document)
+    # One ordinary week stands for the rest: this one, or the first full week of a later timetable.
+    first, last = span(document)
+    start = monday(max(first, min(today(), last)))
+    if start < first and start + datetime.timedelta(days=7) <= last:
+        start += datetime.timedelta(days=7)
     found = my_sessions(user, start)["sessions"]
     lines = []
     for s in found:
         begin = datetime.datetime.fromisoformat(s["starts"]).astimezone(zone())
         end = datetime.datetime.fromisoformat(s["ends"]).astimezone(zone())
         lines.append(
-            f"{begin:%a %d %b} {begin:%H:%M}–{end:%H:%M} · {s['subject']} {s['kind']} · "
+            f"{begin:%a %d %b} {begin:%H:%M}–{end:%H:%M} · {class_title(s['subject'], s['kind'])} · "
             f"{', '.join(s['rooms']) or 'room to be announced'}"
         )
     return lines
