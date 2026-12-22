@@ -28,6 +28,12 @@ def client(region):
     )
 
 
+def reason(error):
+    """The kind of error, without its text, which can name the bucket, account or key."""
+    code = error.response.get("Error", {}).get("Code") if isinstance(error, ClientError) else None
+    return f"{type(error).__name__} {code}" if code else type(error).__name__
+
+
 def object_params(upload):
     if not settings.UPLOAD_S3_BUCKET:
         raise ValidationError("File storage is not configured. Contact support.")
@@ -45,8 +51,8 @@ def put(upload, data):
             ChecksumSHA256=base64.b64encode(sha256(data).digest()).decode("ascii"),
             IfNoneMatch="*",
         )
-    except (BotoCoreError, ClientError):
-        logger.warning("S3 upload failed for upload %s", upload.pk)
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("S3 upload failed for upload %s: %s", upload.pk, reason(error))
         raise ValidationError("File storage is unavailable. Try again later.") from None
 
 
@@ -58,13 +64,13 @@ def read(upload, limit):
             if response["ContentLength"] != upload.size:
                 raise ValidationError("Stored file integrity check failed. Contact support.")
             return body.read(limit)
-    except (BotoCoreError, ClientError):
-        logger.warning("S3 read failed for upload %s", upload.pk)
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("S3 read failed for upload %s: %s", upload.pk, reason(error))
         raise ValidationError("Stored file is unavailable. Contact support.") from None
 
 
 def clean_up_uncommitted(upload):
     try:
         client(settings.UPLOAD_S3_REGION).delete_object(**object_params(upload))
-    except (BotoCoreError, ClientError):
-        logger.warning("Could not remove uncommitted S3 upload %s", upload.pk)
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("Could not remove uncommitted S3 upload %s: %s", upload.pk, reason(error))

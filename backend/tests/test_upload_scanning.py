@@ -14,7 +14,7 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 from portal import files, forms, publishing, upload_scanning, upload_storage
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, MissingDependencyException
 from s3_test_support import mock_upload_bucket
 from portal.models import FormVersion, Upload, Revision
 
@@ -296,6 +296,37 @@ class UploadScanningTests(TestCase):
         Upload.objects.filter(pk=upload.pk).update(scan="quarantined", removed_at=timezone.now())
         with override_settings(UPLOAD_SCAN_COMMAND=self.scanner("raise SystemExit(0)")):
             self.assertFalse(upload_scanning.process_one())
+
+    def test_storage_failures_log_the_kind_of_error_and_nothing_private(self):
+        upload = self.pdf()
+        denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "private-arn"}}, "PutObject")
+        missing = MissingDependencyException(msg="private-text")
+        steps = [
+            ("put_object", lambda: upload_storage.put(upload, b"private-content")),
+            ("get_object", lambda: upload_storage.read(upload, 10)),
+            ("delete_object", lambda: upload_storage.clean_up_uncommitted(upload)),
+        ]
+        for method, call in steps:
+            for error, kind in [
+                (denied, "ClientError AccessDenied"),
+                (missing, "MissingDependencyException"),
+            ]:
+                with (
+                    self.subTest(method=method, kind=kind),
+                    patch.object(self.s3, method, side_effect=error),
+                    self.assertLogs("portal.upload_storage", "WARNING") as logs,
+                ):
+                    if method == "delete_object":
+                        call()
+                    else:
+                        with self.assertRaisesMessage(ValidationError, "unavailable"):
+                            call()
+                self.assertEqual(len(logs.records), 1)
+                line = logs.output[0]
+                self.assertTrue(line.endswith(f"{upload.pk}: {kind}"), line)
+                self.assertIsNone(logs.records[0].exc_info)
+                for private in ["private", "portal-test-uploads", upload.filename]:
+                    self.assertNotIn(private, line)
 
     def test_write_failure_rolls_back_record_and_rejects_oversized_or_macro_documents(self):
         with override_settings(UPLOAD_S3_BUCKET=""):

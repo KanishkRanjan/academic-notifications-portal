@@ -680,6 +680,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "awscrt",
+    "version": "0.38.0",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "boto3",
     "version": "1.44.22",
     "license": "Apache-2.0",
