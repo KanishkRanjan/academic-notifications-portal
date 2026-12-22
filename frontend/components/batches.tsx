@@ -1,7 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { ArrowRightLeft, Search, Undo2 } from "lucide-react";
+import {
+  ArrowRightLeft,
+  CalendarPlus,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Search,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { api } from "../lib/api";
 import {
   batchDirectorySchema,
@@ -11,11 +20,16 @@ import {
   movedSchema,
   recentMovesSchema,
   undoneSchema,
+  yearConfirmedSchema,
+  yearReplySchema,
+  yearStudentsSchema,
   type AcademicData,
   type BatchDirectory,
   type BatchStudent,
   type MoveCheck,
   type RecentMove,
+  type YearDraft,
+  type YearStudent,
 } from "../lib/academic";
 import {
   updatePortalParams,
@@ -24,7 +38,6 @@ import {
 } from "../lib/portal-location";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
 import { Picker, singleValue, type PickerNode } from "./picker";
-import { AnnualRollover, ScheduledChanges } from "./roster";
 
 type Outcome = NonNullable<BatchStudent["status"]>;
 
@@ -58,29 +71,35 @@ export function BatchesPage({
 }) {
   const [view, setView] = usePortalTab(
     "batches",
-    ["students", "moves", "annual", "scheduled"] as const,
+    ["students", "moves", "year"] as const,
     "students",
   );
+  if (view === "year")
+    return (
+      <YearChange
+        timeZone={data.time_zone}
+        close={() => setView("students", ["batch", "step"])}
+        changed={changed}
+      />
+    );
   return (
     <SectionTabs
       label="Batches"
       items={[
         { id: "students", label: "Students" },
         { id: "moves", label: "Recent moves" },
-        { id: "annual", label: "Annual rollover" },
-        { id: "scheduled", label: "Scheduled changes" },
       ]}
       selected={view}
       onSelect={(next) => setView(next, ["batch"])}
     >
       {view === "students" ? (
-        <BatchStudents timeZone={data.time_zone} changed={changed} />
-      ) : view === "moves" ? (
-        <RecentMoves timeZone={data.time_zone} changed={changed} />
-      ) : view === "annual" ? (
-        <AnnualRollover data={data} changed={changed} />
+        <BatchStudents
+          timeZone={data.time_zone}
+          changed={changed}
+          startYear={() => setView("year", ["batch"])}
+        />
       ) : (
-        <ScheduledChanges data={data} changed={changed} />
+        <RecentMoves timeZone={data.time_zone} changed={changed} />
       )}
     </SectionTabs>
   );
@@ -89,9 +108,11 @@ export function BatchesPage({
 function BatchStudents({
   timeZone,
   changed,
+  startYear,
 }: {
   timeZone: string;
   changed: () => Promise<void>;
+  startYear: () => void;
 }) {
   const { params } = usePortalLocation();
   const chosen = params.get("batch");
@@ -119,7 +140,13 @@ function BatchStudents({
     void loadDirectory();
   }, [loadDirectory]);
 
-  const batches = directory?.batches ?? [];
+  const [undoing, setUndoing] = useState<RecentMove | null>(null);
+  const upcoming = directory?.upcoming?.batches.length
+    ? directory.upcoming
+    : null;
+  // Next year's batches show the students planned into them; moving one there changes the plan.
+  const next = !!upcoming?.batches.some((item) => String(item.id) === chosen);
+  const batches = (next ? upcoming?.batches : directory?.batches) ?? [];
   const batch =
     batches.find((item) => String(item.id) === chosen) ??
     batches.find((item) => item.students > 0) ??
@@ -159,11 +186,79 @@ function BatchStudents({
       />
     );
   if (!directory) return <p role="status">Loading batches…</p>;
-  if (!directory.period)
+  const change = directory.year_change;
+  const banner =
+    change?.state === "confirmed" ? (
+      <div className="notice year-banner">
+        <p>
+          <strong>
+            {new Date(change.starts) > new Date()
+              ? `${change.name} starts ${day(change.starts, timeZone)}`
+              : `${change.name} started ${day(change.starts, timeZone)}`}
+          </strong>{" "}
+          · {people(change.count)}{" "}
+          {new Date(change.starts) > new Date() ? "moving" : "moved"}. Undo
+          until {day(change.undo_until, timeZone)}.
+        </p>
+        <button
+          type="button"
+          className="button"
+          onClick={() =>
+            setUndoing({
+              id: change.operation,
+              kind: "year",
+              count: change.count,
+              names: [],
+              to: null,
+              status: null,
+              starts: change.starts,
+              at: change.starts,
+              by: "",
+              reason: "",
+              undo_until: change.undo_until,
+              can_undo: true,
+            })
+          }
+        >
+          <Undo2 size={16} aria-hidden="true" /> Undo year change
+        </button>
+      </div>
+    ) : null;
+  const undoDialog = undoing && (
+    <UndoDialog
+      move={undoing}
+      onClose={() => setUndoing(null)}
+      undone={async (text) => {
+        setUndoing(null);
+        updatePortalParams({ batch: null }, true);
+        await loadDirectory();
+        setMessage(text);
+        await changed();
+      }}
+    />
+  );
+  const yearButton = change?.state !== "confirmed" && (
+    <button type="button" className="button" onClick={startYear}>
+      <CalendarPlus size={16} aria-hidden="true" />{" "}
+      {change?.state === "draft" ? `Continue ${change.name}` : "Start new year"}
+    </button>
+  );
+  if (!directory.period && !next)
     return (
-      <p className="notice">
-        No academic period covers today. Add one in College calendar.
-      </p>
+      <div className="batch-page">
+        {banner}
+        {message && (
+          <p className="notice" role="status">
+            {message}
+          </p>
+        )}
+        <p className="notice">
+          No academic period covers today. Start the new year here, or add the
+          current one in College calendar.
+        </p>
+        <div>{yearButton}</div>
+        {undoDialog}
+      </div>
     );
 
   const years = [...new Set(batches.map((item) => item.year))];
@@ -173,9 +268,10 @@ function BatchStudents({
     !!students?.length &&
     students.every((student) => chosenIds.has(student.id));
 
-  function open(id: string) {
+  function open(id: string | null) {
     setQuery("");
     setMessage("");
+    setSelected([]);
     updatePortalParams({ batch: id }, true);
   }
   function toggle(student: BatchStudent) {
@@ -190,22 +286,57 @@ function BatchStudents({
     <div className="batch-page">
       <div className="section-heading">
         <div>
-          <h2>Batches {directory.period.name}</h2>
+          <h2>Batches {next ? upcoming?.name : directory.period?.name}</h2>
           <p className="muted small">
-            Choose a batch, tick students, then move them.
+            {next
+              ? "The plan for next year. Moving a student here changes only their plan."
+              : "Choose a batch, tick students, then move them."}
           </p>
         </div>
+        {yearButton}
       </div>
-      <label className="search-box batch-search">
-        <Search size={16} aria-hidden="true" />
-        <input
-          type="search"
-          aria-label="Find a student in any batch"
-          placeholder="Find a student by name or roll number"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
+      {banner}
+      {upcoming && directory.period && (
+        <div className="batch-years" role="group" aria-label="Academic year">
+          <button
+            type="button"
+            className="button"
+            aria-pressed={!next}
+            onClick={() => open(null)}
+          >
+            This year · {directory.period.name}
+          </button>
+          <button
+            type="button"
+            className="button"
+            aria-pressed={next}
+            onClick={() =>
+              open(
+                String(
+                  (
+                    upcoming.batches.find((item) => item.students > 0) ??
+                    upcoming.batches[0]
+                  ).id,
+                ),
+              )
+            }
+          >
+            Next year · {upcoming.name}
+          </button>
+        </div>
+      )}
+      {!next && (
+        <label className="search-box batch-search">
+          <Search size={16} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Find a student in any batch"
+            placeholder="Find a student by name or roll number"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      )}
       {!term && (
         <>
           <div className="batch-years" role="group" aria-label="Study year">
@@ -224,7 +355,7 @@ function BatchStudents({
                 </button>
               );
             })}
-            {directory.unplaced > 0 && (
+            {!next && directory.unplaced > 0 && (
               <button
                 type="button"
                 className="button"
@@ -372,6 +503,7 @@ function BatchStudents({
         <MoveDialog
           students={selected}
           batches={batches}
+          planned={next ? upcoming!.name : null}
           timeZone={timeZone}
           onClose={() => setMoving(false)}
           moved={async (text) => {
@@ -383,6 +515,7 @@ function BatchStudents({
           }}
         />
       )}
+      {undoDialog}
     </div>
   );
 }
@@ -399,12 +532,15 @@ function day(value: string, timeZone: string) {
 function MoveDialog({
   students,
   batches,
+  planned,
   timeZone,
   onClose,
   moved,
 }: {
   students: BatchStudent[];
   batches: BatchDirectory["batches"];
+  /** The next year's name, when changing what is planned for it. */
+  planned: string | null;
   timeZone: string;
   onClose: () => void;
   moved: (message: string) => Promise<void>;
@@ -434,7 +570,8 @@ function MoveDialog({
     status,
     batch: studying ? batchId || null : null,
     lab: studying ? labId || null : null,
-    starts: starts ? new Date(starts).toISOString() : null,
+    starts: starts && !planned ? new Date(starts).toISOString() : null,
+    planned: !!planned,
   };
   const ready = !studying || !!batchId;
   const key = JSON.stringify(choice);
@@ -505,7 +642,7 @@ function MoveDialog({
         [
           `${who}: ${place}`,
           status === "active" ? "" : statusBadge[status],
-          starts ? `from ${day(result.at, timeZone)}` : "",
+          starts || planned ? `from ${day(result.at, timeZone)}` : "",
         ]
           .filter(Boolean)
           .join(" · ") + ". You can undo this in Recent moves.",
@@ -527,7 +664,11 @@ function MoveDialog({
         }}
       >
         <h2 id={heading}>
-          {confirming ? `Are you sure about ${who}?` : `Move ${who}`}
+          {confirming
+            ? `Are you sure about ${who}?`
+            : planned
+              ? `Change the ${planned} plan for ${who}`
+              : `Move ${who}`}
         </h2>
         {confirming && result ? (
           <>
@@ -594,14 +735,16 @@ function MoveDialog({
                 )}
               </>
             )}
-            <label className="field">
-              Starts (leave empty for now)
-              <input
-                type="datetime-local"
-                value={starts}
-                onChange={(event) => setStarts(event.target.value)}
-              />
-            </label>
+            {!planned && (
+              <label className="field">
+                Starts (leave empty for now)
+                <input
+                  type="datetime-local"
+                  value={starts}
+                  onChange={(event) => setStarts(event.target.value)}
+                />
+              </label>
+            )}
             <label className="field">
               Reason
               <input
@@ -656,7 +799,9 @@ function MoveDialog({
                 ? `Yes, change ${who}`
                 : serious
                   ? "Review change"
-                  : `Move ${who}`}
+                  : planned
+                    ? "Change plan"
+                    : `Move ${who}`}
           </button>
         </div>
       </form>
@@ -794,7 +939,7 @@ function moveTitle(move: RecentMove) {
       ? ` · ${statusBadge[move.status]}`
       : "";
   if (move.kind === "undo") return `Undone: ${names}`;
-  if (move.kind === "year") return `Annual rollover: ${people(move.count)}`;
+  if (move.kind === "year") return `New academic year: ${people(move.count)}`;
   return `${names} → ${move.to ?? "batch"}${outcome}`;
 }
 
@@ -849,8 +994,12 @@ function UndoDialog({
         </p>
         <p className="muted small">
           {new Date(move.starts) > new Date()
-            ? "It has not started, so it will be cancelled."
-            : "Students go back to their earlier batch and lab from now. The history keeps both moves."}
+            ? move.kind === "year"
+              ? "Nobody moves up, and this year carries on. Next year's batches and subjects stay, so you can start again."
+              : "It has not started, so it will be cancelled."
+            : move.kind === "year"
+              ? "Everyone goes back to their earlier study year and batch from now, recorded as repeating. The history keeps both moves."
+              : "Students go back to their earlier batch and lab from now. The history keeps both moves."}
         </p>
         <label className="field">
           Reason
@@ -882,5 +1031,799 @@ function UndoDialog({
         </div>
       </form>
     </Dialog>
+  );
+}
+
+// Start new year -----------------------------------------------------------------------------------
+
+const steps = ["setup", "review", "confirm"] as const;
+type Step = (typeof steps)[number];
+
+function YearChange({
+  timeZone,
+  close,
+  changed,
+}: {
+  timeZone: string;
+  close: () => void;
+  changed: () => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<YearDraft | null | undefined>();
+  const [step, setStep] = usePortalTab("step", steps, "setup");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      setDraft((await api("roster/year", yearReplySchema)).draft);
+      setError("");
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** Sends one change and shows the draft Django returns. Resolves to whether it worked. */
+  async function send(action: string, body: unknown) {
+    setBusy(true);
+    setMessage("");
+    try {
+      setDraft(
+        (await api(`roster/year/${action}`, yearReplySchema, body)).draft,
+      );
+      return true;
+    } catch (failure) {
+      setMessage(errorMessage(failure));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const heading = (
+    <div className="section-heading">
+      <div>
+        <h2>{draft ? `Start ${draft.name}` : "Start new year"}</h2>
+        {draft && (
+          <p className="muted small">
+            Started by {draft.by}. Each step is saved when you continue, last on{" "}
+            {day(draft.updated, timeZone)}.
+          </p>
+        )}
+      </div>
+      <button type="button" className="button" onClick={close}>
+        Back to batches
+      </button>
+    </div>
+  );
+  if (error) return <LoadError message={error} retry={() => void load()} />;
+  if (draft === undefined) return <p role="status">Loading…</p>;
+  if (!draft)
+    return (
+      <div className="batch-page">
+        {heading}
+        <p>
+          Once a year, move everyone up together. The portal copies this
+          year&rsquo;s batches, lab groups and subjects, and each student keeps
+          their batch letter and lab unless you change it. Nothing happens until
+          you confirm.
+        </p>
+        {message && (
+          <p className="notice" role="alert">
+            {message}
+          </p>
+        )}
+        <div>
+          <button
+            type="button"
+            className="button primary"
+            disabled={busy}
+            onClick={() => void send("start", {})}
+          >
+            {busy ? "Preparing…" : "Prepare next year"}
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="batch-page">
+      {heading}
+      <ol className="year-steps">
+        {(
+          [
+            ["setup", "Set up"],
+            ["review", "Review students"],
+            ["confirm", "Confirm"],
+          ] satisfies [Step, string][]
+        ).map(([id, label], index) => (
+          <li key={id}>
+            <button
+              // Leaving the set-up saves it first.
+              type={step === "setup" && id !== "setup" ? "submit" : "button"}
+              form={
+                step === "setup" && id !== "setup" ? "year-setup" : undefined
+              }
+              aria-current={step === id ? "step" : undefined}
+              onClick={() => {
+                if (step !== "setup") setStep(id);
+              }}
+            >
+              {index + 1}. {label}
+            </button>
+          </li>
+        ))}
+      </ol>
+      {message && (
+        <p className="notice" role="alert">
+          {message}
+        </p>
+      )}
+      {step === "setup" ? (
+        <YearSetup
+          key={draft.updated}
+          draft={draft}
+          busy={busy}
+          save={async (body) => {
+            if (await send("setup", body)) setStep("review");
+          }}
+          discard={async () => {
+            if (await send("discard", {})) close();
+          }}
+        />
+      ) : step === "review" ? (
+        <YearReview
+          draft={draft}
+          busy={busy}
+          change={(body) => send("students", body)}
+          next={() => setStep("confirm")}
+        />
+      ) : (
+        <YearConfirm
+          draft={draft}
+          timeZone={timeZone}
+          busy={busy}
+          review={() => setStep("review")}
+          confirm={async (reason) => {
+            setBusy(true);
+            setMessage("");
+            try {
+              await api("roster/year/confirm", yearConfirmedSchema, {
+                id: draft.id,
+                reviewed: draft.reviewed,
+                reason,
+              });
+              await changed();
+              close();
+            } catch (failure) {
+              const text = errorMessage(failure);
+              await load();
+              setMessage(text);
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+type BatchDraft = { key: string; year: number; name: string; labs: string };
+
+function YearSetup({
+  draft,
+  busy,
+  save,
+  discard,
+}: {
+  draft: YearDraft;
+  busy: boolean;
+  save: (body: unknown) => Promise<void>;
+  discard: () => Promise<void>;
+}) {
+  const [name, setName] = useState(draft.name);
+  const [starts, setStarts] = useState(draft.starts);
+  const [ends, setEnds] = useState(draft.ends);
+  const [batches, setBatches] = useState<BatchDraft[]>(
+    draft.batches.map((item) => ({ ...item, labs: item.labs.join(", ") })),
+  );
+  const [subjects, setSubjects] = useState(
+    draft.subjects.filter((item) => item.copy).map((item) => item.id),
+  );
+  const [discarding, setDiscarding] = useState(false);
+  const edit = (key: string, values: Partial<BatchDraft>) =>
+    setBatches((items) =>
+      items.map((item) => (item.key === key ? { ...item, ...values } : item)),
+    );
+  const problems = draft.subjects.filter((item) => item.problem);
+  return (
+    <form
+      id="year-setup"
+      className="year-setup"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save({
+          name: name.trim(),
+          starts,
+          ends,
+          batches: batches.map(({ key, year, name: title, labs }) => ({
+            key,
+            year,
+            name: title.trim(),
+            labs: labs
+              .split(",")
+              .map((lab) => lab.trim())
+              .filter(Boolean),
+          })),
+          subjects,
+        });
+      }}
+    >
+      <fieldset disabled={busy}>
+        <div className="year-dates">
+          <label className="field">
+            Name
+            <input
+              required
+              maxLength={80}
+              disabled={draft.locked}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            Starts
+            <input
+              type="date"
+              required
+              disabled={draft.locked}
+              value={starts}
+              onChange={(event) => setStarts(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            Ends
+            <input
+              type="date"
+              required
+              disabled={draft.locked}
+              value={ends}
+              onChange={(event) => setEnds(event.target.value)}
+            />
+          </label>
+        </div>
+        {draft.locked && (
+          <p className="muted small">
+            Students are already planned into this year, so its dates stay as
+            they are. Undo those moves first to change them.
+          </p>
+        )}
+        <h3>Batches and lab groups</h3>
+        <p className="muted small">
+          Copied from {draft.source}. Labs follow the students: next
+          year&rsquo;s Year 3 A has this year&rsquo;s Year 2 A labs.
+        </p>
+        <div className="year-batches">
+          {[1, 2, 3, 4].map((year) => (
+            <section key={year} aria-label={`Year ${year}`}>
+              <h4>Year {year}</h4>
+              {batches
+                .filter((item) => item.year === year)
+                .map((item) => (
+                  <div className="year-batch" key={item.key}>
+                    <label className="field">
+                      Batch
+                      <input
+                        required
+                        maxLength={40}
+                        value={item.name}
+                        onChange={(event) =>
+                          edit(item.key, { name: event.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      Labs, separated by commas
+                      <input
+                        value={item.labs}
+                        placeholder="None"
+                        onChange={(event) =>
+                          edit(item.key, { labs: event.target.value })
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="button"
+                      aria-label={`Remove Year ${year} Batch ${item.name}`}
+                      onClick={() =>
+                        setBatches(batches.filter((b) => b.key !== item.key))
+                      }
+                    >
+                      <Trash2 size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              <button
+                type="button"
+                className="text-button"
+                onClick={() =>
+                  setBatches([
+                    ...batches,
+                    {
+                      key: crypto.randomUUID().slice(0, 12),
+                      year,
+                      name: "",
+                      labs: "",
+                    },
+                  ])
+                }
+              >
+                <Plus size={14} aria-hidden="true" /> Add a batch
+              </button>
+            </section>
+          ))}
+        </div>
+        <h3>Subjects to copy</h3>
+        {!draft.subjects.length && (
+          <p className="muted small">{draft.source} has no subjects to copy.</p>
+        )}
+        <div className="choices">
+          {draft.subjects
+            .filter((item) => !item.problem)
+            .map((item) => (
+              <label className="choice" key={item.id}>
+                <input
+                  type="checkbox"
+                  checked={subjects.includes(item.id)}
+                  onChange={(event) =>
+                    setSubjects(
+                      event.target.checked
+                        ? [...subjects, item.id]
+                        : subjects.filter((id) => id !== item.id),
+                    )
+                  }
+                />
+                <span>
+                  {item.label} <span className="muted">· {item.audience}</span>
+                </span>
+              </label>
+            ))}
+        </div>
+        {problems.length > 0 && (
+          <div className="move-warnings year-problems">
+            <strong>These can&rsquo;t be copied:</strong>
+            {problems.map((item) => (
+              <p key={item.id}>
+                {item.label}: {item.problem}
+              </p>
+            ))}
+          </div>
+        )}
+        <div className="dialog-actions">
+          {discarding ? (
+            <>
+              <span>Discard everything prepared here?</span>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setDiscarding(false)}
+              >
+                Keep it
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => void discard()}
+              >
+                Discard
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="button"
+              onClick={() => setDiscarding(true)}
+            >
+              Discard…
+            </button>
+          )}
+          <button className="button primary">
+            {busy ? "Saving…" : "Save and review students"}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+function YearReview({
+  draft,
+  busy,
+  change,
+  next,
+}: {
+  draft: YearDraft;
+  busy: boolean;
+  change: (body: unknown) => Promise<boolean>;
+  next: () => void;
+}) {
+  const [open, setOpen] = useState<number | null>(null);
+  return (
+    <>
+      <p>
+        Everyone moves up with their batch. Open a batch to change the
+        exceptions, such as students who repeat or switch batch.
+      </p>
+      <ul className="year-groups">
+        {draft.groups.map((group) => (
+          <li key={group.batch}>
+            <button
+              type="button"
+              className="year-group"
+              aria-expanded={open === group.batch}
+              onClick={() => setOpen(open === group.batch ? null : group.batch)}
+            >
+              {open === group.batch ? (
+                <ChevronDown size={18} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={18} aria-hidden="true" />
+              )}
+              <strong>
+                {group.label} → {group.to ?? "No batch"}
+              </strong>
+              <span className="muted">
+                {people(group.moving)}
+                {group.exceptions > 0 &&
+                  ` · ${group.exceptions} ${group.exceptions === 1 ? "exception" : "exceptions"}`}
+              </span>
+              {group.problems > 0 && (
+                <span className="badge exam">{group.problems} to decide</span>
+              )}
+            </button>
+            {open === group.batch && (
+              <YearGroup
+                key={draft.reviewed[group.batch]}
+                batch={group.batch}
+                year={group.year}
+                draft={draft}
+                busy={busy}
+                change={change}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {draft.away.length > 0 && (
+        <p className="muted small">
+          <strong>Already away, and not moved:</strong>{" "}
+          {draft.away
+            .map((item) => `${item.name} (${item.placement})`)
+            .join(", ")}
+          . Open their batch if someone is returning.
+        </p>
+      )}
+      {draft.planned.length > 0 && (
+        <p className="muted small">
+          <strong>Already have a later move, and are left as they are:</strong>{" "}
+          {draft.planned.join(", ")}.
+        </p>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="button primary" onClick={next}>
+          Continue to confirm
+        </button>
+      </div>
+    </>
+  );
+}
+
+function YearGroup({
+  batch,
+  year,
+  draft,
+  busy,
+  change,
+}: {
+  batch: number;
+  year: number;
+  draft: YearDraft;
+  busy: boolean;
+  change: (body: unknown) => Promise<boolean>;
+}) {
+  const [students, setStudents] = useState<YearStudent[] | null>(null);
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState<number[]>([]);
+  const [status, setStatus] = useState<Outcome>("active");
+  const [target, setTarget] = useState("");
+  const [lab, setLab] = useState("");
+  const [filter, setFilter] = useState("");
+  useEffect(() => {
+    let current = true;
+    api(`roster/year/students?batch=${batch}`, yearStudentsSchema)
+      .then((rows) => current && setStudents(rows))
+      .catch((failure) => current && setError(errorMessage(failure)));
+    return () => {
+      current = false;
+    };
+  }, [batch]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!students) return <p role="status">Loading students…</p>;
+  const final = year === 4;
+  const choices = outcomes.filter(
+    (item) => !(final && item.value === "active"),
+  );
+  const outcome = final && status === "active" ? "graduate" : status;
+  const options = draft.batches.filter(
+    (item) => item.year === (outcome === "repeat" || final ? year : year + 1),
+  );
+  const chosen = options.find((item) => item.key === target);
+  const placed = !["withdraw", "graduate"].includes(outcome);
+  const movable = students.filter((student) => !student.planned);
+  const words = filter.trim().toLowerCase().split(/\s+/);
+  const shown = students.filter((student) =>
+    words.every((word) =>
+      `${student.name} ${student.registration}`.toLowerCase().includes(word),
+    ),
+  );
+  const send = (body: object) =>
+    void change({ students: selected, batch: null, lab: null, ...body });
+  return (
+    <div className="year-students">
+      <div className="year-change-bar">
+        <input
+          type="search"
+          aria-label="Find a student in this batch"
+          placeholder="Find a student"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+        <span aria-live="polite">
+          {selected.length
+            ? `${people(selected.length)} selected`
+            : "Tick students to change them"}
+        </span>
+        {selected.length > 0 && (
+          <>
+            <select
+              aria-label="What happens"
+              value={outcome}
+              onChange={(event) => {
+                const value = outcomes.find(
+                  (item) => item.value === event.target.value,
+                );
+                if (value) setStatus(value.value);
+                setTarget("");
+                setLab("");
+              }}
+            >
+              {choices.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.value === "active"
+                    ? "Move up to another batch or lab"
+                    : item.label}
+                </option>
+              ))}
+            </select>
+            {placed && (
+              <select
+                aria-label="Batch next year"
+                value={target}
+                onChange={(event) => {
+                  setTarget(event.target.value);
+                  setLab("");
+                }}
+              >
+                <option value="">Same batch letter</option>
+                {options.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    Year {item.year} · Batch {item.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {placed && !!chosen?.labs.length && (
+              <select
+                aria-label="Lab next year"
+                value={lab}
+                onChange={(event) => setLab(event.target.value)}
+              >
+                <option value="">Same lab, if there is one</option>
+                {chosen.labs.map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              className="button primary"
+              disabled={busy || (outcome === "active" && !target)}
+              onClick={() =>
+                send({
+                  status: outcome,
+                  batch: placed ? target || null : null,
+                  lab: placed ? lab || null : null,
+                })
+              }
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => send({ status: "default" })}
+            >
+              Reset
+            </button>
+          </>
+        )}
+      </div>
+      <ul className="batch-list">
+        {movable.length > 1 && !filter.trim() && (
+          <li>
+            <label>
+              <input
+                type="checkbox"
+                checked={selected.length === movable.length}
+                onChange={(event) =>
+                  setSelected(
+                    event.target.checked ? movable.map((item) => item.id) : [],
+                  )
+                }
+              />
+              <span className="muted">Select everyone in this batch</span>
+            </label>
+          </li>
+        )}
+        {shown.map((student) => (
+          <li key={student.id}>
+            <label>
+              <input
+                type="checkbox"
+                disabled={student.planned}
+                checked={selected.includes(student.id)}
+                onChange={(event) =>
+                  setSelected(
+                    event.target.checked
+                      ? [...selected, student.id]
+                      : selected.filter((id) => id !== student.id),
+                  )
+                }
+              />
+              <span className="batch-person">
+                <strong>{student.name}</strong>
+                <span className="muted">
+                  {[
+                    student.registration,
+                    student.lab_now && `Lab ${student.lab_now} now`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                <span className={student.problem ? "field-error" : "muted"}>
+                  {student.problem
+                    ? `This student ${student.problem}`
+                    : student.planned
+                      ? "Already has a later move"
+                      : student.status === null
+                        ? `Stays ${student.now === "defer" ? "deferred" : "on leave"}`
+                        : [
+                            student.to,
+                            student.status !== "active" &&
+                              statusBadge[student.status],
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                </span>
+              </span>
+              {student.exception && (
+                <span className="badge purple">Exception</span>
+              )}
+            </label>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function YearConfirm({
+  draft,
+  timeZone,
+  busy,
+  review,
+  confirm,
+}: {
+  draft: YearDraft;
+  timeZone: string;
+  busy: boolean;
+  review: () => void;
+  confirm: (reason: string) => Promise<void>;
+}) {
+  const [reason, setReason] = useState("");
+  const { totals } = draft;
+  const copied = draft.subjects.filter((item) => item.copy).length;
+  const lines: [string, number][] = [
+    ["Move up a year", totals.up],
+    ["Graduate", totals.graduate],
+    ["Repeat the year", totals.repeat],
+    ["On leave or deferred next year", totals.away],
+    ["Withdrawn", totals.withdraw],
+    ["Already away, not moved", draft.away.length],
+  ];
+  return (
+    <form
+      className="year-confirm"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void confirm(reason.trim());
+      }}
+    >
+      <dl className="year-totals">
+        {lines
+          .filter(([, count]) => count > 0)
+          .map(([label, count]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{count}</dd>
+            </div>
+          ))}
+      </dl>
+      <p>
+        <strong>{draft.name}</strong> starts {day(draft.starts, timeZone)} with{" "}
+        {draft.batches.length} batches and {copied}{" "}
+        {copied === 1 ? "subject" : "subjects"}. Students stay where they are
+        until then.
+      </p>
+      {totals.no_lab > 0 && (
+        <p className="muted small">
+          {people(totals.no_lab)} will have no lab group in a batch that has
+          them. You can choose one later.
+        </p>
+      )}
+      {totals.problems > 0 ? (
+        <div className="move-warnings year-problems" role="alert">
+          <p>
+            {people(totals.problems)} still{" "}
+            {totals.problems === 1 ? "needs" : "need"} a decision before you can
+            confirm.
+          </p>
+          <div>
+            <button type="button" className="button" onClick={review}>
+              Back to review
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <label className="field">
+            Reason
+            <input
+              required
+              maxLength={500}
+              value={reason}
+              placeholder="For example: results approved by the exam board"
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+          <p className="muted small">
+            You can undo this for everyone until 14 days after the new year
+            starts.
+          </p>
+          <div className="dialog-actions">
+            <button
+              className="button primary"
+              disabled={busy || !reason.trim() || !totals.moving}
+            >
+              {busy
+                ? "Starting…"
+                : `Confirm ${draft.name} for ${people(totals.moving)}`}
+            </button>
+          </div>
+        </>
+      )}
+    </form>
   );
 }

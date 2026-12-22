@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 import uuid
 from django.utils import timezone
 from django.contrib.auth.models import User
@@ -8,8 +7,8 @@ from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
-from portal import polls, publishing, roster, student_groups, account_recovery
-from portal.models import Membership, Batch, RosterCorrection, AccountMail, AuthRateLimit
+from portal import polls, publishing, roster, student_groups, account_recovery, year_change
+from portal.models import Membership, Batch, AccountMail, AuthRateLimit
 
 
 def audience(area_id):
@@ -72,41 +71,20 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(Recipient.objects.filter(revision_id=ids[0]).count(), 2)
         self.assertEqual(Outbox.objects.filter(recipient__revision_id=ids[0]).count(), 2)
 
-    def test_simultaneous_schedule_corrections_have_one_winner(self):
-        owner = User.objects.get(username="owner")
-        student = User.objects.get(username="student").student
-        prior = Membership.objects.get(student=student)
-        batch = Batch.objects.filter(period=prior.batch.period).exclude(pk=prior.batch_id).first()
-        operation = roster.prepare(
-            owner,
-            uuid.uuid4(),
-            [{"student_id": student.pk, "batch_id": batch.pk, "status": "active"}],
-            timezone.now() + timedelta(days=1),
-        )
-        roster.confirm(owner, operation)
-        membership = Membership.objects.get(roster_operation=operation)
+    def test_simultaneous_year_confirmation_moves_everyone_once(self):
+        draft = year_change.start(User.objects.get(username="owner"))
+        reviewed = year_change.Plan(draft).fingerprints()
 
-        def cancel():
-            try:
-                roster.correct_schedule(
-                    User.objects.get(username="owner"),
-                    uuid.uuid4(),
-                    {
-                        "membership_id": membership.pk,
-                        "action": "cancel",
-                        "reason": "Concurrent synthetic correction",
-                    },
-                )
-                return "cancelled"
-            except ValidationError:
-                return "stale"
+        def confirm():
+            done = year_change.confirm(User.objects.get(username="owner"), draft.pk, reviewed, "Synthetic")
+            return str(done.operation_id)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(self.worker, [cancel, cancel]))
-        self.assertCountEqual(results, ["cancelled", "stale"])
-        self.assertEqual(RosterCorrection.objects.count(), 1)
-        prior.refresh_from_db()
-        self.assertIsNone(prior.ends)
+            results = list(pool.map(self.worker, [confirm, confirm]))
+        self.assertEqual(results[0], results[1])
+        student = User.objects.get(username="student").student
+        self.assertEqual(Membership.objects.filter(student=student).count(), 2)
+        self.assertEqual(Batch.objects.exclude(period=draft.source).count(), 12)
 
     def test_simultaneous_undo_restores_a_student_once(self):
         owner = User.objects.get(username="owner")

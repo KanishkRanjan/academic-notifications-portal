@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, time
+from datetime import datetime
 from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -17,8 +17,12 @@ from .models import (
     Student,
     Enrolment,
     Offering,
-    RosterCorrection,
 )
+
+UNDO_DAYS = 14
+STUDYING = {"active", "repeat"}
+AWAY = {"leave", "defer"}
+LEFT = {"withdraw", "graduate"}
 
 
 def current_membership(student, at):
@@ -29,7 +33,7 @@ def current_membership(student, at):
     )
 
 
-def prepare(actor, operation_id, moves, at, *, kind="move", reason=""):
+def prepare(actor, operation_id, moves, at, *, reason=""):
     require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
     if at < timezone.now() - timezone.timedelta(minutes=5):
         raise ValidationError("Roster changes cannot rewrite historical membership.")
@@ -67,8 +71,6 @@ def prepare(actor, operation_id, moves, at, *, kind="move", reason=""):
             raise ValidationError("Invalid roster exception.")
         if old and at <= old.starts:
             raise ValidationError("Transfer must follow the prior membership start.")
-        if kind == "year" and not terminal and old and old.batch.period_id == batch.period_id:
-            raise ValidationError("The annual rollover moves students into another academic year.")
         payload["moves"].append(
             {
                 **move,
@@ -83,7 +85,7 @@ def prepare(actor, operation_id, moves, at, *, kind="move", reason=""):
             raise ValidationError("Operation ID was already used with another plan.")
         return existing
     return RosterOperation.objects.create(
-        id=operation_id or uuid.uuid4(), actor=actor, payload=payload, kind=kind, reason=reason
+        id=operation_id or uuid.uuid4(), actor=actor, payload=payload, reason=reason
     )
 
 
@@ -128,7 +130,7 @@ def confirm(actor, operation):
         from .academic import sync_enrolments
 
         if later:
-            rebuild_future_enrolments(student, at)
+            rebuild_enrolments([student.pk], at)
         else:
             sync_enrolments(membership)
     operation.confirmed = True
@@ -137,113 +139,42 @@ def confirm(actor, operation):
     return operation
 
 
-def rollover_plan(actor, source_id, target_id, cohort_id=None, starts=None, source_batches=()):
-    """Suggest a cohort rollover; unmatched batches require an explicit choice."""
-    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
-    source = AcademicPeriod.objects.get(pk=source_id)
-    target = AcademicPeriod.objects.get(pk=target_id)
-    day = starts or target.starts
-    at = datetime.combine(day, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-    if target.starts <= source.ends or at <= timezone.now():
-        raise ValidationError("Choose a future academic period that starts after the current period ends.")
-    if not target.starts <= day <= target.ends:
-        raise ValidationError("The promotion date must fall within the next academic period.")
-    if source_batches and Batch.objects.filter(period=source, pk__in=source_batches).count() != len(
-        set(source_batches)
-    ):
-        raise ValidationError("Choose batches belonging to the current academic period.")
-    rows = []
-    skipped = 0
-    students = Student.objects.select_related("user").filter(user__is_active=True)
-    if cohort_id is not None:
-        students = students.filter(admission_cohort_id=cohort_id)
-    for student in students:
-        old = current_membership(student, at - timezone.timedelta(microseconds=1))
-        if (
-            not old
-            or old.batch.period_id != source.pk
-            or (source_batches and old.batch_id not in source_batches)
-        ):
-            continue
-        if old.status not in {"active", "repeat"}:
-            skipped += 1
-            continue
-        year = old.batch.year.number
-        candidates = list(Batch.objects.filter(period=target, year__number=year + 1, name=old.batch.name))
-        rows.append(
-            {
-                "student_id": student.pk,
-                "name": student.user.get_full_name() or student.user.username,
-                "registration": student.registration,
-                "source_batch_id": old.batch_id,
-                "source_batch": str(old.batch),
-                "source_year": year,
-                "batch_id": old.batch_id if year == 4 else candidates[0].pk if len(candidates) == 1 else 0,
-                "status": "graduate" if year == 4 else "active",
-                "scheduled": Membership.objects.filter(
-                    student=student, starts__gte=at, cancelled_at=None
-                ).exists(),
-            }
-        )
-    return {"at": at.isoformat(), "rows": rows, "skipped": skipped}
+def rebuild_enrolments(student_ids, at):
+    """Make subject enrolments from `at` onwards match these students' placements, in a fixed number of queries.
 
-
-def scheduled(actor):
-    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
-    rows = []
-    for membership in (
-        Membership.objects.filter(
-            cancelled_at=None, starts__gt=timezone.now(), roster_operation__isnull=False
-        )
-        .select_related("student__user", "batch__year", "batch__period", "roster_operation")
-        .order_by("starts", "student__registration")
-    ):
-        move = next(
-            m
-            for m in membership.roster_operation.payload["moves"]
-            if m["student_id"] == membership.student_id
-        )
-        previous = Membership.objects.filter(pk=move["previous_id"]).first()
-        rows.append(
-            {
-                "id": membership.pk,
-                "student_id": membership.student_id,
-                "name": membership.student.user.get_full_name() or membership.student.user.username,
-                "registration": membership.student.registration,
-                "batch_id": membership.batch_id,
-                "batch": str(membership.batch),
-                "status": membership.status,
-                "starts": membership.starts.isoformat(),
-                "previous_batch_id": previous.batch_id if previous else None,
-                "previous_batch": str(previous.batch) if previous else None,
-                "has_later_change": Membership.objects.filter(
-                    student=membership.student, cancelled_at=None, starts__gt=membership.starts
-                ).exists(),
-            }
-        )
-    return rows
-
-
-def rebuild_future_enrolments(student, at):
-    """Retain elapsed intervals and replace only their unstarted remainder."""
-    existing = Enrolment.objects.filter(student=student, cancelled_at=None).filter(
+    What was already attended before `at` is kept.
+    """
+    running = Enrolment.objects.filter(student__in=student_ids, cancelled_at=None).filter(
         Q(ends=None) | Q(ends__gt=at)
     )
-    for enrolment in existing:
-        if enrolment.starts >= at:
-            enrolment.cancelled_at = at
-            enrolment.save(update_fields=["cancelled_at"])
-        else:
-            enrolment.ends = at
-            enrolment.save(update_fields=["ends"])
-    memberships = Membership.objects.filter(
-        student=student, cancelled_at=None, status__in=["active", "repeat"]
-    ).filter(Q(ends=None) | Q(ends__gt=at))
-    for membership in memberships:
-        for offering in Offering.for_membership(membership):
-            Enrolment.objects.create(
-                student=student, offering=offering, starts=max(at, membership.starts), ends=membership.ends
-            )
+    running.filter(starts__gte=at).update(cancelled_at=timezone.now())
+    running.filter(starts__lt=at).update(ends=at)
+    placements = list(
+        Membership.objects.filter(student__in=student_ids, cancelled_at=None, status__in=STUDYING)
+        .filter(Q(ends=None) | Q(ends__gt=at))
+        .select_related("batch")
+    )
+    taught = {}
+    for offering in Offering.objects.filter(
+        period__in={m.batch.period_id for m in placements}
+    ).prefetch_related("years", "batches", "labs"):
+        for kind, group in (
+            ("year", offering.years.all()),
+            ("batch", offering.batches.all()),
+            ("lab", offering.labs.all()),
+        ):
+            for item in group:
+                taught.setdefault((offering.period_id, kind, item.pk), set()).add(offering.pk)
+    rows = []
+    for m in placements:
+        offerings = set()
+        for kind, pk in (("year", m.batch.year_id), ("batch", m.batch_id), ("lab", m.lab_group_id)):
+            offerings |= taught.get((m.batch.period_id, kind, pk), set())
+        rows += [
+            Enrolment(student_id=m.student_id, offering_id=pk, starts=max(at, m.starts), ends=m.ends)
+            for pk in sorted(offerings)
+        ]
+    Enrolment.objects.bulk_create(rows, batch_size=1000)
 
 
 def predecessor(membership):
@@ -263,64 +194,10 @@ def cancel_pending(membership, now):
         previous.save(update_fields=["ends"])
     membership.cancelled_at = now
     membership.save(update_fields=["cancelled_at"])
-    rebuild_future_enrolments(membership.student, now)
-
-
-@transaction.atomic
-def correct_schedule(actor, correction_id, data):
-    lock_portal()
-    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
-    previous_correction = RosterCorrection.objects.filter(pk=correction_id).first()
-    if previous_correction:
-        if previous_correction.actor_id != actor.pk or previous_correction.request != data:
-            raise ValidationError("This correction ID was already used for another request.")
-        return previous_correction
-    membership = Membership.objects.select_for_update().get(pk=data["membership_id"])
-    now = timezone.now()
-    if membership.cancelled_at or membership.starts <= now or not membership.roster_operation_id:
-        raise ValidationError("Only a pending roster change can be corrected. Refresh the scheduled changes.")
-    if (
-        membership.ends
-        or Membership.objects.filter(
-            student=membership.student, cancelled_at=None, starts__gt=membership.starts
-        ).exists()
-    ):
-        raise ValidationError("Correct the later scheduled change first; it depends on this placement.")
-    operation = membership.roster_operation
-    move = next((m for m in operation.payload["moves"] if m["student_id"] == membership.student_id), None)
-    if (
-        not operation.confirmed
-        or not move
-        or move["batch_id"] != membership.batch_id
-        or move["status"] != membership.status
-        or timezone.datetime.fromisoformat(operation.payload["at"]) != membership.starts
-    ):
-        raise ValidationError("The recorded schedule no longer matches this placement.")
-    cancel_pending(membership, now)
-    replacement = None
-    if data["action"] == "replace":
-        move = {"student_id": membership.student_id, "batch_id": data["batch_id"], "status": data["status"]}
-        if (
-            membership.lab_group_id
-            and membership.batch_id == data["batch_id"]
-            and data["status"] in {"active", "repeat"}
-        ):
-            move["lab_group_id"] = membership.lab_group_id
-        replacement = prepare(actor, correction_id, [move], membership.starts)
-        confirm(actor, replacement)
-    correction = RosterCorrection.objects.create(
-        id=correction_id, actor=actor, membership=membership, request=data, replacement_operation=replacement
-    )
-    audit(actor, "roster.schedule." + data["action"], membership.pk, data["reason"])
-    return correction
+    rebuild_enrolments([membership.student_id], membership.starts)
 
 
 # Moving and undoing from the Batches page ---------------------------------------------------------
-
-UNDO_DAYS = 14
-STUDYING = {"active", "repeat"}
-AWAY = {"leave", "defer"}
-LEFT = {"withdraw", "graduate"}
 
 
 def placement_label(batch, lab=None):
@@ -331,30 +208,39 @@ def person(student):
     return student.user.get_full_name() or student.user.username
 
 
-def _destination(student, old, status, batch, lab):
-    """The batch and lab a move leads to, keeping what the student has unless it is changed."""
+def _destination(student, old, status, batch, lab, plan=None):
+    """The batch and lab a move leads to, keeping what the student has unless it is changed.
+
+    `plan` is the planned placement being changed, if any; otherwise `old` is what is changing.
+    """
+    keep = plan or old
     if status not in STUDYING:
         if old is None:
             raise ValidationError(f"{person(student)} is not in a batch yet.")
-        return old.batch, old.lab_group
+        # Leaving is recorded against the batch they were in.
+        return (old if status in LEFT else keep).batch, (old if status in LEFT else keep).lab_group
     if batch is None:
         raise ValidationError("Choose a batch.")
     if lab is not None:
         if lab.batch_id != batch.pk:
             raise ValidationError("Choose a lab group in the destination batch.")
         return batch, lab
-    if old and old.lab_group:
-        lab = batch.lab_groups.filter(name__iexact=old.lab_group.name).first()
-    if lab is None and (not old or old.batch.year_id == batch.year_id) and batch.lab_groups.exists():
+    if keep and keep.lab_group:
+        lab = batch.lab_groups.filter(name__iexact=keep.lab_group.name).first()
+    if lab is None and (not keep or keep.batch.year_id == batch.year_id) and batch.lab_groups.exists():
         raise ValidationError(f"Choose a lab group in Batch {batch.name}.")
     return batch, lab
 
 
-def _warnings(old, batch, status):
+def _warnings(old, batch, status, plan=None):
     """What makes a move serious enough to ask twice. Empty for a move within the same study year."""
     found = []
     before, after = (old.batch.year.number if old else None), batch.year.number
-    if before and before != after:
+    if plan and plan.batch.year_id == batch.year_id:
+        pass  # Only the batch or lab of the plan changes.
+    elif plan and before == after and status == "active":
+        found.append(f"Stays in Year {after} next year.")
+    elif before and before != after:
         found.append(f"Moves {'up' if after > before else 'back'} from Year {before} to Year {after}.")
         skipped = [str(n) for n in range(before + 1, after)]
         if skipped:
@@ -389,9 +275,21 @@ def check_move(actor, data):
         raise ValidationError("One or more of these students are unavailable. Refresh the list.")
     changes = []
     for student in students:
-        old = current_membership(student, at)
-        batch, lab = _destination(student, old, status, data.get("batch"), data.get("lab"))
-        if old and (old.batch_id, old.lab_group_id, old.status) == (
+        plan = None
+        if data.get("planned"):
+            plan = (
+                Membership.objects.filter(student=student, starts__gt=timezone.now(), cancelled_at=None)
+                .select_related("batch__year", "lab_group")
+                .order_by("starts")
+                .first()
+            )
+            if plan is None or changes and plan.starts != at:
+                raise ValidationError(f"{person(student)} has no planned move to change.")
+            at = plan.starts
+        old = predecessor(plan) if plan else current_membership(student, at)
+        batch, lab = _destination(student, old, status, data.get("batch"), data.get("lab"), plan)
+        now_at = plan or old
+        if now_at and (now_at.batch_id, now_at.lab_group_id, now_at.status) == (
             batch.pk,
             lab.pk if lab else None,
             status,
@@ -426,11 +324,11 @@ def check_move(actor, data):
             {
                 "student_id": student.pk,
                 "name": person(student),
-                "before": placement_label(old.batch, old.lab_group) if old else None,
+                "before": placement_label(now_at.batch, now_at.lab_group) if now_at else None,
                 "after": placement_label(batch, lab),
                 "batch_id": batch.pk,
                 "lab_group_id": lab.pk if lab else None,
-                "warnings": _warnings(old, batch, status),
+                "warnings": _warnings(old, batch, status, plan),
                 "subjects_end": sorted(current - coming),
                 "subjects_start": sorted(coming - current),
                 "planned": {
@@ -459,6 +357,7 @@ def move(actor, operation_id, data):
         "batch": data["batch"].pk if data.get("batch") else None,
         "lab": data["lab"].pk if data.get("lab") else None,
         "starts": data["starts"].isoformat() if data.get("starts") else None,
+        "planned": bool(data.get("planned")),
         "reason": reason,
     }
     existing = RosterOperation.objects.filter(pk=operation_id).first()
@@ -481,9 +380,13 @@ def move(actor, operation_id, data):
         }
         for change in checked["changes"]
     ]
-    operation = prepare(
-        actor, operation_id, moves, datetime.fromisoformat(checked["at"]), kind="move", reason=reason
-    )
+    at, plans = datetime.fromisoformat(checked["at"]), []
+    if data.get("planned"):
+        plans = list(Membership.objects.filter(student__in=data["students"], starts=at, cancelled_at=None))
+        for plan in plans:
+            cancel_pending(plan, timezone.now())
+    operation = prepare(actor, operation_id, moves, at, reason=reason)
+    Membership.objects.filter(pk__in=[plan.pk for plan in plans]).update(cancelled_by=operation)
     operation.payload["request"] = request
     operation.save(update_fields=["payload"])
     return confirm(actor, operation)
@@ -493,16 +396,14 @@ def undo_deadline(operation):
     return datetime.fromisoformat(operation.payload["at"]) + timezone.timedelta(days=UNDO_DAYS)
 
 
-def _changed_since(membership, now):
-    """Whether this placement is over. One planned earlier, or a move that ends before it, does not count."""
-    return (
-        bool(membership.ends and membership.ends <= now)
-        or Membership.objects.filter(
-            student_id=membership.student_id,
-            cancelled_at=None,
-            pk__gt=membership.pk,
-            starts__gt=membership.starts,
-        ).exists()
+def replaced_since(placed, known, now):
+    """Whether a placement is over: it ended, or a later change took its place.
+
+    `known` holds the student's placements. One planned earlier, or a move that ends before this one
+    starts, does not count.
+    """
+    return bool(placed.ends and placed.ends <= now) or any(
+        m.pk > placed.pk and m.starts > placed.starts for m in known
     )
 
 
@@ -553,46 +454,76 @@ def undo(actor, undo_id, operation_id, reason):
         raise ValidationError(
             f"A move can be undone for {UNDO_DAYS} days after it takes effect. Move the student again instead."
         )
-    restored, skipped = [], []
+    restored, skipped, created, changed = [], [], [], {}
     result = RosterOperation.objects.create(
         id=undo_id, actor=actor, kind="undo", reason=reason, undoes=operation, confirmed=True, payload={}
     )
-    for placed in (
+    detail = ("batch__year", "batch__period", "lab_group")
+    placements = list(
         Membership.objects.select_for_update(of=("self",))
-        .filter(roster_operation=operation, cancelled_at=None)
-        .select_related("student__user", "batch__year", "lab_group")
+        .filter(roster_operation=operation)
+        .select_related("student__user", *detail)
         .order_by("pk")
-    ):
-        student = placed.student
-        if _changed_since(placed, now):
+    )
+    history = {}
+    for m in Membership.objects.filter(
+        student__in={p.student_id for p in placements}, cancelled_at=None
+    ).select_related(*detail):
+        history.setdefault(m.student_id, []).append(m)
+    # Plans that this move had replaced come back when it is undone.
+    replaced = {m.student_id: m for m in operation.cancelled.select_related(*detail)}
+    returns = {}
+    rebuild = {}
+    for placed in placements:
+        student, known = placed.student, history.get(placed.student_id, [])
+        if placed.cancelled_at:
+            if any(m.pk > placed.pk and m.starts >= placed.starts for m in known):
+                skipped.append({"name": person(student), "why": "the planned move was changed since"})
+            continue
+        if replaced_since(placed, known, now):
             skipped.append({"name": person(student), "why": "changed again since"})
             continue
-        previous = predecessor(placed)
+        previous = next((m for m in known if m.ends == placed.starts), None)
+        plan = replaced.get(placed.student_id)
         if placed.starts > now:
-            cancel_pending(placed, now)
-            after = previous and placement_label(previous.batch, previous.lab_group)
+            placed.cancelled_at, placed.cancelled_by = now, result
+            changed[placed.pk] = placed
+            if plan:
+                plan.cancelled_at = plan.cancelled_by = None
+                changed[plan.pk] = plan
+            elif previous:
+                previous.ends = placed.ends
+                changed[previous.pk] = previous
+            back = plan or previous
+            after = back and placement_label(back.batch, back.lab_group)
+            rebuild.setdefault(placed.starts, []).append(student.pk)
         else:
-            batch, lab, status = _return_to(previous, now) if previous else (None, None, None)
-            if previous and batch is None:
-                skipped.append(
-                    {"name": person(student), "why": f"no {placement_label(previous.batch)} this year"}
+            back = plan or previous
+            batch = lab = status = None
+            if back:
+                key = (back.batch_id, back.lab_group_id, back.status)
+                if key not in returns:
+                    returns[key] = _return_to(back, now)
+                batch, lab, status = returns[key]
+                if batch is None:
+                    why = f"no {placement_label(back.batch)} this year"
+                    skipped.append({"name": person(student), "why": why})
+                    continue
+                created.append(
+                    Membership(
+                        student=student,
+                        batch=batch,
+                        lab_group=lab,
+                        status=status,
+                        starts=now,
+                        ends=placed.ends,
+                        roster_operation=result,
+                    )
                 )
-                continue
-            until = placed.ends
             placed.ends = now
-            placed.save(update_fields=["ends"])
-            if batch:
-                Membership.objects.create(
-                    student=student,
-                    batch=batch,
-                    lab_group=lab,
-                    status=status,
-                    starts=now,
-                    ends=until,
-                    roster_operation=result,
-                )
-            rebuild_future_enrolments(student, now)
+            changed[placed.pk] = placed
             after = placement_label(batch, lab) if batch else None
+            rebuild.setdefault(now, []).append(student.pk)
         restored.append(
             {
                 "student_id": student.pk,
@@ -601,6 +532,10 @@ def undo(actor, undo_id, operation_id, reason):
                 "after": after,
             }
         )
+    Membership.objects.bulk_update(changed.values(), ["ends", "cancelled_at", "cancelled_by"], batch_size=500)
+    Membership.objects.bulk_create(created, batch_size=500)
+    for at, students in rebuild.items():
+        rebuild_enrolments(students, at)
     if not restored:
         raise ValidationError(
             "Nothing is left to undo. "
@@ -638,18 +573,11 @@ def _unplaced(now, period):
     return Student.objects.filter(user__is_active=True).exclude(pk__in=placed.values("student"))
 
 
-def batch_directory(actor):
-    """This year's batches with how many students each batch and lab group has."""
-    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
-    now = timezone.now()
-    period = _current_period(now)
-    if period is None:
-        return {"period": None, "batches": [], "unplaced": 0}
+def _batches(period, placements):
+    """A period's batches, with how many of these placements each batch and lab group has."""
     studying, away = {}, {}
-    for batch_id, lab_id, status in (
-        _current_placements(now)
-        .filter(batch__period=period)
-        .values_list("batch_id", "lab_group_id", "status")
+    for batch_id, lab_id, status in placements.filter(batch__period=period).values_list(
+        "batch_id", "lab_group_id", "status"
     ):
         if status in STUDYING:
             studying[batch_id, None] = studying.get((batch_id, None), 0) + 1
@@ -657,26 +585,50 @@ def batch_directory(actor):
                 studying[batch_id, lab_id] = studying.get((batch_id, lab_id), 0) + 1
         elif status in AWAY:
             away[batch_id] = away.get(batch_id, 0) + 1
+    return [
+        {
+            "id": batch.pk,
+            "name": batch.name,
+            "year": batch.year.number,
+            "students": studying.get((batch.pk, None), 0),
+            "away": away.get(batch.pk, 0),
+            "labs": [
+                {"id": lab.pk, "name": lab.name, "students": studying.get((batch.pk, lab.pk), 0)}
+                for lab in sorted(batch.lab_groups.all(), key=lambda lab: lab.name)
+            ],
+        }
+        for batch in Batch.objects.filter(period=period)
+        .select_related("year")
+        .prefetch_related("lab_groups")
+        .order_by("year__number", "name")
+    ]
+
+
+def _period_row(period):
     return {
-        "period": {"id": period.pk, "name": period.name, "ends": period.ends.isoformat()},
-        "batches": [
-            {
-                "id": batch.pk,
-                "name": batch.name,
-                "year": batch.year.number,
-                "students": studying.get((batch.pk, None), 0),
-                "away": away.get(batch.pk, 0),
-                "labs": [
-                    {"id": lab.pk, "name": lab.name, "students": studying.get((batch.pk, lab.pk), 0)}
-                    for lab in sorted(batch.lab_groups.all(), key=lambda lab: lab.name)
-                ],
-            }
-            for batch in Batch.objects.filter(period=period)
-            .select_related("year")
-            .prefetch_related("lab_groups")
-            .order_by("year__number", "name")
-        ],
+        "id": period.pk,
+        "name": period.name,
+        "starts": period.starts.isoformat(),
+        "ends": period.ends.isoformat(),
+    }
+
+
+def batch_directory(actor):
+    """This year's batches, next year's once they exist, and the state of the year change."""
+    require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
+    from . import year_change
+
+    now = timezone.now()
+    period = _current_period(now)
+    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    upcoming = AcademicPeriod.objects.filter(starts__gt=day).order_by("starts").first()
+    planned = Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
+    return {
+        "period": _period_row(period) if period else None,
+        "batches": _batches(period, _current_placements(now)) if period else [],
         "unplaced": _unplaced(now, period).count(),
+        "upcoming": {**_period_row(upcoming), "batches": _batches(upcoming, planned)} if upcoming else None,
+        "year_change": year_change.status(now),
     }
 
 
@@ -684,15 +636,22 @@ SEARCH_LIMIT = 50
 
 
 def student_rows(actor, *, batch_id=None, term="", unplaced=False):
-    """One batch's students, a search across the college, or everyone without a batch this year."""
+    """One batch's students, a search across the college, or everyone without a batch this year.
+
+    A batch of the next academic year lists the students planned into it.
+    """
     require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
     now = timezone.now()
     students = Student.objects.filter(user__is_active=True).select_related("user")
+    placements = _current_placements(now)
     if batch_id is not None:
+        day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+        if Batch.objects.filter(pk=batch_id, period__starts__gt=day).exists():
+            placements = Membership.objects.filter(
+                starts__gt=now, cancelled_at=None, batch=batch_id
+            ).select_related("batch__year", "batch__period", "lab_group")
         students = students.filter(
-            pk__in=_current_placements(now)
-            .filter(batch=batch_id, status__in=STUDYING | AWAY)
-            .values("student")
+            pk__in=placements.filter(batch=batch_id, status__in=STUDYING | AWAY).values("student")
         )
     elif unplaced:
         students = _unplaced(now, _current_period(now)).select_related("user")
@@ -707,7 +666,7 @@ def student_rows(actor, *, batch_id=None, term="", unplaced=False):
     total = students.count()
     ordered = students.order_by("user__first_name", "user__last_name", "registration")
     found = list(ordered if batch_id is not None else ordered[: SEARCH_LIMIT if not unplaced else 500])
-    current = {m.student_id: m for m in _current_placements(now).filter(student__in=found)}
+    current = {m.student_id: m for m in placements.filter(student__in=found)}
     planned = {}
     for later in (
         Membership.objects.filter(student__in=found, starts__gt=now, cancelled_at=None)
@@ -742,7 +701,7 @@ def _student_row(student, placed, later, period):
             "lab": lab.name if lab else None,
             "status": placed.status,
         }
-    if later:
+    if later and (not placed or later.pk != placed.pk):
         row["planned"] = {
             "label": placement_label(later.batch, later.lab_group),
             "starts": later.starts.isoformat(),
@@ -758,10 +717,10 @@ def recent_moves(actor):
         RosterOperation.objects.filter(confirmed=True).select_related("actor").order_by("-created", "pk")[:20]
     )
     placed = {}
-    for m in Membership.objects.filter(roster_operation__in=operations, cancelled_at=None).values(
+    for m in Membership.objects.filter(roster_operation__in=operations, cancelled_at=None).only(
         "pk", "student_id", "roster_operation_id", "starts", "ends"
     ):
-        placed.setdefault(m["roster_operation_id"], []).append(m)
+        placed.setdefault(m.roster_operation_id, []).append(m)
     students = {
         s.pk: s
         for s in Student.objects.filter(
@@ -769,17 +728,10 @@ def recent_moves(actor):
         ).select_related("user")
     }
     history = {}
-    for pk, student_id, starts in Membership.objects.filter(
-        student__in={m["student_id"] for rows in placed.values() for m in rows}, cancelled_at=None
-    ).values_list("pk", "student_id", "starts"):
-        history.setdefault(student_id, []).append((pk, starts))
-
-    def replaced(m):
-        # The same rule as `_changed_since`, for many placements at once.
-        return bool(m["ends"] and m["ends"] <= now) or any(
-            pk > m["pk"] and starts > m["starts"] for pk, starts in history[m["student_id"]]
-        )
-
+    for m in Membership.objects.filter(
+        student__in={m.student_id for rows in placed.values() for m in rows}, cancelled_at=None
+    ).only("pk", "student_id", "starts"):
+        history.setdefault(m.student_id, []).append(m)
     batches = {
         b.pk: b
         for b in Batch.objects.filter(
@@ -808,7 +760,10 @@ def recent_moves(actor):
                 "undo_until": undo_deadline(operation).isoformat(),
                 "can_undo": operation.kind != "undo"
                 and now <= undo_deadline(operation)
-                and not all(replaced(m) for m in placed.get(operation.pk, [])),
+                and not all(
+                    replaced_since(m, history.get(m.student_id, []), now)
+                    for m in placed.get(operation.pk, [])
+                ),
             }
         )
     return rows

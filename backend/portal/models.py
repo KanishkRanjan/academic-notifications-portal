@@ -82,6 +82,10 @@ class Membership(models.Model):
     lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.PROTECT)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     roster_operation = models.ForeignKey("RosterOperation", null=True, blank=True, on_delete=models.PROTECT)
+    # The undo, or the changed plan, that cancelled this placement before it started.
+    cancelled_by = models.ForeignKey(
+        "RosterOperation", null=True, blank=True, related_name="cancelled", on_delete=models.PROTECT
+    )
     student = models.ForeignKey(Student, on_delete=models.PROTECT)
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
     starts = models.DateTimeField()
@@ -294,13 +298,32 @@ class RosterOperation(models.Model):
     created = models.DateTimeField(default=timezone.now)
 
 
-class RosterCorrection(models.Model):
-    id = models.UUIDField(primary_key=True)
-    actor = models.ForeignKey(USER, on_delete=models.PROTECT)
-    membership = models.ForeignKey(Membership, related_name="corrections", on_delete=models.PROTECT)
-    request = models.JSONField()
-    replacement_operation = models.ForeignKey(RosterOperation, null=True, on_delete=models.PROTECT)
+class YearChange(models.Model):
+    """A saved plan for moving the college into its next academic year. At most one is being prepared."""
+
+    author = models.ForeignKey(USER, on_delete=models.PROTECT)
+    state = models.CharField(
+        max_length=10, choices=[(x, x) for x in ["draft", "confirmed", "discarded"]], default="draft"
+    )
+    source = models.ForeignKey(AcademicPeriod, related_name="+", on_delete=models.PROTECT)
+    # Set when the next academic period already exists, and on confirmation.
+    target = models.ForeignKey(AcademicPeriod, null=True, related_name="+", on_delete=models.PROTECT)
+    name = models.CharField(max_length=80)
+    starts = models.DateField()
+    ends = models.DateField()
+    batches = models.JSONField(default=list)
+    subjects = models.JSONField(default=list)
+    exceptions = models.JSONField(default=dict)
+    operation = models.OneToOneField(RosterOperation, null=True, on_delete=models.PROTECT)
     created = models.DateTimeField(default=timezone.now)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["state"], condition=Q(state="draft"), name="one_year_change_draft"
+            )
+        ]
 
 
 class AnnouncementTopic(models.Model):

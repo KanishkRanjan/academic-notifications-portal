@@ -73,84 +73,6 @@ class AcademicAdministrationTests(TestCase):
             name="Next academic year", starts=start, ends=start + timedelta(days=364)
         )
 
-    def test_rollover_suggests_next_year_but_never_invents_a_batch(self):
-        target = self.next_year()
-        missing = roster.rollover_plan(self.owner, self.period.pk, target.pk)
-        row = next(r for r in missing["rows"] if r["student_id"] == self.student.student.pk)
-        self.assertEqual(row["batch_id"], 0)
-        year = StudyYear.objects.get(number=self.batch.year.number + 1)
-        destination = Batch.objects.create(name=self.batch.name, year=year, period=target)
-        response = self.client.post(
-            "/api/roster/rollover-plan",
-            {"source": self.period.pk, "target": target.pk},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 200)
-        row = next(r for r in response.json()["rows"] if r["student_id"] == self.student.student.pk)
-        self.assertEqual(row["batch_id"], destination.pk)
-        self.assertEqual(row["status"], "active")
-        self.assertEqual(timezone.datetime.fromisoformat(response.json()["at"]).hour, 0)
-        self.assertEqual(timezone.datetime.fromisoformat(response.json()["at"]).date(), target.starts)
-        self.assertEqual(Membership.objects.filter(student=self.student.student).count(), 1)
-
-    def test_rollover_activates_at_boundary_with_repeat_and_graduation_exceptions(self):
-        target = self.next_year()
-        self.make_offering()
-        fourth = Batch.objects.create(name="Final", year=StudyYear.objects.get(number=4), period=self.period)
-        Membership.objects.filter(student=self.student2.student).update(batch=fourth)
-        repeat = Batch.objects.create(name="Reassigned", year=self.batch.year, period=target)
-        plan = roster.rollover_plan(self.owner, self.period.pk, target.pk)
-        graduate = next(r for r in plan["rows"] if r["student_id"] == self.student2.student.pk)
-        self.assertEqual(graduate["status"], "graduate")
-        at = timezone.datetime.fromisoformat(plan["at"])
-        operation = roster.prepare(
-            self.owner,
-            uuid.uuid4(),
-            [
-                {"student_id": self.student.student.pk, "batch_id": repeat.pk, "status": "repeat"},
-                {"student_id": self.student2.student.pk, "batch_id": fourth.pk, "status": "graduate"},
-            ],
-            at,
-        )
-        roster.confirm(self.owner, operation)
-        roster.confirm(self.owner, operation)
-        self.assertEqual(
-            roster.current_membership(self.student.student, at - timedelta(microseconds=1)).batch_id,
-            self.batch.pk,
-        )
-        self.assertEqual(roster.current_membership(self.student.student, at).batch_id, repeat.pk)
-        self.assertEqual(roster.current_membership(self.student.student, at).status, "repeat")
-        self.assertEqual(roster.current_membership(self.student2.student, at).status, "graduate")
-        self.assertEqual(Membership.objects.filter(student=self.student.student).count(), 2)
-        self.assertEqual(Enrolment.objects.get(student=self.student.student).ends, at)
-        refreshed = roster.rollover_plan(self.owner, self.period.pk, target.pk)
-        self.assertTrue(all(row["scheduled"] for row in refreshed["rows"]))
-        with patch("django.utils.timezone.now", return_value=at):
-            self.client.force_login(self.owner)
-            metadata = self.client.get("/api/academic").json()
-            current = next(s for s in metadata["students"] if s["id"] == self.student.student.pk)
-            self.assertEqual(current["batch_id"], repeat.pk)
-            self.assertEqual(current["status"], "repeat")
-
-    def test_rollover_requires_global_permission_and_a_future_nonoverlapping_year(self):
-        target = self.next_year()
-        self.client.force_login(self.student)
-        response = self.client.post(
-            "/api/roster/rollover-plan", {"source": -1, "target": -1}, content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 403)
-        self.client.force_login(self.owner)
-        response = self.client.post(
-            "/api/roster/rollover-plan",
-            {"source": target.pk, "target": self.period.pk},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 400)
-        Membership.objects.filter(student=self.student.student).update(status="leave")
-        plan = roster.rollover_plan(self.owner, self.period.pk, target.pk)
-        self.assertEqual(plan["skipped"], 1)
-        self.assertNotIn(self.student.student.pk, [r["student_id"] for r in plan["rows"]])
-
     def test_academic_permissions_are_not_given_to_demo_publishers(self):
         for user in [None, self.student, self.publisher]:
             client = Client()
@@ -713,7 +635,6 @@ class AcademicCalendarTests(TestCase):
         from zoneinfo import ZoneInfo
         from django.core.exceptions import ValidationError
         from portal.academic import validate_membership_date
-        from portal.models import StudyYear
 
         period = AcademicPeriod.objects.create(
             name="2027-28", starts=date(2027, 7, 1), ends=date(2028, 6, 30)

@@ -317,13 +317,10 @@ export function academicOptions(
     audience = false,
     yearNumber,
     showYear = true,
-    selectableYears = false,
   }: {
     audience?: boolean;
     yearNumber?: number;
     showYear?: boolean;
-    /** Give years the value `years:<id>`; `batchIds` expands them. */
-    selectableYears?: boolean;
   } = {},
 ): PickerNode[] {
   const years = data.years.filter(
@@ -333,7 +330,7 @@ export function academicOptions(
     const name = `Year ${year.number}`;
     return {
       label: name,
-      ...(audience || selectableYears
+      ...(audience
         ? { value: `years:${year.id}`, summary: `${name} · All batches` }
         : {}),
       children: data.batches
@@ -360,20 +357,4 @@ export function academicOptions(
   return showYear
     ? available
     : available.flatMap((node) => node.children ?? []);
-}
-
-/** The batches a selection covers, with each `years:<id>` expanded to its batches in the period. */
-export function batchIds(
-  data: AcademicData,
-  period: number,
-  selected: string[],
-) {
-  return data.batches
-    .filter(
-      (batch) =>
-        batch.period === period &&
-        (selected.includes(String(batch.id)) ||
-          selected.includes(`years:${batch.year}`)),
-    )
-    .map((batch) => batch.id);
 }

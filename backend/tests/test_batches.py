@@ -350,14 +350,6 @@ class BatchMoveTests(TestCase):
             self.assertEqual(self.client.get(f"/api/roster/{route}").status_code, 403)
         self.assertEqual(self.post("move", {}).status_code, 403)
 
-    def test_old_rollover_route_cannot_skip_the_safeguards(self):
-        moves = [{"student_id": self.student.pk, "batch_id": self.batches[4, "A"].pk, "status": "active"}]
-        response = self.post(
-            "preview", {"operation_id": str(uuid.uuid4()), "at": timezone.now().isoformat(), "moves": moves}
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("another academic year", response.content.decode())
-
     def test_page_queries_do_not_grow_with_students(self):
         self.move(self.people[0], self.people[1])
         self.move(self.people[2])

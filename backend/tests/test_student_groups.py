@@ -1,7 +1,6 @@
 import base64
 import io
-import uuid
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -246,37 +245,6 @@ class StudentGroupTests(TestCase):
         ).json()
         self.assertIsNone(existing["id"])
         self.assertIn("existing batch placement", str(existing["errors"]))
-
-    def test_rollover_uses_common_date_or_selected_later_date(self):
-        batch = current_membership(self.student, timezone.now()).batch
-        target = AcademicPeriod.objects.create(
-            name="2027–28", starts=date(2027, 7, 1), ends=date(2028, 6, 30)
-        )
-        destination = Batch.objects.create(name=batch.name, year_id=batch.year_id + 1, period=target)
-        request = {
-            "source": self.period.pk,
-            "target": target.pk,
-            "cohort": self.student.admission_cohort_id,
-            "source_batches": [batch.pk],
-        }
-        common = self.post("roster/rollover-plan", request).json()
-        override = self.post("roster/rollover-plan", {**request, "starts": "2027-08-12"}).json()
-        self.assertTrue(common["at"].startswith("2027-07-01"))
-        self.assertTrue(override["at"].startswith("2027-08-12"))
-        self.assertEqual(len(override["rows"]), 1)
-        self.assertEqual(override["rows"][0]["batch_id"], destination.pk)
-        result = self.post(
-            "roster/preview",
-            {
-                "at": override["at"],
-                "operation_id": str(uuid.uuid4()),
-                "moves": [{"student_id": self.student.pk, "batch_id": destination.pk, "status": "active"}],
-            },
-        ).json()
-        self.assertTrue(self.post("roster/confirm", {"operation_id": result["id"]}).json()["confirmed"])
-        boundary = timezone.datetime.fromisoformat(override["at"])
-        self.assertEqual(current_membership(self.student, boundary - timedelta(seconds=1)).batch, batch)
-        self.assertEqual(current_membership(self.student, boundary).batch, destination)
 
     def test_new_admission_can_have_later_placement(self):
         start = (timezone.now() + timedelta(days=2)).date().isoformat()

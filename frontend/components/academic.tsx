@@ -589,37 +589,22 @@ function CollegeCalendar({
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const upcoming = data.periods.filter(
-    (period) => period.starts > data.calendar_date,
-  );
-
-  async function save(
-    event: React.FormEvent<HTMLFormElement>,
-    action: "periods" | "batches",
-  ) {
+  async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    const name = String(values.get("name"));
-    const body =
-      action === "periods"
-        ? { name, starts: values.get("starts"), ends: values.get("ends") }
-        : {
-            name,
-            year: Number(values.get("year")),
-            period: Number(values.get("period")),
-          };
+    const body = {
+      name: String(values.get("name")),
+      starts: values.get("starts"),
+      ends: values.get("ends"),
+    };
     setBusy(true);
     setMessage("");
     try {
-      await api(`academic/${action}`, z.object({ id: z.number() }), body);
+      await api("academic/periods", z.object({ id: z.number() }), body);
       form.reset();
       await changed();
-      setMessage(
-        action === "periods"
-          ? "Academic period added."
-          : "Batch added for the upcoming period.",
-      );
+      setMessage("Academic period added.");
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -678,10 +663,7 @@ function CollegeCalendar({
         </p>
       )}
       <div className="two-columns section-spaced">
-        <form
-          className="panel editor"
-          onSubmit={(event) => void save(event, "periods")}
-        >
+        <form className="panel editor" onSubmit={(event) => void save(event)}>
           <h3>Add an academic period</h3>
           <label className="field">
             Period name
@@ -706,46 +688,6 @@ function CollegeCalendar({
             Add academic period
           </button>
         </form>
-        {!!upcoming.length && (
-          <form
-            className="panel editor"
-            onSubmit={(event) => void save(event, "batches")}
-          >
-            <h3>Prepare an upcoming batch</h3>
-            <p className="muted small">
-              Add destination batches before planning promotions.
-            </p>
-            <label className="field">
-              Upcoming academic period
-              <select name="period" defaultValue="" required>
-                <option value="">Choose an upcoming period</option>
-                {upcoming.map((period) => (
-                  <option key={period.id} value={period.id}>
-                    {period.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Study year
-              <select name="year" defaultValue="" required>
-                <option value="">Choose a year</option>
-                {data.years.map((year) => (
-                  <option key={year.id} value={year.id}>
-                    Year {year.number}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Batch name
-              <input name="name" required maxLength={40} />
-            </label>
-            <button className="button primary" disabled={busy}>
-              Add upcoming batch
-            </button>
-          </form>
-        )}
       </div>
     </>
   );
