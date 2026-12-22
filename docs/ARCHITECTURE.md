@@ -90,6 +90,8 @@ Meeting notices store a Google Meet link. It is excluded from the listing and re
 
 `documents.py` owns review: corrections and exclusions keep the original value, issues need an acknowledgement (blocking ones a reason), batch and sub-batch names map to the roster through saved `LabelAlias` rows, and publishing requires the reviewer's fingerprint of exactly what they saw. Seating publishes one exam notice whose recipients are the matched students only; the public body names nobody and each recipient's seat is added for them alone (`personal_lines`, used by the inbox, detail and email). Timetables publish a class-card revision per batch whose classes changed. A replacement version notifies only students or batches whose rows changed. `Seat` and `ClassSession` rows feed the student's schedule and the Calendar connector. Import requires the college-wide `documents.import` permission; publishing also requires publish rights in each target area.
 
+`timetables.py` serves the staff Class card page from the same rows: one batch's week, or one day across the college with rooms, overlaps and the batches that have no timetable for that week. It lists open batches of the current academic year only. `access.can_read_class_card` lets staff read any published class card and a student only their current batch's.
+
 `google_calendar.py` pushes sessions to one read-only calendar per lab group and exam seats to each student's own calendar through a domain-delegated service account. Jobs are rows (`CalendarShare`, `CalendarEvent`) claimed with row locks and retried with backoff; events carry the portal id so a lost create is found, not repeated. It is off without configuration; see [Calendar sync](CALENDAR.md).
 
 ## Granular content capabilities

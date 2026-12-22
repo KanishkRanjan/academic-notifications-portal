@@ -37,6 +37,7 @@ from . import (
     documents,
     batches,
     year_change,
+    timetables,
 )
 from .models import (
     AnnouncementTopic,
@@ -108,6 +109,12 @@ def area_for(request, data, capability):
 
 def current_items():
     return ContentItem.objects.filter(withdrawn=False).select_related("area__scope", "area__category")
+
+
+def class_cards(request, batch_id):
+    items = current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
+    cards = revision_rows(publishing.operative_revisions(items).values(), request)
+    return sorted(cards, key=lambda card: card["effective_at"], reverse=True)
 
 
 def announcement_topics(request):
@@ -684,11 +691,17 @@ def handle(request, route):
         )
     if route == "class-cards" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
-        if batch_id is None:
-            return Response([])
-        items = current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
-        cards = revision_rows(publishing.operative_revisions(items).values(), request)
-        return Response(sorted(cards, key=lambda card: card["effective_at"], reverse=True))
+        return Response(class_cards(request, batch_id) if batch_id is not None else [])
+    if parts[0] == "timetables" and method == "GET":
+        access.require_staff(request.user)
+        if len(parts) == 1:
+            return Response(timetables.directory())
+        if parts[1:] == ["day"]:
+            return Response(timetables.day(request.query_params.get("date")))
+        if len(parts) == 3 and parts[1] == "batch" and parts[2].isdecimal():
+            found = timetables.week(int(parts[2]), request.query_params.get("week"))
+            return Response({**found, "cards": class_cards(request, found["batch"]["id"])})
+        raise Http404
     if route == "inbox" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
         visibility = ~Q(revision__item__kind="timetable")

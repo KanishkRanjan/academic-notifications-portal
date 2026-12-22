@@ -47,7 +47,8 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 ## What works
 
-- Public, searchable general, subject and exam announcements and policies. The Class card page shows published timetables for the signed-in student’s current batch.
+- Public, searchable general, subject and exam announcements and policies. The Class card page shows published timetables for the signed-in student’s current batch. Staff can view any batch's week, or one day across the whole college by time or by room.
+- Illustrated policy categories. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
 - Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
@@ -168,7 +169,7 @@ Agents should start with [AGENTS.md](AGENTS.md). More focused instructions live 
 
 The application source is publicly available in this repository. No open-source license has been selected for the original application code; third-party components retain their own licenses. BuzzForm builder-core is MIT; its limited tree operations are reused rather than copying its hosted application. Its renderer is not embedded: the portal renders the restricted schema in React and validates it independently in Python. See [license notes](docs/LICENSES.md), [dependency inventory](docs/licenses/inventory.json) and [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.txt). No OpnForm or Form.io code is included.
 
-Published announcements and policy attachments are public even when labeled for a batch. Timetables and their attachments require current batch membership or staff publishing access for that area. Personal inboxes, responses, poll participation, reports and response uploads require authorization.
+Published announcements and policy attachments are public even when labeled for a batch. Published timetables and their attachments require a staff account or current membership of that batch. Personal inboxes, responses, poll participation, reports and response uploads require authorization.
 
 ## Signed-out view analytics
 

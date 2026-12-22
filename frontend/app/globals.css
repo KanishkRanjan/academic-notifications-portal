@@ -3565,7 +3565,15 @@ input.switch:focus-visible {
 .my-day ul {list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;}
 .my-day li {display:grid;grid-template-columns:110px 1fr auto;gap:12px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;}
 .my-time {font-variant-numeric:tabular-nums;color:var(--muted);}
+.class-note {grid-column:2/-1;display:grid;gap:2px;font-size:13px;color:var(--muted);overflow-wrap:anywhere;}
+.room-overlap {color:#9a3412;font-weight:600;}
+.class-day-tools {display:flex;flex-wrap:wrap;align-items:end;gap:12px;}
+.class-day-tools .field {margin:0;}
+.room-row {display:grid;grid-template-columns:130px minmax(0,1fr);gap:0 16px;align-items:start;padding:12px 0;border-top:1px solid var(--border);}
+.room-row h3,.room-row p {margin:8px 0;}
 @media (max-width: 560px) {
   .document-issues li {grid-template-columns:1fr;}
   .my-day li {grid-template-columns:1fr;gap:2px;}
+  .class-note {grid-column:auto;}
+  .room-row {grid-template-columns:1fr;}
 }

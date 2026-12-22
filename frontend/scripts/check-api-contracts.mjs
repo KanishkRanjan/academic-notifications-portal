@@ -217,7 +217,17 @@ for (const entry of imports)
   await request("documents/" + entry.id, documents.documentDetailSchema);
 await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
+const timetables = await request(
+  "timetables",
+  documents.timetableDirectorySchema,
+);
+for (const { id } of timetables.batches.slice(0, 1))
+  await request(
+    `timetables/batch/${id}`,
+    documents.batchWeekSchema.extend({ cards: client.postSchema.array() }),
+  );
+await request("timetables/day", documents.collegeDaySchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
+  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports, staff timetables and calendar status.",
 );

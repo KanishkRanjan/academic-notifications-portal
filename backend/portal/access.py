@@ -482,12 +482,21 @@ def class_card_batch_id(user):
     )
 
 
+def is_staff(user):
+    return user.is_authenticated and user.is_active and not is_student(user)
+
+
+def require_staff(user):
+    if not is_staff(user):
+        raise PermissionDenied("Only staff can see every batch.")
+
+
 def can_read_class_card(user, area):
+    """Staff read every published class card; a student reads only their current batch's."""
+    if is_staff(user):
+        return True
     batch_id = class_card_batch_id(user)
-    return (batch_id is not None and area.scope.batch_id == batch_id) or any(
-        content_allowed(user, action, area, "timetable")
-        for action in ("write", "review", "approve", "publish")
-    )
+    return batch_id is not None and area.scope.batch_id == batch_id
 
 
 def require_content(user, action, area, kind):

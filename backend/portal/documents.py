@@ -1011,6 +1011,29 @@ def my_seats(user):
     ]
 
 
+def classes(reach, start, days):
+    """Classes from current timetables on these days, in the college's time zone."""
+    begin = datetime.datetime.combine(start, datetime.time(), tzinfo=zone())
+    end = datetime.datetime.combine(start + datetime.timedelta(days=days), datetime.time(), tzinfo=zone())
+    return (
+        ClassSession.objects.filter(reach, document__in=live_documents("timetable"))
+        .filter(starts__gte=begin, starts__lt=end)
+        .distinct()
+        .order_by("starts", "ends", "pk")
+    )
+
+
+def class_row(session):
+    return {
+        "id": session.pk,
+        "subject": session.subject_label,
+        "kind": session.kind,
+        "rooms": session.rooms,
+        "starts": session.starts.isoformat(),
+        "ends": session.ends.isoformat(),
+    }
+
+
 def my_sessions(user, week=None):
     membership = (
         Membership.objects.filter(
@@ -1024,29 +1047,12 @@ def my_sessions(user, week=None):
         return {"week_start": None, "sessions": []}
     today = timezone.localdate(timezone=zone())
     start = week or today - datetime.timedelta(days=today.weekday())
-    begin = datetime.datetime.combine(start, datetime.time(), tzinfo=zone())
     reach = Q(batches=membership.batch_id)
     if membership.lab_group_id:
         reach |= Q(lab_groups=membership.lab_group_id)
-    sessions = (
-        ClassSession.objects.filter(reach, document__in=live_documents("timetable"))
-        .filter(starts__gte=begin, starts__lt=begin + datetime.timedelta(days=7))
-        .distinct()
-        .order_by("starts")
-    )
     return {
         "week_start": start.isoformat(),
-        "sessions": [
-            {
-                "id": s.pk,
-                "subject": s.subject_label,
-                "kind": s.kind,
-                "rooms": s.rooms,
-                "starts": s.starts.isoformat(),
-                "ends": s.ends.isoformat(),
-            }
-            for s in sessions
-        ],
+        "sessions": [class_row(session) for session in classes(reach, start, 7)],
     }
 
 

@@ -1,0 +1,467 @@
+"use client";
+
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { Plus } from "lucide-react";
+import { z } from "zod";
+import {
+  api,
+  contentAllowed,
+  postSchema,
+  type Post,
+  type Session,
+} from "../lib/api";
+import { workspacePath } from "../lib/content-navigation";
+import {
+  addDays,
+  batchWeekSchema,
+  clockLabel,
+  collegeDaySchema,
+  collegeToday,
+  dateLabel,
+  mondayOf,
+  timetableDirectorySchema,
+  validDate,
+  type CollegeDay,
+} from "../lib/documents";
+import {
+  updatePortalParams,
+  usePortalLocation,
+  usePortalTab,
+} from "../lib/portal-location";
+import { LoadError, SectionTabs } from "./interaction";
+import { ClassDays, ClassItem } from "./my-schedule";
+
+const weekSchema = batchWeekSchema.extend({ cards: z.array(postSchema) });
+
+/** Loads a route, keeping nothing from the previous one so old classes never sit under a new heading. */
+function useRoute<T>(route: string | null, schema: z.ZodType<T>) {
+  const [reply, setReply] = useState<{
+    route: string;
+    data?: T;
+    error?: string;
+  } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!route) return;
+    let active = true;
+    setReply(null);
+    api(route, schema).then(
+      (data) => active && setReply({ route, data }),
+      (err: unknown) =>
+        active &&
+        setReply({
+          route,
+          error: err instanceof Error ? err.message : "Could not load.",
+        }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [route, schema, attempt]);
+  const current = reply?.route === route ? reply : null;
+  return {
+    data: current?.data,
+    error: current?.error,
+    retry: () => setAttempt((count) => count + 1),
+  };
+}
+
+const views = [
+  { id: "batch", label: "By batch" },
+  { id: "college", label: "Whole college" },
+] as const;
+
+export function StaffClassCards({
+  areas,
+  navigate,
+  card,
+}: {
+  areas: Session["areas"];
+  navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
+  card: (post: Post) => ReactNode;
+}) {
+  const [view, setView] = usePortalTab(
+    "view",
+    views.map((item) => item.id),
+    "batch",
+  );
+  return (
+    <section className="class-cards" aria-labelledby="class-cards-heading">
+      <div className="page-heading">
+        <div>
+          <h1 id="class-cards-heading">Class cards</h1>
+          <p>Every batch’s classes and published class cards.</p>
+        </div>
+      </div>
+      <SectionTabs
+        label="Class cards"
+        items={[...views]}
+        selected={view}
+        onSelect={setView}
+      >
+        {view === "batch" ? (
+          <BatchWeek areas={areas} navigate={navigate} card={card} />
+        ) : (
+          <CollegeDayView />
+        )}
+      </SectionTabs>
+    </section>
+  );
+}
+
+function BatchWeek({
+  areas,
+  navigate,
+  card,
+}: {
+  areas: Session["areas"];
+  navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
+  card: (post: Post) => ReactNode;
+}) {
+  const { params } = usePortalLocation();
+  const directory = useRoute("timetables", timetableDirectorySchema);
+  const batches = directory.data?.batches ?? [];
+  const requested = params.get("batch");
+  const batch = requested
+    ? batches.find((item) => String(item.id) === requested)
+    : batches[0];
+  const thisWeek = mondayOf(collegeToday());
+  const asked = validDate(params.get("week"));
+  const week = asked ? mondayOf(asked) : thisWeek;
+  const loaded = useRoute(
+    batch ? `timetables/batch/${batch.id}?week=${week}` : null,
+    weekSchema,
+  );
+
+  if (directory.error)
+    return <LoadError message={directory.error} retry={directory.retry} />;
+  if (!directory.data) return <p role="status">Loading batches…</p>;
+  if (!batches.length)
+    return (
+      <p className="empty">No batches are set up for this academic year.</p>
+    );
+
+  const years = [...new Set(batches.map((item) => item.year))];
+  const canWrite =
+    !!batch &&
+    areas.some(
+      (area) =>
+        area.batch_id === batch.id &&
+        contentAllowed(area, "write", "timetable"),
+    );
+  const show = (id: number) => updatePortalParams({ batch: String(id) });
+  const go = (date: string) =>
+    updatePortalParams({ week: date === thisWeek ? null : date }, true);
+
+  return (
+    <div className="batch-page">
+      <div className="batch-years" role="group" aria-label="Study year">
+        {years.map((year) => (
+          <button
+            key={year}
+            type="button"
+            className="button"
+            aria-pressed={batch?.year === year}
+            onClick={() => show(batches.find((item) => item.year === year)!.id)}
+          >
+            Year {year}
+          </button>
+        ))}
+      </div>
+      {!batch ? (
+        <p className="empty">
+          This batch isn’t in the current academic year. Choose a year above.
+        </p>
+      ) : (
+        <>
+          <div className="batch-years" role="group" aria-label="Batch">
+            {batches
+              .filter((item) => item.year === batch.year)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="button"
+                  aria-pressed={item.id === batch.id}
+                  onClick={() => show(item.id)}
+                >
+                  Batch {item.name}
+                </button>
+              ))}
+          </div>
+          <section className="panel" aria-labelledby="batch-week-heading">
+            <div className="document-section-head">
+              <h2 id="batch-week-heading" aria-live="polite">
+                {week === thisWeek ? "This week" : "Week"} ·{" "}
+                {dateLabel(week, { day: "numeric", month: "short" })} –{" "}
+                {dateLabel(addDays(week, 6), {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                })}
+              </h2>
+              <Steps
+                unit="week"
+                today="This week"
+                back={() => go(addDays(week, -7))}
+                reset={() => go(thisWeek)}
+                next={() => go(addDays(week, 7))}
+              />
+            </div>
+            {loaded.error ? (
+              <LoadError message={loaded.error} retry={loaded.retry} />
+            ) : !loaded.data ? (
+              <p role="status">Loading classes…</p>
+            ) : loaded.data.sessions.length ? (
+              <ClassDays
+                sessions={loaded.data.sessions}
+                note={(session) =>
+                  session.labs.length > 0 && (
+                    <span className="class-note">
+                      Only {session.labs.join(", ")}
+                    </span>
+                  )
+                }
+              />
+            ) : (
+              <p className="empty">
+                No timetable has been published for Batch {batch.name}{" "}
+                {week === thisWeek ? "this week" : "that week"}.
+              </p>
+            )}
+          </section>
+          <section aria-labelledby="batch-cards-heading">
+            <div className="document-section-head">
+              <h2 id="batch-cards-heading">Published class cards</h2>
+              {canWrite && (
+                <a
+                  className="button"
+                  href={`${workspacePath("timetable", "drafts")}?compose=targeted&audience=batch:${batch.id}`}
+                  onClick={navigate}
+                >
+                  <Plus size={16} aria-hidden="true" /> New class card
+                </a>
+              )}
+            </div>
+            {loaded.data &&
+              (loaded.data.cards.length ? (
+                <div className="feed-list">{loaded.data.cards.map(card)}</div>
+              ) : (
+                <p className="empty">
+                  No class card has been published for Batch {batch.name}.
+                </p>
+              ))}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Steps({
+  unit,
+  today,
+  back,
+  reset,
+  next,
+}: {
+  unit: string;
+  today: string;
+  back: () => void;
+  reset: () => void;
+  next: () => void;
+}) {
+  return (
+    <div className="document-publish-actions">
+      <button type="button" className="button" onClick={back}>
+        Previous {unit}
+      </button>
+      <button type="button" className="button" onClick={reset}>
+        {today}
+      </button>
+      <button type="button" className="button" onClick={next}>
+        Next {unit}
+      </button>
+    </div>
+  );
+}
+
+function CollegeDayView() {
+  const { params } = usePortalLocation();
+  const today = collegeToday();
+  const date = validDate(params.get("date")) ?? today;
+  const byRoom = params.get("by") === "room";
+  const { data, error, retry } = useRoute(
+    `timetables/day?date=${date}`,
+    collegeDaySchema,
+  );
+  const go = (value: string) =>
+    updatePortalParams({ date: value === today ? null : value }, true);
+
+  return (
+    <div className="batch-page">
+      <div className="class-day-tools">
+        <label className="field">
+          Day
+          <input
+            type="date"
+            value={date}
+            onChange={(event) => {
+              const value = validDate(event.target.value);
+              if (value) go(value);
+            }}
+          />
+        </label>
+        <Steps
+          unit="day"
+          today="Today"
+          back={() => go(addDays(date, -1))}
+          reset={() => go(today)}
+          next={() => go(addDays(date, 1))}
+        />
+      </div>
+      <div className="batch-years" role="group" aria-label="List classes">
+        <button
+          type="button"
+          className="button"
+          aria-pressed={!byRoom}
+          onClick={() => updatePortalParams({ by: null }, true)}
+        >
+          By time
+        </button>
+        <button
+          type="button"
+          className="button"
+          aria-pressed={byRoom}
+          onClick={() => updatePortalParams({ by: "room" }, true)}
+        >
+          By room
+        </button>
+      </div>
+      <section
+        className="panel batch-page"
+        aria-labelledby="college-day-heading"
+      >
+        <h2 id="college-day-heading" aria-live="polite">
+          {dateLabel(date, {
+            weekday: "long",
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+          })}
+        </h2>
+        {error ? (
+          <LoadError message={error} retry={retry} />
+        ) : !data ? (
+          <p role="status">Loading classes…</p>
+        ) : (
+          <>
+            {data.missing.length > 0 && (
+              <p className="notice">
+                Not included, because no timetable was published for that week:{" "}
+                {data.missing
+                  .map((row) => `Year ${row.year} (${row.batches.join(", ")})`)
+                  .join(", ")}
+                .
+              </p>
+            )}
+            {byRoom ? <ByRoom day={data} /> : <ByTime day={data} />}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ByTime({ day }: { day: CollegeDay }) {
+  if (!day.sessions.length)
+    return <p className="empty">No classes are listed for this day.</p>;
+  return (
+    <div className="my-day">
+      <ul>
+        {day.sessions.map((session) => (
+          <ClassItem
+            key={session.id}
+            session={session}
+            note={<Details day={day} session={session} />}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ByRoom({ day }: { day: CollegeDay }) {
+  const unplaced = day.sessions.filter((session) => !session.rooms.length);
+  if (!day.rooms.length && !unplaced.length)
+    return (
+      <p className="empty">No rooms are listed in this year’s timetables.</p>
+    );
+  return (
+    <div className="room-list">
+      {day.rooms.map((room) => {
+        const classes = day.sessions.filter((s) => s.rooms.includes(room));
+        return (
+          <div key={room} className="my-day room-row">
+            <h3>Room {room}</h3>
+            {classes.length ? (
+              <ul>
+                {classes.map((session) => (
+                  <ClassItem
+                    key={session.id}
+                    session={session}
+                    note={<Details day={day} session={session} room={room} />}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <p className="muted small">No classes listed</p>
+            )}
+          </div>
+        );
+      })}
+      {unplaced.length > 0 && (
+        <div className="my-day room-row">
+          <h3>Room to be announced</h3>
+          <ul>
+            {unplaced.map((session) => (
+              <ClassItem
+                key={session.id}
+                session={session}
+                note={<Details day={day} session={session} />}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Details({
+  day,
+  session,
+  room,
+}: {
+  day: CollegeDay;
+  session: CollegeDay["sessions"][number];
+  room?: string;
+}) {
+  const others = session.overlaps
+    .filter((overlap) => !room || overlap.room === room)
+    .flatMap((overlap) => {
+      const other = day.sessions.find((s) => s.id === overlap.session);
+      return other ? [{ room: overlap.room, other }] : [];
+    });
+  return (
+    <span className="class-note">
+      {session.audience.join(", ")}
+      {others.map(({ room: shared, other }) => (
+        <span key={`${shared}-${other.id}`} className="room-overlap">
+          Room {shared} also used by {other.subject} {other.kind},{" "}
+          {clockLabel(other.starts)}–{clockLabel(other.ends)}
+        </span>
+      ))}
+    </span>
+  );
+}
