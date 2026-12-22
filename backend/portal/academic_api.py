@@ -5,15 +5,16 @@ from zoneinfo import ZoneInfo
 from django.core.exceptions import PermissionDenied
 from django.conf import settings
 from django.utils import timezone
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from rest_framework import serializers
 from rest_framework.response import Response
-from . import academic, access, roster
+from . import academic, access
 from .models import (
     AcademicPeriod,
     StudyYear,
     Batch,
     LabGroup,
+    Membership,
     AdmissionCohort,
     Subject,
     Offering,
@@ -29,16 +30,6 @@ class StrictInput(serializers.Serializer):
         if not isinstance(data, dict) or set(data) - set(self.fields):
             raise serializers.ValidationError("Unexpected input fields.")
         return super().to_internal_value(data)
-
-
-class RolloverPlanInput(StrictInput):
-    source = serializers.IntegerField(min_value=1)
-    target = serializers.IntegerField(min_value=1)
-    cohort = serializers.IntegerField(min_value=1, required=False)
-    starts = serializers.DateField(required=False)
-    source_batches = serializers.ListField(
-        child=serializers.IntegerField(min_value=1), max_length=200, default=list
-    )
 
 
 class PeriodInput(StrictInput):
@@ -93,24 +84,6 @@ class StudentStatusInput(StrictInput):
     reason = serializers.CharField(max_length=500)
 
 
-class ScheduleCorrectionInput(StrictInput):
-    operation_id = serializers.UUIDField()
-    membership_id = serializers.IntegerField(min_value=1)
-    action = serializers.ChoiceField(choices=["cancel", "replace"])
-    batch_id = serializers.IntegerField(min_value=1, required=False)
-    status = serializers.ChoiceField(
-        choices=["active", "repeat", "defer", "leave", "withdraw", "graduate"], required=False
-    )
-    reason = serializers.CharField(max_length=500)
-
-    def validate(self, attrs):
-        if attrs["action"] == "replace" and not {"batch_id", "status"}.issubset(attrs):
-            raise serializers.ValidationError("Choose a batch and outcome for the replacement.")
-        if attrs["action"] == "cancel" and ({"batch_id", "status"} & attrs.keys()):
-            raise serializers.ValidationError("Cancellation cannot include a replacement destination.")
-        return attrs
-
-
 class MoveCheckInput(StrictInput):
     students = serializers.ListField(
         child=serializers.IntegerField(min_value=1), min_length=1, max_length=500
@@ -123,6 +96,13 @@ class MoveCheckInput(StrictInput):
     )
     lab = serializers.PrimaryKeyRelatedField(queryset=LabGroup.objects.all(), allow_null=True, default=None)
     starts = serializers.DateTimeField(allow_null=True, default=None)
+    # Change the students' planned placement instead of the one they have now.
+    planned = serializers.BooleanField(default=False)
+
+    def validate(self, attrs):
+        if attrs["planned"] and attrs["starts"]:
+            raise serializers.ValidationError("A planned move keeps its start date.")
+        return attrs
 
 
 class MoveInput(MoveCheckInput):
@@ -135,6 +115,38 @@ class UndoInput(StrictInput):
     operation_id = serializers.UUIDField()
     undoes = serializers.UUIDField()
     reason = serializers.CharField(max_length=500)
+
+
+class YearBatchInput(StrictInput):
+    key = serializers.CharField(max_length=40)
+    year = serializers.IntegerField(min_value=1, max_value=4)
+    name = serializers.CharField(max_length=40)
+    labs = serializers.ListField(child=serializers.CharField(max_length=40), max_length=12)
+
+
+class YearSetupInput(StrictInput):
+    name = serializers.CharField(max_length=80)
+    starts = serializers.DateField()
+    ends = serializers.DateField()
+    batches = YearBatchInput(many=True, allow_empty=False, max_length=60)
+    subjects = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=500)
+
+
+class YearStudentsInput(StrictInput):
+    students = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), min_length=1, max_length=500
+    )
+    status = serializers.ChoiceField(
+        choices=["default", "active", "repeat", "defer", "leave", "withdraw", "graduate"]
+    )
+    batch = serializers.CharField(max_length=40, allow_null=True, default=None)
+    lab = serializers.CharField(max_length=40, allow_null=True, default=None)
+
+
+class YearConfirmInput(StrictInput):
+    id = serializers.IntegerField(min_value=1)
+    reason = serializers.CharField(max_length=500)
+    reviewed = serializers.DictField(child=serializers.CharField(max_length=64))
 
 
 class PasswordInput(StrictInput):
@@ -176,8 +188,24 @@ def metadata(user):
         raise PermissionDenied("Academic administration permission is required.")
     students = []
     if {"accounts.provision", "accounts.recover", "roster.manage"}.intersection(permissions):
-        for student in Student.objects.select_related("user", "admission_cohort").order_by("registration"):
-            membership = roster.current_membership(student, timezone.now())
+        now = timezone.now()
+        placements = Membership.objects.select_related(
+            "batch__period", "batch__year", "cancelled_by"
+        ).order_by("-starts")
+        for student in (
+            Student.objects.select_related("user", "admission_cohort")
+            .prefetch_related(Prefetch("membership_set", placements))
+            .order_by("registration")
+        ):
+            history = student.membership_set.all()
+            membership = next(
+                (
+                    m
+                    for m in history
+                    if m.starts <= now and not m.cancelled_at and (m.ends is None or m.ends > now)
+                ),
+                None,
+            )
             students.append(
                 {
                     "id": student.pk,
@@ -195,17 +223,13 @@ def metadata(user):
                         {
                             "id": m.pk,
                             "cancelled_at": m.cancelled_at.isoformat() if m.cancelled_at else None,
-                            "correction_reason": next(
-                                (c.request["reason"] for c in m.corrections.all()), None
-                            ),
+                            "correction_reason": m.cancelled_by.reason if m.cancelled_by else None,
                             "batch": str(m.batch),
                             "starts": m.starts.isoformat(),
                             "ends": m.ends.isoformat() if m.ends else None,
                             "status": m.status,
                         }
-                        for m in student.membership_set.select_related("batch__period", "batch__year")
-                        .prefetch_related("corrections")
-                        .order_by("-starts")
+                        for m in history
                     ],
                 }
             )

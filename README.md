@@ -84,9 +84,7 @@ Open **Academic administration** as the owner or an authorized user. Create acad
 
 **Batches** lists each batch with its students and lab groups. Tick students and choose **Move…**. A move within a study year needs a batch, a lab group if the batch has them, and a reason. Changing one student's year, or recording a repeat, leave, deferral, withdrawal or graduation, shows a warning and asks again. **Recent moves** undoes a move until 14 days after it takes effect; earlier records are kept.
 
-Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the common start date. Staff can filter by admission year or current batch and schedule a later date when needed. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
-
-Use **Batches → Scheduled changes** to replace or cancel a planned rollover placement, with a reason. Replacements keep the effective time. Cancelled schedules remain visible in membership history.
+Once a year, **Batches → Start new year** prepares the next academic year in a draft that any authorized colleague can continue. It copies batches, lab groups and subjects from this year, moves each student up with their batch and lab, and graduates Year 4. Review it by batch, change the exceptions, then confirm once with a reason. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the start date. Until 14 days after that, one action undoes it for everyone. This application does not infer exam results.
 
 For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV import, staff-account onboarding and recovery are available under Onboarding. Configure Google sign-in and account mail before a student pilot.
 
@@ -142,7 +140,8 @@ backend/config/               Django settings and URL entry point
 backend/portal/models.py      Database records and constraints
 backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
-backend/portal/roster.py      Student moves, undo, annual rollover and scheduled changes
+backend/portal/roster.py      Student moves and undo
+backend/portal/year_change.py Starting a new academic year
 backend/portal/academic.py    Academic setup, student provisioning and enrolments
 backend/portal/student_groups.py  Roster previews, group setup and minor allocation
 backend/portal/onboarding.py      Management accounts and invitations

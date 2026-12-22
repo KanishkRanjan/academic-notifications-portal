@@ -31,9 +31,7 @@ The command writes a random initial password to `.runtime/owner-credentials.txt`
 
 After signing in, create the academic year, batches, intake cohort and subject offerings, then add students. `academic.manage`, `accounts.provision` and `roster.manage` are separate college-wide permissions that can be assigned through custom bundles. A publishing permission alone does not grant account administration.
 
-Before the next academic year, create its batches and use **Batches → Annual rollover**. Check suggested destinations, record repeat-year or changed-batch exceptions, and schedule the plan. No promotion cron job is needed: effective-dated memberships select the scheduled placement at the boundary. This covers the reviewed students only. Newly added students need a separate plan. Use Scheduled changes to replace a pending destination or outcome, or cancel it with a reason. Correct later dependent schedules first. A move that has taken effect can be undone from **Batches → Recent moves** for 14 days. After that, move the student again. Preserve audit and membership history during any privileged maintenance.
-
-Pending initial placements created by account provisioning have no roster operation and are not listed as editable transfers.
+Before the next academic year, use **Batches → Start new year**. Confirming needs both `roster.manage` and `academic.manage`. It creates the period, batches, lab groups and chosen subjects, and schedules every student's placement. No cron job is needed: effective-dated memberships take over at the start date. A subject whose batch or lab group does not exist next year is listed for you to add by hand. Students added after confirming are not in the plan; place them in next year's batch from the Batches page. If the year change is started late, students move from the moment it is confirmed. A year change, or any other move, can be undone from Batches until 14 days after it takes effect. Preserve audit and membership history during any privileged maintenance.
 
 ## Configuration
 
@@ -42,7 +40,7 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | Variable | Purpose |
 | --- | --- |
 | `SECRET_KEY` | Random Django secret; bootstrap generates one for local development |
-| `ACADEMIC_TIME_ZONE` | IANA college timezone, default `Asia/Kolkata`; annual rollover uses midnight here |
+| `ACADEMIC_TIME_ZONE` | IANA college timezone, default `Asia/Kolkata`; a new academic year starts at midnight here |
 | `DATABASE_URL` | PostgreSQL URL, with optional `sslmode`, `sslrootcert`, `connect_timeout` |
 | `DEBUG` | `1` for local development; `0` for deployment |
 | `ALLOWED_HOSTS` | Exact hostnames accepted by Django |

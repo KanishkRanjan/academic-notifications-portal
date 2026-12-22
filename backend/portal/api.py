@@ -35,6 +35,7 @@ from . import (
     account_domains,
     document_api,
     documents,
+    year_change,
 )
 from .models import (
     AnnouncementTopic,
@@ -58,7 +59,6 @@ from .models import (
     Participation,
     Role,
     Assignment,
-    RosterOperation,
     Upload,
     Meeting,
     Outbox,
@@ -997,40 +997,9 @@ def handle(request, route):
         return Response(
             {"id": str(done.pk), "count": len(done.payload["moves"]), "skipped": done.payload["skipped"]}
         )
-    if route == "roster/scheduled" and method == "GET":
-        return Response(roster.scheduled(request.user))
-    if route == "roster/correct" and method == "POST":
+    if route == "roster/year" or route.startswith("roster/year/"):
         access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
-        parsed = academic_api.ScheduleCorrectionInput(data=data)
-        parsed.is_valid(raise_exception=True)
-        values = dict(parsed.validated_data)
-        correction = roster.correct_schedule(request.user, values.pop("operation_id"), values)
-        return Response({"id": str(correction.pk), "ok": True})
-    if route == "roster/rollover-plan" and method == "POST":
-        access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
-        parsed = academic_api.RolloverPlanInput(data=data)
-        parsed.is_valid(raise_exception=True)
-        values = parsed.validated_data
-        return Response(
-            roster.rollover_plan(
-                request.user,
-                values["source"],
-                values["target"],
-                cohort_id=values.get("cohort"),
-                starts=values.get("starts"),
-                source_batches=values["source_batches"],
-            )
-        )
-    if route == "roster/preview" and method == "POST":
-        import uuid
-
-        result = roster.prepare(
-            request.user, uuid.UUID(data["operation_id"]), data["moves"], moment(data.get("at")), kind="year"
-        )
-        return Response({"id": str(result.pk), "payload": result.payload, "confirmed": result.confirmed})
-    if route == "roster/confirm" and method == "POST":
-        result = roster.confirm(request.user, get_object_or_404(RosterOperation, pk=data["operation_id"]))
-        return Response({"confirmed": result.confirmed})
+        return Response(year_change.handle(request, route, method, data))
     if len(parts) == 3 and parts[0] == "reports" and method == "GET":
         if parts[1] == "content":
             rev = get_object_or_404(Revision, pk=parts[2])

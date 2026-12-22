@@ -105,7 +105,6 @@ await request("academic", academic.academicSchema);
 await request("onboarding", onboarding.onboardingSchema);
 await request("google/status", meetings.googleStatusSchema);
 await request("meetings", meetings.meetingsSchema);
-await request("roster/scheduled", academic.scheduledSchema);
 const batches = await request("roster/batches", academic.batchDirectorySchema);
 for (const batch of batches.batches)
   await request(
@@ -123,6 +122,13 @@ if (found.students[0])
     status: "withdraw",
   });
 await request("roster/moves", academic.recentMovesSchema);
+// Reads an open year change; never starts one, since that would leave a draft behind.
+const year = await request("roster/year", academic.yearReplySchema);
+if (year.draft?.groups[0])
+  await request(
+    "roster/year/students?batch=" + year.draft.groups[0].batch,
+    academic.yearStudentsSchema,
+  );
 const controls = await request("management", management.managementSchema);
 const reports = await request("reports", management.reportsSchema);
 const people = new Set();
@@ -194,5 +200,5 @@ await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, batches, move checks, recent moves, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
 );

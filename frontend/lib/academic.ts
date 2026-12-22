@@ -109,40 +109,48 @@ export const outcomeSchema = z.enum([
   "graduate",
 ]);
 
-export const scheduledSchema = z.array(
+// Batches page
+const periodSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  starts: z.string(),
+  ends: z.string(),
+});
+const batchesSchema = z.array(
   z.object({
     id: z.number(),
-    student_id: z.number(),
     name: z.string(),
-    registration: z.string(),
-    batch_id: z.number(),
-    batch: z.string(),
-    status: outcomeSchema,
-    starts: z.string(),
-    previous_batch_id: z.number().nullable(),
-    previous_batch: z.string().nullable(),
-    has_later_change: z.boolean(),
+    year: z.number(),
+    students: z.number(),
+    away: z.number(),
+    labs: z.array(
+      z.object({ id: z.number(), name: z.string(), students: z.number() }),
+    ),
   }),
 );
-
-// Batches page
 export const batchDirectorySchema = z.object({
-  period: z
-    .object({ id: z.number(), name: z.string(), ends: z.string() })
-    .nullable(),
+  period: periodSchema.nullable(),
   unplaced: z.number(),
-  batches: z.array(
-    z.object({
-      id: z.number(),
-      name: z.string(),
-      year: z.number(),
-      students: z.number(),
-      away: z.number(),
-      labs: z.array(
-        z.object({ id: z.number(), name: z.string(), students: z.number() }),
-      ),
-    }),
-  ),
+  batches: batchesSchema,
+  upcoming: periodSchema.extend({ batches: batchesSchema }).nullable(),
+  year_change: z
+    .discriminatedUnion("state", [
+      z.object({
+        state: z.literal("draft"),
+        name: z.string(),
+        starts: z.string(),
+        by: z.string(),
+      }),
+      z.object({
+        state: z.literal("confirmed"),
+        name: z.string(),
+        starts: z.string(),
+        undo_until: z.string(),
+        operation: z.string(),
+        count: z.number(),
+      }),
+    ])
+    .nullable(),
 });
 export type BatchDirectory = z.infer<typeof batchDirectorySchema>;
 
@@ -211,3 +219,84 @@ export const recentMovesSchema = z.array(
   }),
 );
 export type RecentMove = z.infer<typeof recentMovesSchema>[number];
+
+// Start new year
+export const yearDraftSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  starts: z.string(),
+  ends: z.string(),
+  locked: z.boolean(),
+  source: z.string(),
+  by: z.string(),
+  updated: z.string(),
+  batches: z.array(
+    z.object({
+      key: z.string(),
+      year: z.number(),
+      name: z.string(),
+      labs: z.array(z.string()),
+      students: z.number(),
+    }),
+  ),
+  subjects: z.array(
+    z.object({
+      id: z.number(),
+      label: z.string(),
+      audience: z.string(),
+      copy: z.boolean(),
+      problem: z.string(),
+    }),
+  ),
+  groups: z.array(
+    z.object({
+      batch: z.number(),
+      year: z.number(),
+      label: z.string(),
+      to: z.string().nullable(),
+      total: z.number(),
+      moving: z.number(),
+      exceptions: z.number(),
+      problems: z.number(),
+    }),
+  ),
+  totals: z.object({
+    up: z.number(),
+    repeat: z.number(),
+    graduate: z.number(),
+    away: z.number(),
+    withdraw: z.number(),
+    problems: z.number(),
+    no_lab: z.number(),
+    moving: z.number(),
+  }),
+  away: z.array(
+    z.object({ id: z.number(), name: z.string(), placement: z.string() }),
+  ),
+  planned: z.array(z.string()),
+  reviewed: z.record(z.string(), z.string()),
+});
+export type YearDraft = z.infer<typeof yearDraftSchema>;
+export const yearReplySchema = z.object({ draft: yearDraftSchema.nullable() });
+
+export const yearStudentsSchema = z.array(
+  z.object({
+    id: z.number(),
+    name: z.string(),
+    registration: z.string(),
+    lab_now: z.string().nullable(),
+    status: outcomeSchema.nullable(),
+    now: outcomeSchema,
+    batch: z.string().nullable(),
+    lab: z.string().nullable(),
+    to: z.string().nullable(),
+    exception: z.boolean(),
+    planned: z.boolean(),
+    problem: z.string(),
+  }),
+);
+export type YearStudent = z.infer<typeof yearStudentsSchema>[number];
+export const yearConfirmedSchema = z.object({
+  operation: z.string(),
+  count: z.number(),
+});

@@ -150,9 +150,10 @@ def sync_enrolments(membership):
     for enrolment in active:
         if enrolment.offering_id not in eligible:
             if enrolment.starts >= at:
-                raise ValidationError("The transfer must follow the subject enrolment start.")
-            enrolment.ends = at
-            enrolment.save(update_fields=["ends"])
+                enrolment.cancelled_at = timezone.now()  # It would have begun at this very moment.
+            else:
+                enrolment.ends = at
+            enrolment.save(update_fields=["ends", "cancelled_at"])
     for offering_id in eligible:
         if not active.filter(offering_id=offering_id).exists():
             Enrolment.objects.create(student=student, offering_id=offering_id, starts=at)
