@@ -133,8 +133,15 @@ class Command(BaseCommand):
                 student=student, batch=batch, lab_group=lab, starts=timezone.now() - timedelta(days=100)
             )
         AnnouncementTopic.objects.bulk_create(
-            AnnouncementTopic(slug=label.lower(), label=label)
-            for label in ["Internships", "Activities", "Clubs"]
+            AnnouncementTopic(slug=slug, label=label, usage=usage)
+            for slug, label, usage in [
+                ("internships", "Internships", "announcements"),
+                ("activities", "Activities", "announcements"),
+                ("clubs", "Clubs", "both"),
+                ("attendance", "Attendance", "policies"),
+                ("academic-integrity", "Academic integrity", "policies"),
+                ("exams-assessment", "Exams & assessment", "policies"),
+            ]
         )
         categories = {}
         for name in ["General", "Academics", "Examinations", "Policies", "Timetable"]:

@@ -74,5 +74,5 @@ export function workspacePath(
 }
 
 export function supportsContentCategories(kind: string) {
-  return kind === "general" || kind === "policy" || kind === "exam";
+  return kind === "general" || kind === "policy";
 }

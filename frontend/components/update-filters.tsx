@@ -16,14 +16,18 @@ const sortOptions = [
   { value: "title", label: "Title A–Z" },
 ] as const;
 
-function readFilters(params: URLSearchParams) {
+// Policies are browsed by category instead, and exams have no categories.
+const filtersCategories = (kind: string) =>
+  kind !== "policy" && kind !== "exam";
+
+function readFilters(params: URLSearchParams, kind: string) {
   return {
     query: params.get("q") ?? "",
     audience: params.get("for") ?? "",
     type: params.get("type") ?? "",
     from: params.get("from") ?? "",
     to: params.get("to") ?? "",
-    topics: params.getAll("topic"),
+    topics: filtersCategories(kind) ? params.getAll("topic") : [],
     exclude: params.get("tag-mode") === "exclude",
     sort:
       sortOptions.find(({ value }) => value === params.get("sort"))?.value ??
@@ -105,7 +109,7 @@ export function filterUpdates(
 ) {
   const related = relatedAudiences(tree);
   const { query, audience, type, from, to, topics, exclude, sort } =
-    readFilters(params);
+    readFilters(params, kind);
   const term = query.trim().toLowerCase();
   return posts
     .filter((post) => {
@@ -149,7 +153,7 @@ export function UpdateFilters({
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState("");
-  const filters = readFilters(params);
+  const filters = readFilters(params, kind);
   const [audience, setAudience] = useState(filters.audience);
   const choices = audienceChoices(posts, tree);
   const topics = Array.from(
@@ -299,7 +303,7 @@ export function UpdateFilters({
               </label>
             </div>
           </fieldset>
-          {topics.length > 0 && (
+          {filtersCategories(kind) && topics.length > 0 && (
             <fieldset className="update-filter-fields">
               <legend>Categories</legend>
               <div className="category-filter-mode">

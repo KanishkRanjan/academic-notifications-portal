@@ -40,6 +40,7 @@ import { filterUpdates, UpdateFilters } from "../components/update-filters";
 import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import { PostBody } from "../components/post-body";
+import { PolicyCategories } from "../components/policy-categories";
 import {
   SavePolicyLibrary,
   useOfflinePolicies,
@@ -437,12 +438,25 @@ export default function Portal() {
     ) ||
     can("form.manage") ||
     !!session?.can_manage_announcement_topics;
+  const policyCategories = (session?.announcement_topics ?? []).filter(
+    (topic) => topic.usage !== "announcements",
+  );
+  const policyCategoryId = view === "policy" ? params.get("category") : null;
+  const policyCategory = policyCategories.find(
+    (topic) => topic.id === policyCategoryId,
+  );
   const feedPosts =
     view === "inbox"
       ? inbox
       : view === "general"
         ? announcements
-        : posts.filter((post) => post.kind === view);
+        : posts.filter(
+            (post) =>
+              post.kind === view &&
+              (!policyCategoryId ||
+                (policyCategory &&
+                  post.topics.some((topic) => topic.id === policyCategory.id))),
+          );
   const filtered = filterUpdates(feedPosts, params, view, readingTree);
   const groupByPostedDay =
     view === "general" &&
@@ -937,6 +951,22 @@ export default function Portal() {
                   {view === "policy" && <SavePolicyLibrary offline={offline} />}
                 </div>
               ) : null}
+              {view === "policy" &&
+                (policyCategoryId ? (
+                  <a
+                    className="text-button policy-category-back"
+                    href="/policies"
+                    onClick={followNavigation}
+                  >
+                    <ArrowLeft size={17} aria-hidden="true" /> Back to policy
+                    categories
+                  </a>
+                ) : (
+                  <PolicyCategories
+                    categories={policyCategories}
+                    onNavigate={followNavigation}
+                  />
+                ))}
               {["general", "subject", "exam", "policy", "inbox"].includes(
                 view,
               ) && (
@@ -947,7 +977,10 @@ export default function Portal() {
                         {view === "inbox"
                           ? "Your notifications"
                           : view === "policy"
-                            ? "Policy library"
+                            ? (policyCategory?.label ??
+                              (policyCategoryId
+                                ? "Category unavailable"
+                                : "All policies"))
                             : view === "exam"
                               ? "Exam notices"
                               : "Browse updates"}
@@ -958,16 +991,24 @@ export default function Portal() {
                     </div>
                     <span className="count-label">
                       {filtered.length}{" "}
-                      {filtered.length === 1 ? "update" : "updates"}
+                      {view === "policy"
+                        ? filtered.length === 1
+                          ? "policy"
+                          : "policies"
+                        : filtered.length === 1
+                          ? "update"
+                          : "updates"}
                     </span>
                   </div>
-                  <UpdateFilters
-                    key={view}
-                    posts={feedPosts}
-                    tree={readingTree}
-                    params={params}
-                    kind={view}
-                  />
+                  {(!policyCategoryId || feedPosts.length > 0) && (
+                    <UpdateFilters
+                      key={view}
+                      posts={feedPosts}
+                      tree={readingTree}
+                      params={params}
+                      kind={view}
+                    />
+                  )}
                   <div className="feed-list">
                     {filtered.map((post, index) => {
                       const postedDay = dateLabel(
@@ -1018,11 +1059,25 @@ export default function Portal() {
                       (view !== "inbox" || inbox.length > 0) && (
                         <div className="empty">
                           <Search size={28} />
-                          <h3>No updates found</h3>
-                          <p>
-                            Change the search or clear a filter to see more
-                            updates.
-                          </p>
+                          {policyCategoryId && !feedPosts.length ? (
+                            <h3>
+                              {policyCategory
+                                ? `No policies in ${policyCategory.label} yet`
+                                : "This policy category is unavailable"}
+                            </h3>
+                          ) : (
+                            <>
+                              <h3>
+                                {view === "policy"
+                                  ? "No policies found"
+                                  : "No updates found"}
+                              </h3>
+                              <p>
+                                Change the search or clear a filter to see more
+                                updates.
+                              </p>
+                            </>
+                          )}
                         </div>
                       )}
                     {view === "inbox" && !inbox.length && (

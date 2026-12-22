@@ -97,6 +97,13 @@ if (!password)
 await request("login", client.okSchema, { username, password });
 session = await request("session", client.sessionSchema);
 csrf = session.csrf;
+// Saving a category's current use changes nothing.
+for (const { id, usage } of session.announcement_topics.slice(0, 1))
+  await request(
+    `announcement-topics/${encodeURIComponent(id)}`,
+    client.announcementTopicSchema,
+    { usage },
+  );
 const workspace = await request("workspace", client.workspaceSchema);
 for (const revision of [...workspace.drafts, ...workspace.published])
   for (const attachment of revision.attachments)
@@ -212,5 +219,5 @@ await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
+  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
 );
