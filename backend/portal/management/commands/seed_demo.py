@@ -24,6 +24,7 @@ from portal.models import (
     Poll,
     PortalState,
     Reminder,
+    Reply,
     Revision,
     Role,
     Scope,
@@ -116,12 +117,14 @@ class Command(BaseCommand):
         students = [
             u for u in User.objects.filter(student__isnull=False).order_by("pk") if u.username != "student"
         ]
-        for title, body, sent, deadline in [
+        form = Form.objects.get(title="Project checkpoint registration")
+        for title, body, sent, deadline, asks in [
             (
                 "Confirm your exam registration details",
                 "Check your name, roll number and subjects on the registration list, then confirm this post.",
                 6,
                 -1,
+                {"acknowledgement": True},
             ),
             (
                 "Lab safety briefing: read before Friday’s session",
@@ -129,6 +132,34 @@ class Command(BaseCommand):
                 "benches, and report any broken equipment to the lab instructor.",
                 3,
                 1,
+                {"acknowledgement": True},
+            ),
+            (
+                "Choose your lab demonstration slot",
+                "Read the marking guide, then choose the slot you can attend. Slots are 15 minutes each.",
+                2,
+                3,
+                {
+                    "open_link": True,
+                    "action_label": "Marking guide",
+                    "action_url": "https://example.com/marking-guide",
+                    "question": "Which slot can you attend?",
+                    "options": ["Monday, 10:00", "Wednesday, 14:00", "Friday, 09:00"],
+                },
+            ),
+            (
+                "How is the new lab timetable working for you?",
+                "Tell us in a sentence or two, so we can plan the second half of the semester.",
+                9,
+                None,
+                {"question": "What should we keep, and what should we change?"},
+            ),
+            (
+                "Register your project for the checkpoint",
+                "Fill in the registration form so that we can assign a reviewer to your project.",
+                4,
+                None,
+                {"acknowledgement": True, "form_id": form.pk},
             ),
         ]:
             revision = publishing.write_revision(
@@ -139,9 +170,9 @@ class Command(BaseCommand):
                     "title": title,
                     "body": body,
                     "summary": title,
-                    "acknowledgement": True,
                     "effective_at": now - sent * day,
-                    "deadline": now + deadline * day,
+                    "deadline": now + deadline * day if deadline else None,
+                    **asks,
                 },
             )
             publishing.transition(users["publisher"], revision, "publish")
@@ -165,9 +196,19 @@ class Command(BaseCommand):
                 if recipient.user.last_login is None or (index * 5 + turn * 3) % 7 > 4:
                     continue
                 recipient.opened_at = revision.effective_at + age * ((index * 3 + turn) % 10) / 12
+                acted = recipient.opened_at + timedelta(minutes=5 + index)
+                if revision.open_link and (index + turn) % 5:
+                    recipient.link_opened_at = acted
                 if revision.acknowledgement and (index + turn) % 4:
-                    recipient.acknowledged_at = recipient.opened_at + timedelta(minutes=5 + index)
-                recipient.save(update_fields=["opened_at", "acknowledged_at"])
+                    recipient.acknowledged_at = acted
+                recipient.save(update_fields=["opened_at", "link_opened_at", "acknowledged_at"])
+                if revision.question and (index + turn) % 4:
+                    words = ["More time at the benches, please.", "The morning slots work well. Keep them."]
+                    Reply.objects.create(
+                        recipient=recipient,
+                        at=acted,
+                        **({"choice": index % 3} if revision.options else {"text": words[index % 2]}),
+                    )
         late = Revision.objects.get(title="Confirm your exam registration details")
         waiting = list(late.recipients.filter(acknowledged_at=None).exclude(user=users["student"])[:4])
         reminder = Reminder.objects.create(

@@ -19,6 +19,7 @@ from . import (
     roster,
     forms,
     polls,
+    post_requests,
     files,
     academic,
     academic_api,
@@ -143,7 +144,7 @@ def revision_data(revision, request, detail=False):
     return revision_rows([revision], request, detail)[0]
 
 
-def revision_rows(revisions, request, detail=False):
+def revision_rows(revisions, request, detail=False, editing=False):
     """Response data for many revisions, with a fixed number of queries.
 
     A notice from an imported document adds the signed-in recipient's own seat or classes.
@@ -165,6 +166,7 @@ def revision_rows(revisions, request, detail=False):
         else set()
     )
     now, histories = timezone.now(), {}
+    asks = post_requests.for_reader(revisions, records, now)
     if detail:
         prefetch_related_objects(revisions, "attachments")
         for version in (
@@ -184,7 +186,7 @@ def revision_rows(revisions, request, detail=False):
             .order_by("-number")
         ):
             histories.setdefault(version.item_id, []).append(version)
-    return [
+    rows = [
         _revision_row(
             r,
             request,
@@ -194,6 +196,12 @@ def revision_rows(revisions, request, detail=False):
         )
         for r in revisions
     ]
+    written = post_requests.for_editor(revisions, now) if editing else {}
+    for revision, row in zip(revisions, rows):
+        row["requests"] = asks.get(revision.pk, [])
+        if editing:
+            row["asks"] = written[revision.pk]
+    return rows
 
 
 def _revision_row(revision, request, record, imported, versions):
@@ -218,10 +226,9 @@ def _revision_row(revision, request, record, imported, versions):
         "author": revision.author.get_full_name() or revision.author.username,
         "effective_at": revision.effective_at.isoformat(),
         "published_at": revision.published_at.isoformat() if revision.published_at else None,
-        "acknowledgement": revision.acknowledgement,
         "mandatory": revision.mandatory or revision.resolved_rule == "forced",
-        "acknowledged": bool(record and record.acknowledged_at),
         "eligible": bool(record),
+        "excused": bool(record and record.exempt_reason),
         "deadline": revision.deadline.isoformat() if revision.deadline else None,
         "action_label": revision.action_label,
         "action_url": revision.action_url,
@@ -262,7 +269,7 @@ def _revision_row(revision, request, record, imported, versions):
 
 
 def inbox_rows(request, visibility):
-    """This person's notices. Ones they were reminded about and still have to act on come first."""
+    """This person's notices: what is left to do by its deadline, then reminders, then the rest."""
     now = timezone.now()
     records = list(
         Recipient.objects.filter(
@@ -276,13 +283,21 @@ def inbox_rows(request, visibility):
         .order_by("-pk")
     )
     sent = reminders.latest(records)
+    asks = post_requests.Asks([r.revision for r in records], now).load(records)
+    current = {
+        r.pk for r in publishing.operative_revisions({r.revision.item_id for r in records}, now).values()
+    }
     for record in records:
-        record.reminder = (
-            sent.get(record.pk) if "missing" in reports.groups(record, record.revision, now) else None
-        )
+        missing = "missing" in asks.groups(record)
+        left = [s for s in asks.steps(record) if not s.done and not s.closed]
+        record.reminder = sent.get(record.pk) if missing else None
+        record.todo = missing and bool(left) and record.revision_id in current
+        record.due = min((s.due for s in left if s.due), default=None) if record.todo else None
     records.sort(key=lambda r: r.reminder.at.timestamp() if r.reminder else 0, reverse=True)
+    records.sort(key=lambda r: (not r.todo, r.due is None, r.due.timestamp() if r.due else 0))
     rows = revision_rows((r.revision for r in records), request)
     for row, record in zip(rows, records):
+        row["todo"], row["due"] = record.todo, record.due.isoformat() if record.due else None
         if record.reminder:
             row["reminded_at"], row["reminder_note"] = record.reminder.at.isoformat(), record.reminder.note
     return rows
@@ -694,9 +709,9 @@ def handle(request, route):
         published.sort(key=lambda r: r.item_id)
         return Response(
             {
-                "drafts": revision_rows(drafts, request, True),
+                "drafts": revision_rows(drafts, request, True, editing=True),
                 "forms": form_rows(versions, request.user),
-                "published": revision_rows(published, request, True),
+                "published": revision_rows(published, request, True, editing=True),
             }
         )
     if parts[0] == "timetables" and method == "GET":
@@ -757,9 +772,8 @@ def handle(request, route):
         }
         if values.get("kind") not in {"general", "subject", "exam", "policy"}:
             raise ValidationError("Invalid content type.")
-        for field in ["acknowledgement", "mandatory"]:
-            if type(values.get(field, False)) is not bool:
-                raise ValidationError("Flags must be boolean.")
+        if type(values.get("mandatory", False)) is not bool:
+            raise ValidationError("Flags must be boolean.")
         item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
         if item and item.kind == "timetable":
             raise ValidationError("Change the timetable in Workspace instead.")
@@ -767,16 +781,20 @@ def handle(request, route):
             values["audience"] = data.get("audience")
         rev = publishing.write_revision(request.user, values, item)
         return Response({"id": rev.item_id, "revision_id": rev.pk}, status=201)
+    if route == "post-requests/choices" and method == "GET":
+        return Response(post_requests.available(request.user, request.query_params.getlist("key")))
     if len(parts) == 3 and parts[0] == "revisions" and method == "POST":
         rev = get_object_or_404(Revision, pk=parts[1])
         action = parts[2]
-        if action in {"acknowledge", "open"} and rev.item.kind == "timetable":
+        if action == "open" and rev.item.kind == "timetable":
             if not access.can_read_class_card(request.user, rev.item.area):
                 raise Http404
         if action in {"review", "approve", "publish"}:
             publishing.transition(request.user, rev, action)
-        elif action == "acknowledge":
-            publishing.acknowledge(request.user, rev)
+        elif action in {"confirm", "open-link", "open-file"}:
+            post_requests.stamp(request.user, rev, action.removeprefix("open-"))
+        elif action == "reply":
+            post_requests.reply(request.user, rev, data)
         elif action == "open":
             Recipient.objects.filter(
                 revision=rev,
@@ -908,7 +926,10 @@ def handle(request, route):
                 access.require(request.user, "poll.answers", poll.area)
             return Response(polls.aggregate(poll))
     if route == "management" and method == "GET":
-        return Response(management_views.overview(request.user))
+        found = management_views.overview(request.user)
+        return Response(
+            {**found, "deliveries": reports.visible_deliveries(request.user, found["deliveries"])}
+        )
     if route == "management/areas" and method == "GET":
         area = audiences.section_area(
             request.query_params.get("scope", ""), request.query_params.get("section", "")

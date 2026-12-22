@@ -179,7 +179,7 @@ class ReminderTests(ReportData, TestCase):
         self.assertEqual([m.to for m in mail.outbox], [["a1@example.invalid"]])
         message = mail.outbox[0]
         self.assertEqual(message.subject, "Reminder: Notice")
-        for part in ("Bring your ID", "have not confirmed", "Deadline:", "Synthetic body."):
+        for part in ("Bring your ID", "Confirm that you read it", "Deadline:", "Synthetic body."):
             self.assertIn(part, message.body)
         skipped = Outbox.objects.get(recipient__user=self.people["a2"], reason__startswith="reminder:")
         self.assertEqual((skipped.status, skipped.attempts), ("skipped", 0))

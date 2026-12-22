@@ -39,7 +39,7 @@ from portal.models import (
     Submission,
     Upload,
 )
-from portal import academic, publishing, access, forms, polls, roster
+from portal import academic, publishing, access, forms, polls, post_requests, roster
 from s3_test_support import mock_upload_bucket
 
 
@@ -479,7 +479,7 @@ class PortalTests(TestCase):
         self.assertTrue(result["historical"])
         self.assertEqual(result["current_revision"], self.rev.pk)
         with self.assertRaises(ValidationError):
-            publishing.acknowledge(self.student, old)
+            post_requests.stamp(self.student, old, "confirm")
 
     def test_future_policy_keeps_current(self):
         future = publishing.write_revision(
@@ -501,8 +501,8 @@ class PortalTests(TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_acknowledgement_idempotent(self):
-        first = publishing.acknowledge(self.student, self.rev)
-        second = publishing.acknowledge(self.student, self.rev)
+        first = post_requests.stamp(self.student, self.rev, "confirm")
+        second = post_requests.stamp(self.student, self.rev, "confirm")
         self.assertEqual(first.acknowledged_at, second.acknowledged_at)
         self.assertEqual(Recipient.objects.filter(revision=self.rev, user=self.student).count(), 1)
 
@@ -1386,7 +1386,9 @@ class QueryCountTests(TestCase):
         self.assertNotIn(later["revision_id"], report)
         mine = {r["revision_id"]: r for r in self.client_get(self.student, "public/posts")}
         guest = {r["revision_id"]: r for r in self.client_get(None, "public/posts")}
-        self.assertTrue(mine[exam["revision_id"]]["acknowledged"])
+        self.assertEqual(
+            [(r["kind"], r["done"]) for r in mine[exam["revision_id"]]["requests"]], [("confirm", True)]
+        )
         self.assertFalse(guest[exam["revision_id"]]["eligible"])
 
     def client_get(self, user, route):

@@ -12,11 +12,11 @@ import datetime
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Exists, Max, OuterRef
+from django.db.models import Exists, Max, OuterRef, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from . import access, reports
+from . import access, post_requests, reports
 from .models import Outbox, Recipient, Reminder, Revision
 
 PREFIX = "reminder:"
@@ -36,17 +36,19 @@ def is_current(revision, now):
     return newest == revision.pk
 
 
-def waiting(revision, now):
-    """Active recipients who are still missing this version and were not reminded today."""
+def waiting(revision, now, asks):
+    """Active recipients who can still act on this version and were not reminded today."""
     midnight = now.astimezone(reports.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     return (
-        Recipient.objects.filter(reports.MISSING, revision=revision, user__is_active=True)
+        asks.annotate(Recipient.objects.filter(revision=revision, user__is_active=True))
+        .filter(reports.MISSING)
+        .filter(Q(asks=False) | Q(left_open=True))
         .exclude(reminders__at__gte=midnight)
         .select_related("user")
     )
 
 
-def _send(revision, recipients, kind, now, actor=None, note=""):
+def _send(revision, recipients, kind, now, actor=None, note="", deadline=None):
     """Record one reminder and queue its emails. Returns the recipients it reaches."""
     recipients = list(recipients)
     email = reports.wants_email(revision, [r.user_id for r in recipients])
@@ -54,7 +56,9 @@ def _send(revision, recipients, kind, now, actor=None, note=""):
     reached = [r for r in recipients if r.inbox or r.pk in by_email]
     if not reached:
         return []
-    reminder = Reminder.objects.create(revision=revision, kind=kind, sent_by=actor, note=note, at=now)
+    reminder = Reminder.objects.create(
+        revision=revision, kind=kind, sent_by=actor, note=note, deadline=deadline, at=now
+    )
     reminder.recipients.set(reached)
     Outbox.objects.bulk_create(
         Outbox(recipient=r, reason=f"{PREFIX}{reminder.pk}") for r in reached if r.pk in by_email
@@ -88,7 +92,7 @@ def remind(actor, revision_id, recipient_ids, note):
         )
     reached = _send(
         revision,
-        waiting(revision, viewer.now).filter(pk__in=wanted),
+        waiting(revision, viewer.now, viewer.asks([revision])).filter(pk__in=wanted),
         Reminder.Kind.STAFF,
         viewer.now,
         actor,
@@ -100,24 +104,37 @@ def remind(actor, revision_id, recipient_ids, note):
     return {"reminded": len(reached), "left_out": len(wanted) - len(reached)}
 
 
-def _due(revision, now):
-    """The automatic reminder a post may need today, with the recipients it has not reached yet."""
+def _due(revision, now, asks):
+    """The automatic reminders a post may need today, one deadline at a time.
+
+    A form or poll keeps its own deadline, and once that has passed there is nothing left to do.
+    """
     shown, today = reports.visible_from(revision), reports.local_day(now)
     if reports.local_day(shown) == today:
-        return None, None  # the notice itself only just went out
-    rows = waiting(revision, now)
-    if revision.deadline is None:
-        rows = rows.annotate(last=Max("reminders__at"))
-        return Reminder.Kind.WEEKLY, [r for r in rows if now - max(r.last or shown, shown) >= WEEK]
-    last_day = reports.local_day(revision.deadline)
-    if now < revision.deadline and today >= last_day - datetime.timedelta(days=1):
-        kind = Reminder.Kind.DUE
-    elif now >= revision.deadline and today > last_day:
-        kind = Reminder.Kind.LATE
-    else:
-        return None, None
-    sent = Reminder.objects.filter(kind=kind, recipients=OuterRef("pk"))
-    return kind, list(rows.filter(~Exists(sent)))
+        return  # the notice itself only just went out
+    deadlines = {}
+    for kind in asks.kinds(revision):
+        deadlines.setdefault(asks.due(revision, kind), []).append(kind)
+    for deadline, kinds in sorted(deadlines.items(), key=lambda d: (d[0] is None, d[0] or now)):
+        if deadline is None:
+            rows = waiting(revision, now, asks).filter(asks.left(kinds)).annotate(last=Max("reminders__at"))
+            yield (
+                Reminder.Kind.WEEKLY,
+                None,
+                [r for r in rows if now - max(r.last or shown, shown) >= WEEK],
+            )
+            continue
+        last_day = reports.local_day(deadline)
+        if now < deadline and today >= last_day - datetime.timedelta(days=1):
+            kind = Reminder.Kind.DUE
+        elif now >= deadline and today > last_day:
+            kind, kinds = Reminder.Kind.LATE, [k for k in kinds if k in post_requests.OWN]
+        else:
+            continue
+        if kinds:
+            sent = Reminder.objects.filter(kind=kind, deadline=deadline, recipients=OuterRef("pk"))
+            rows = waiting(revision, now, asks).filter(asks.left(kinds))
+            yield kind, deadline, list(rows.filter(~Exists(sent)))
 
 
 @transaction.atomic
@@ -125,20 +142,21 @@ def queue_automatic():
     """Send the automatic reminders due today. Running it again the same day sends nothing more."""
     access.lock_portal()
     now, total = timezone.now(), 0
-    for revision in reports.current_versions(now):
-        if not revision.acknowledgement:
-            continue
-        kind, recipients = _due(revision, now)
-        if recipients:
-            total += len(_send(revision, recipients, kind, now))
+    revisions = [r for r in reports.current_versions(now) if post_requests.asked(r)]
+    for revision in revisions:
+        asks = post_requests.Asks([revision], now)
+        for kind, deadline, recipients in _due(revision, now, asks):
+            if recipients:
+                total += len(_send(revision, recipients, kind, now, deadline=deadline))
     return total
 
 
 def still_needed(recipient, now):
     """Whether a queued reminder email still has a reason to go out."""
-    return is_current(recipient.revision, now) and "missing" in reports.groups(
-        recipient, recipient.revision, now
-    )
+    if not is_current(recipient.revision, now):
+        return False
+    asks = post_requests.Asks([recipient.revision], now).load([recipient])
+    return "missing" in asks.groups(recipient) and asks.left_open(recipient)
 
 
 def message(row):
@@ -148,10 +166,17 @@ def message(row):
     lines = []
     if reminder.note:
         lines += [reminder.note, ""]
-    if revision.acknowledgement:
-        lines.append("You have not confirmed this post yet. Open it in the portal to confirm.")
+    asks = post_requests.Asks([revision], timezone.now()).load([row.recipient])
+    left = [s for s in asks.steps(row.recipient) if not s.done and not s.closed]
+    if left:
+        lines.append("Still to do in the portal:")
     else:
         lines.append("The portal has no record of you opening this post while signed in.")
+    for step in left:
+        line = f"- {post_requests.sentence(revision, step, asks)}"
+        if step.kind not in post_requests.OWN:
+            line += f" (closes {step.due.astimezone(reports.zone()):%d %b %Y, %H:%M})"
+        lines.append(line)
     if revision.deadline:
         moment = revision.deadline.astimezone(reports.zone())
         lines.append(f"Deadline: {moment:%d %b %Y, %H:%M}")

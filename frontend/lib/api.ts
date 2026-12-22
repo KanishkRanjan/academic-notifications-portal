@@ -41,6 +41,44 @@ export const sessionSchema = z.object({
   integrations: z.object({ email: z.string(), meet: z.string() }),
 });
 export type Session = z.infer<typeof sessionSchema>;
+/** One thing a post asks for, with the reader's own progress. Others get only the request. */
+export const postRequestSchema = z.object({
+  kind: z.enum(["link", "file", "confirm", "reply", "form", "poll"]),
+  question: z.string(),
+  options: z.array(z.string()),
+  url: z.string(),
+  title: z.string(),
+  target: z.number().nullable(),
+  due: z.string().nullable(),
+  done: z.boolean(),
+  at: z.string().nullable(),
+  late: z.boolean(),
+  closed: z.boolean(),
+  reply: z
+    .object({ choice: z.number().nullable(), text: z.string() })
+    .nullable(),
+});
+export type PostRequest = z.infer<typeof postRequestSchema>;
+/** The same requests as staff write them. */
+export const requestFieldsSchema = z.object({
+  acknowledgement: z.boolean(),
+  question: z.string(),
+  options: z.array(z.string()),
+  form_id: z.number().nullable(),
+  poll_id: z.number().nullable(),
+  open_link: z.boolean(),
+  open_file: z.boolean(),
+});
+export type RequestFields = z.infer<typeof requestFieldsSchema>;
+const requestChoice = z.object({
+  id: z.number(),
+  title: z.string(),
+  deadline: z.string(),
+});
+export const requestChoicesSchema = z.object({
+  forms: z.array(requestChoice),
+  polls: z.array(requestChoice),
+});
 export const postSchema = z.object({
   id: z.number(),
   revision_id: z.number(),
@@ -65,9 +103,12 @@ export const postSchema = z.object({
   author_id: z.number(),
   effective_at: z.string(),
   published_at: z.string().nullable(),
-  acknowledgement: z.boolean(),
   mandatory: z.boolean(),
-  acknowledged: z.boolean(),
+  requests: z.array(postRequestSchema),
+  excused: z.boolean(),
+  // Inbox only: whether something is left to do, and by when.
+  todo: z.boolean().optional(),
+  due: z.string().nullable().optional(),
   reminded_at: z.string().optional(),
   reminder_note: z.string().optional(),
   eligible: z.boolean(),
@@ -275,8 +316,11 @@ export function contentAllowed(
   );
 }
 
+const editableSchema = detailSchema.extend({
+  asks: requestFieldsSchema.extend({ target_title: z.string() }),
+});
 export const workspaceSchema = z.object({
-  drafts: z.array(detailSchema),
-  published: z.array(detailSchema),
+  drafts: z.array(editableSchema),
+  published: z.array(editableSchema),
   forms: z.array(formSchema),
 });

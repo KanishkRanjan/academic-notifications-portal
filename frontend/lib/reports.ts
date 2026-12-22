@@ -11,6 +11,16 @@ const person = {
 const kind = z.enum(["general", "subject", "exam", "policy", "timetable"]);
 export type Kind = z.infer<typeof kind>;
 
+const requestKind = z.enum([
+  "link",
+  "file",
+  "confirm",
+  "reply",
+  "form",
+  "poll",
+]);
+export type RequestKind = z.infer<typeof requestKind>;
+
 /** The lists a recipient can be in. Django decides them, so counts and rows always agree. */
 export const groupSchema = z.enum([
   "missing",
@@ -19,6 +29,7 @@ export const groupSchema = z.enum([
   "late",
   "done",
   "excused",
+  ...requestKind.options.map((kind) => `todo_${kind}` as const),
 ]);
 export type Group = z.infer<typeof groupSchema>;
 
@@ -39,7 +50,7 @@ const postRowSchema = z.object({
   audience: z.string(),
   visible_from: z.string(),
   deadline: z.string().nullable(),
-  acknowledgement: z.boolean(),
+  asks: z.boolean(),
   important: z.boolean(),
   own_batches_only: z.boolean(),
   sent: z.number(),
@@ -82,7 +93,7 @@ export const overviewSchema = z.object({
       sent: z.number(),
       opened: z.number(),
       required: z.number(),
-      confirmed: z.number(),
+      finished: z.number(),
       overdue: z.number(),
     }),
   ),
@@ -95,7 +106,21 @@ const recipientSchema = z.object({
   ...person,
   batch_id: z.number().nullable(),
   opened_at: z.string().nullable(),
-  acknowledged_at: z.string().nullable(),
+  steps: z.partialRecord(
+    requestKind,
+    z.object({
+      done: z.boolean(),
+      at: z.string().nullable(),
+      late: z.boolean(),
+    }),
+  ),
+  reply: z
+    .object({
+      choice: z.number().nullable(),
+      text: z.string(),
+      changed_at: z.string().nullable(),
+    })
+    .nullable(),
   exempt_reason: z.string(),
   groups: z.array(groupSchema),
   email: z.string(),
@@ -128,7 +153,18 @@ export const postReportSchema = z.object({
   author: z.string(),
   visible_from: z.string(),
   deadline: z.string().nullable(),
-  acknowledgement: z.boolean(),
+  requests: z.array(
+    z.object({
+      kind: requestKind,
+      title: z.string(),
+      question: z.string(),
+      options: z.array(z.object({ label: z.string(), count: z.number() })),
+      due: z.string().nullable(),
+      asked: z.number(),
+      done: z.number(),
+    }),
+  ),
+  hidden_requests: z.array(requestKind),
   mandatory: z.boolean(),
   state: stateSchema,
   versions: z.array(
@@ -168,7 +204,7 @@ export const postReportSchema = z.object({
       note: z.string(),
       students: z.number(),
       opened_after: z.number(),
-      done_after: z.number(),
+      done_after: z.number().nullable(),
     }),
   ),
   batches: z.array(
@@ -196,11 +232,12 @@ export const studentReportSchema = z.object({
       title: z.string(),
       kind,
       important: z.boolean(),
-      acknowledgement: z.boolean(),
+      asks: z.boolean(),
+      left: z.array(requestKind),
       visible_from: z.string(),
-      deadline: z.string().nullable(),
+      due: z.string().nullable(),
       opened_at: z.string().nullable(),
-      acknowledged_at: z.string().nullable(),
+      done_at: z.string().nullable(),
       exempt_reason: z.string(),
       reminded_at: z.string().nullable(),
       groups: z.array(groupSchema),
@@ -319,6 +356,19 @@ export const KIND_NAMES: Record<Kind, string> = {
   exam: "Examination",
   policy: "Policy",
   timetable: "Timetable",
+};
+
+/** A request as a column heading, and what a student who has not done it is missing. */
+export const REQUEST_NAMES: Record<
+  RequestKind,
+  { column: string; todo: string }
+> = {
+  link: { column: "Opened the link", todo: "Link not opened" },
+  file: { column: "Opened the file", todo: "File not opened" },
+  confirm: { column: "Confirmed", todo: "Not confirmed" },
+  reply: { column: "Replied", todo: "No reply" },
+  form: { column: "Filled in the form", todo: "Form not filled in" },
+  poll: { column: "Answered the poll", todo: "Poll not answered" },
 };
 
 /** A moment in the college's time, such as "22 Dec, 14:05". */

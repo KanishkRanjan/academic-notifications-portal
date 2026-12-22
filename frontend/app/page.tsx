@@ -40,6 +40,7 @@ import { filterUpdates, UpdateFilters } from "../components/update-filters";
 import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import { PostBody } from "../components/post-body";
+import { Checklist, RequestBadge } from "../components/post-requests";
 import { PolicyCategories } from "../components/policy-categories";
 import {
   SavePolicyLibrary,
@@ -381,7 +382,8 @@ export default function Portal() {
     go(`${workspacePath(category, "published")}?edit=${post.id}`);
   }
 
-  const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
+  const pending = inbox.filter((p) => p.todo);
+  const pendingPolicies = pending.filter((p) => p.kind === "policy").length;
   const can = (permission: string) =>
     session?.areas.some(
       (a) =>
@@ -417,14 +419,18 @@ export default function Portal() {
                   post.topics.some((topic) => topic.id === policyCategory.id))),
           );
   const found = filterUpdates(feedPosts, params, view, readingTree);
-  // Reminders stay on top of the inbox unless the student picks another order.
-  const filtered =
-    view === "inbox" && !params.get("sort")
-      ? [
-          ...found.filter((post) => post.reminded_at),
-          ...found.filter((post) => !post.reminded_at),
-        ]
-      : found;
+  // The inbox starts with what is left to do, soonest deadline first, then reminders, unless the
+  // student picks another order.
+  const inboxOrder = view === "inbox" && !params.get("sort");
+  const filtered = inboxOrder
+    ? [
+        ...found
+          .filter((post) => post.todo)
+          .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999")),
+        ...found.filter((post) => !post.todo && post.reminded_at),
+        ...found.filter((post) => !post.todo && !post.reminded_at),
+      ]
+    : found;
   const groupByPostedDay =
     view === "general" &&
     !["oldest", "title"].includes(params.get("sort") ?? "");
@@ -525,8 +531,8 @@ export default function Portal() {
             >
               <n.icon size={19} />
               <span>{n.label}</span>
-              {n.id === "policy" && pending.length > 0 && (
-                <span className="nav-count">{pending.length}</span>
+              {n.id === "policy" && pendingPolicies > 0 && (
+                <span className="nav-count">{pendingPolicies}</span>
               )}
             </a>
           ))}
@@ -872,7 +878,7 @@ export default function Portal() {
                       <div>
                         <strong>
                           {pending.length
-                            ? `${pending.length} acknowledgement${pending.length > 1 ? "s" : ""} pending`
+                            ? `${pending.length} ${pending.length > 1 ? "posts need" : "post needs"} a response`
                             : "College policies"}
                         </strong>
                         <small>
@@ -912,7 +918,7 @@ export default function Portal() {
                       {view === "policy"
                         ? "Browse college policies and their publication history."
                         : view === "inbox"
-                          ? "Notifications addressed to you, with your acknowledgements."
+                          ? "Notifications addressed to you. What you still have to do comes first."
                           : "Search published updates or filter by audience."}
                     </p>
                   </div>
@@ -992,8 +998,17 @@ export default function Portal() {
                             ));
                       const collegeWide =
                         post.audience_keys.includes("college");
+                      const group =
+                        inboxOrder &&
+                        filtered[0]?.todo &&
+                        (!previous || (previous.todo && !post.todo))
+                          ? post.todo
+                            ? "To do"
+                            : "Everything else"
+                          : "";
                       return (
                         <Fragment key={post.revision_id}>
+                          {group && <h3 className="inbox-group">{group}</h3>}
                           {newDay && (
                             <h3 className="notice-day">{postedDay}</h3>
                           )}
@@ -1394,13 +1409,7 @@ function AnnouncementRow({
           <div className="post-foot announcement-byline">
             <span>{post.author}</span>
             {!collegeWide && <span>{post.audience}</span>}
-            {post.acknowledgement && (
-              <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
-                {post.acknowledged
-                  ? "Acknowledged"
-                  : "Acknowledgement requested"}
-              </span>
-            )}
+            <RequestBadge post={post} />
           </div>
           {(post.announcement_notice ||
             post.reminder_of ||
@@ -1551,7 +1560,7 @@ function PostCard({
           {post.body.length > 150 ? "…" : ""}
         </p>
         {(showAudience ||
-          post.acknowledgement ||
+          post.requests.length > 0 ||
           (announcement && (post.topics.length > 0 || post.mandatory))) && (
           <div className="post-foot">
             {announcement && labels}
@@ -1561,18 +1570,7 @@ function PostCard({
                 {post.audience}
               </span>
             )}
-            {post.acknowledgement && (
-              <span className={post.acknowledged ? "ack-done" : "ack-pending"}>
-                {post.acknowledged ? (
-                  <Check size={13} aria-hidden="true" />
-                ) : (
-                  <ShieldCheck size={13} aria-hidden="true" />
-                )}
-                {post.acknowledged
-                  ? "Acknowledged"
-                  : "Acknowledgement requested"}
-              </span>
-            )}
+            <RequestBadge post={post} />
           </div>
         )}
       </div>
@@ -1602,8 +1600,20 @@ function PostDetail({
   changed: () => Promise<void>;
 }) {
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const asksLink = post.requests.find((r) => r.kind === "link")?.url;
+  /** Records the first time the link or file is opened, only when the post asks for it. */
+  function track(kind: "link" | "file") {
+    const asked = post.requests.some((r) => r.kind === kind && !r.done);
+    if (!asked || !session?.user || !post.eligible) return;
+    if (post.excused || post.historical || post.upcoming) return;
+    setError("");
+    api(`revisions/${post.revision_id}/open-${kind}`, okSchema, {})
+      .then(changed)
+      .catch(() =>
+        setError(`Could not record that you opened the ${kind}. Try again.`),
+      );
+  }
   return (
     <div className="detail-container">
       <div className="detail-toolbar">
@@ -1726,7 +1736,17 @@ function PostDetail({
         )}
         <PostBody text={post.body} />
         {post.action_url && (
-          <a className="button primary" href={post.action_url}>
+          <a
+            className="button primary"
+            href={post.action_url}
+            {...(asksLink
+              ? {
+                  target: "_blank",
+                  rel: "noreferrer",
+                  onClick: () => track("link"),
+                }
+              : {})}
+          >
             {post.action_label}
           </a>
         )}
@@ -1745,6 +1765,9 @@ function PostDetail({
             href={link}
             target="_blank"
             rel="noreferrer"
+            onClick={() => {
+              if (link === asksLink) track("link");
+            }}
           >
             <ExternalLink size={17} />
             {link}
@@ -1779,6 +1802,7 @@ function PostDetail({
                   href={`/api/files/${file.id}`}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={() => track("file")}
                 >
                   <FileText size={18} />
                   {file.filename}
@@ -1786,65 +1810,15 @@ function PostDetail({
                 </a>
               </div>
             ))}
-        {post.acknowledgement && !post.historical && (
-          <div
-            className={`acknowledgement-box ${post.acknowledged ? "acknowledged" : ""}`}
-          >
-            <ShieldCheck />
-            <div>
-              <strong>
-                {post.acknowledged
-                  ? "Your acknowledgement is recorded."
-                  : "Please acknowledge this policy."}
-              </strong>
-              <p>
-                {post.acknowledged
-                  ? `Recorded for version ${post.number}.`
-                  : "Confirm that you have received and reviewed this version. This does not prove understanding."}
-              </p>
-              {!post.acknowledged && (
-                <button
-                  disabled={
-                    busy || offline || (!!session?.user && !post.eligible)
-                  }
-                  className="button primary"
-                  onClick={async () => {
-                    if (!session?.user) {
-                      login();
-                      return;
-                    }
-                    setBusy(true);
-                    try {
-                      await api(
-                        `revisions/${post.revision_id}/acknowledge`,
-                        okSchema,
-                        {},
-                      );
-                      await changed();
-                    } catch (e) {
-                      setError(
-                        e instanceof Error
-                          ? e.message
-                          : "Acknowledgement failed.",
-                      );
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {busy
-                    ? "Recording…"
-                    : offline
-                      ? "Reconnect to acknowledge"
-                      : !session?.user
-                        ? "Sign in to acknowledge"
-                        : post.eligible
-                          ? "Acknowledge version " + post.number
-                          : "Outside this publication’s audience"}
-                </button>
-              )}
-            </div>
-          </div>
+        {post.requests.length > 0 && !post.historical && !post.upcoming && (
+          <Checklist
+            post={post}
+            signedIn={!!session?.user}
+            offline={offline}
+            login={login}
+            changed={changed}
+            track={track}
+          />
         )}
         {error && (
           <p className="error" role="alert">
@@ -1990,8 +1964,20 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
     suppressed: boolean;
     counts: number[];
   } | null>(null);
+  const card = useRef<HTMLElement>(null);
+  // A post that asks for this poll links straight to it.
+  useEffect(() => {
+    if (window.location.hash !== `#poll-${poll.id}`) return;
+    card.current?.scrollIntoView({ block: "center" });
+    card.current?.focus({ preventScroll: true });
+  }, [poll.id]);
   return (
-    <article className="panel poll-card">
+    <article
+      className="panel poll-card"
+      id={`poll-${poll.id}`}
+      tabIndex={-1}
+      ref={card}
+    >
       <div className="post-meta">
         <span
           className={`badge ${poll.mode === "anonymous" ? "purple" : "green"}`}
