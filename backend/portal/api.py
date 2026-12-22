@@ -112,7 +112,7 @@ def current_items():
 
 def announcement_topics(request):
     if not hasattr(request, "_announcement_topics"):
-        request._announcement_topics = dict(AnnouncementTopic.objects.values_list("slug", "label"))
+        request._announcement_topics = {topic.slug: topic for topic in AnnouncementTopic.objects.all()}
     return request._announcement_topics
 
 
@@ -123,6 +123,19 @@ REVISION_FIELDS = (
     "author",
     "reminder_of",
 )
+
+
+def topic_data(topic):
+    return {"id": topic.slug, "label": topic.label, "usage": topic.usage}
+
+
+def revision_topics(revision, request):
+    catalogue = announcement_topics(request)
+    return [
+        topic
+        for slug in revision.topics
+        if (topic := catalogue.get(slug)) and topic.supports(revision.item.kind)
+    ]
 
 
 def revision_data(revision, request, detail=False):
@@ -189,11 +202,7 @@ def _revision_row(revision, request, record, imported, versions):
         "revision_id": revision.pk,
         "number": revision.number,
         "kind": item.kind,
-        "topics": [
-            {"id": topic, "label": label}
-            for topic in revision.topics
-            if (label := announcement_topics(request).get(topic))
-        ],
+        "topics": [topic_data(topic) for topic in revision_topics(revision, request)],
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
@@ -372,9 +381,7 @@ def handle(request, route):
                 "google_signin": student_signin.configured(),
                 "can_manage_announcement_topics": "categories.manage"
                 in resolver.resolve(scope=Scope())["permissions"],
-                "announcement_topics": [
-                    {"id": topic, "label": label} for topic, label in announcement_topics(request).items()
-                ],
+                "announcement_topics": [topic_data(topic) for topic in announcement_topics(request).values()],
                 "areas": [
                     {
                         "id": a.pk,
@@ -484,6 +491,7 @@ def handle(request, route):
         ).select_related(*REVISION_FIELDS)
         entries = revision_rows(notices, request)
         for entry in entries:
+            entry["topics"] = [topic for topic in entry["topics"] if topic["usage"] == "both"]
             entry["body"] = entry["summary"]
             entry["deadline"] = None
         general = publishing.operative_revisions(current_items().filter(kind="general"))
@@ -502,7 +510,9 @@ def handle(request, route):
             if (
                 (not kind or rev.item.kind == kind)
                 and (not area or str(rev.item.area_id) == area)
-                and (not topics or not topics.isdisjoint(rev.topics))
+                and (
+                    not topics or not topics.isdisjoint(topic.slug for topic in revision_topics(rev, request))
+                )
                 and (not query or query in (rev.title + " " + rev.body).lower())
             ):
                 results.append(rev)
@@ -714,8 +724,13 @@ def handle(request, route):
         )
         return Response({"ok": True})
     if route == "announcement-topics" and method == "POST":
-        topic = publishing.create_announcement_topic(request.user, text(data, "label", 60))
-        return Response({"id": topic.slug, "label": topic.label}, status=201)
+        topic = publishing.create_announcement_topic(
+            request.user, text(data, "label", 60), data.get("usage", AnnouncementTopic.Usage.ANNOUNCEMENTS)
+        )
+        return Response(topic_data(topic), status=201)
+    if route.startswith("announcement-topics/") and method == "POST":
+        topic = get_object_or_404(AnnouncementTopic, slug=route.split("/", 1)[1])
+        return Response(topic_data(publishing.change_topic_usage(request.user, topic, data.get("usage"))))
     if route == "audiences" and method == "GET":
         return Response(audiences.tree(request.user, request.query_params.get("kind", "")))
     if route == "audiences/count" and method == "GET":

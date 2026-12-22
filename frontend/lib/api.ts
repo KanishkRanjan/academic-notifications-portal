@@ -7,9 +7,13 @@ export const areaSchema = z.object({
   category_id: z.number(),
   permissions: z.array(z.string()),
 });
+export const topicUsageSchema = z.enum(["announcements", "policies", "both"]);
+export type TopicUsage = z.infer<typeof topicUsageSchema>;
+
 export const announcementTopicSchema = z.object({
   id: z.string(),
   label: z.string(),
+  usage: topicUsageSchema,
 });
 export const sessionSchema = z.object({
   csrf: z.string(),

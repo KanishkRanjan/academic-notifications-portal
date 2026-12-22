@@ -360,8 +360,20 @@ class YearChange(models.Model):
 
 
 class AnnouncementTopic(models.Model):
+    """A category staff can put on announcements, policies, or both."""
+
+    class Usage(models.TextChoices):
+        ANNOUNCEMENTS = "announcements", "Announcements"
+        POLICIES = "policies", "Policies"
+        BOTH = "both", "Announcements and policies"
+
     slug = models.SlugField(max_length=80, unique=True, allow_unicode=True)
     label = models.CharField(max_length=60)
+    usage = models.CharField(max_length=13, choices=Usage, default=Usage.ANNOUNCEMENTS)
+
+    def supports(self, kind):
+        own = {"general": self.Usage.ANNOUNCEMENTS, "policy": self.Usage.POLICIES}.get(kind)
+        return own is not None and self.usage in (own, self.Usage.BOTH)
 
     class Meta:
         ordering = ["pk"]

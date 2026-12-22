@@ -5,6 +5,8 @@ import { Plus, Save, Send, Check, Download, Menu, X } from "lucide-react";
 import {
   api,
   announcementTopicSchema,
+  topicUsageSchema,
+  type TopicUsage,
   contentAllowed,
   okSchema,
   workspaceSchema,
@@ -45,6 +47,20 @@ const publicationTabs = [
 
 function workspaceType(kind: string): WorkspaceType {
   return workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
+}
+
+const topicUsageLabels: Record<TopicUsage, string> = {
+  announcements: "Announcements",
+  policies: "Policies",
+  both: "Both",
+};
+
+function TopicUsageOptions() {
+  return topicUsageSchema.options.map((usage) => (
+    <option value={usage} key={usage}>
+      {topicUsageLabels[usage]}
+    </option>
+  ));
 }
 
 function dateTimeInput(value: string | null | undefined) {
@@ -120,6 +136,12 @@ export function Workspace({
     session.announcement_topics,
   );
   const [topicName, setTopicName] = useState("");
+  const [topicUsage, setTopicUsage] = useState<TopicUsage>("announcements");
+  const editorTopics = availableTopics.filter(
+    (topic) =>
+      topic.usage === "both" ||
+      topic.usage === (category === "policy" ? "policies" : "announcements"),
+  );
   const [topicError, setTopicError] = useState("");
   const [addingTopic, setAddingTopic] = useState(false);
   useEffect(
@@ -132,6 +154,30 @@ export function Workspace({
   const showTopicMenu =
     supportsContentCategories(category) &&
     session.can_manage_announcement_topics;
+  async function updateTopicUsage(id: string, requested: string) {
+    if (addingTopic) return;
+    const usage = topicUsageSchema.parse(requested);
+    setAddingTopic(true);
+    setTopicError("");
+    setTopicStatus("");
+    try {
+      const updated = await api(
+        `announcement-topics/${encodeURIComponent(id)}`,
+        announcementTopicSchema,
+        { usage },
+      );
+      setAvailableTopics((current) =>
+        current.map((topic) => (topic.id === id ? updated : topic)),
+      );
+      setTopicStatus(`${updated.label} updated.`);
+      changed();
+    } catch (error) {
+      setTopicError(errorText(error));
+    } finally {
+      setAddingTopic(false);
+    }
+  }
+
   function closeTopicManager() {
     setTopicManagerOpen(false);
     requestAnimationFrame(() => topicMenu.current?.focus());
@@ -358,6 +404,9 @@ export function Workspace({
               onClick={() => {
                 setTopicStatus("");
                 setTopicError("");
+                setTopicUsage(
+                  category === "policy" ? "policies" : "announcements",
+                );
                 setTopicManagerOpen(true);
               }}
             >
@@ -401,13 +450,11 @@ export function Workspace({
                 const topic = await api(
                   "announcement-topics",
                   announcementTopicSchema,
-                  { label: topicName.trim() },
+                  { label: topicName.trim(), usage: topicUsage },
                 );
                 setAvailableTopics((current) => [...current, topic]);
                 setTopicName("");
-                setTopicStatus(
-                  `${topic.label} is now available for announcements and policies.`,
-                );
+                setTopicStatus(`${topic.label} added.`);
                 changed();
               } catch (error) {
                 setTopicError(errorText(error));
@@ -416,11 +463,23 @@ export function Workspace({
               }
             }}
           >
-            <div className="topic-filters" aria-label="Existing categories">
+            <div
+              className="category-manager-list"
+              aria-label="Existing categories"
+            >
               {availableTopics.map((topic) => (
-                <span key={topic.id} className="badge">
-                  {topic.label}
-                </span>
+                <label key={topic.id}>
+                  <span>{topic.label}</span>
+                  <select
+                    aria-label={`Where ${topic.label} can be used`}
+                    value={topic.usage}
+                    onChange={(event) =>
+                      void updateTopicUsage(topic.id, event.target.value)
+                    }
+                  >
+                    <TopicUsageOptions />
+                  </select>
+                </label>
               ))}
             </div>
             <label className="field">
@@ -432,6 +491,17 @@ export function Workspace({
                 maxLength={60}
                 required
               />
+            </label>
+            <label className="field">
+              Available in
+              <select
+                value={topicUsage}
+                onChange={(event) =>
+                  setTopicUsage(topicUsageSchema.parse(event.target.value))
+                }
+              >
+                <TopicUsageOptions />
+              </select>
             </label>
             {topicStatus && (
               <p role="status" className="notice">
@@ -561,7 +631,11 @@ export function Workspace({
                   body,
                   summary,
                   kind,
-                  topics: supportsContentCategories(kind) ? topics : [],
+                  topics: supportsContentCategories(kind)
+                    ? topics.filter((id) =>
+                        editorTopics.some((topic) => topic.id === id),
+                      )
+                    : [],
                   mandatory,
                   mandatory_reason: reason,
                   acknowledgement: ack,
@@ -627,10 +701,10 @@ export function Workspace({
             }}
             fixed={(editingPost ?? reminder)?.audience}
           />
-          {supportsContentCategories(kind) && !!availableTopics.length && (
+          {supportsContentCategories(kind) && !!editorTopics.length && (
             <fieldset className="category-fields">
               <legend>Categories (optional)</legend>
-              {availableTopics.map((topic) => (
+              {editorTopics.map((topic) => (
                 <label className="choice" key={topic.id}>
                   <input
                     type="checkbox"

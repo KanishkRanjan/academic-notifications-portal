@@ -9,9 +9,11 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.contrib.auth.models import User
 from portal.models import (
+    AnnouncementTopic,
     AnonymousAnswer,
     Area,
     Assignment,
+    Audit,
     Batch,
     Category,
     ContentItem,
@@ -120,7 +122,6 @@ class PortalTests(TestCase):
             kind="exam",
             title="Exam moved",
             summary="Exam is now on Friday",
-            topics=["activities"],
         )
         policy = publishing.write_revision(
             self.publisher,
@@ -153,7 +154,7 @@ class PortalTests(TestCase):
         exam_notice = next(entry for entry in entries if entry["kind"] == "exam")
         self.assertEqual(exam_notice["body"], exam.summary)
         self.assertEqual(exam_notice["scope_id"], exam_area.scope_id)
-        self.assertEqual([topic["id"] for topic in exam_notice["topics"]], ["activities"])
+        self.assertEqual(exam_notice["topics"], [])
         source = guest.get(f"/api/public/posts/{policy.item_id}?revision={policy.pk}&notice=1")
         self.assertTrue(source.json()["upcoming"])
         self.assertEqual(source.json()["title"], "Future policy")
@@ -307,7 +308,7 @@ class PortalTests(TestCase):
         owner = self.client_for(self.owner)
         created = owner.post("/api/announcement-topics", payload, content_type="application/json")
         self.assertEqual(created.status_code, 201, created.json())
-        self.assertEqual(created.json(), {"id": "alumni-events", **payload})
+        self.assertEqual(created.json(), {"id": "alumni-events", "usage": "announcements", **payload})
         self.assertEqual(
             owner.post(
                 "/api/announcement-topics", {"label": "ALUMNI EVENTS"}, content_type="application/json"
@@ -323,6 +324,73 @@ class PortalTests(TestCase):
         self.assertEqual([post["revision_id"] for post in result], [revision.pk])
         self.assertEqual(result[0]["topics"], [created.json()])
 
+    def test_empty_policy_categories_are_public_and_usage_changes_require_permission(self):
+        guest = self.client_for()
+        catalogue = {
+            topic["id"]: topic["usage"] for topic in guest.get("/api/session").json()["announcement_topics"]
+        }
+        self.assertEqual(catalogue["attendance"], "policies")
+        self.assertEqual(catalogue["clubs"], "both")
+        self.assertEqual(catalogue["internships"], "announcements")
+        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=attendance").json(), [])
+        path = "/api/announcement-topics/internships"
+        writer = self.client_for(self.publisher)
+        owner = self.client_for(self.owner)
+        self.assertEqual(
+            writer.post(path, {"usage": "both"}, content_type="application/json").status_code, 403
+        )
+        self.assertEqual(
+            owner.post(path, {"usage": "exam"}, content_type="application/json").status_code, 400
+        )
+        self.assertEqual(
+            owner.post(path, {"usage": "both"}, content_type="application/json").json()["usage"], "both"
+        )
+        changes = Audit.objects.filter(action="announcement.topic.usage")
+        self.assertEqual(changes.get().details, {"from": "announcements", "to": "both"})
+        owner.post(path, {"usage": "both"}, content_type="application/json")
+        self.assertEqual(changes.count(), 1)
+        self.assertEqual(
+            owner.post(
+                "/api/announcement-topics/missing", {"usage": "both"}, content_type="application/json"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            owner.post(
+                "/api/announcement-topics",
+                {"label": "Fees", "usage": "exam"},
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        fees = owner.post(
+            "/api/announcement-topics",
+            {"label": "Fees", "usage": "policies"},
+            content_type="application/json",
+        )
+        self.assertEqual(fees.json(), {"id": "fees", "label": "Fees", "usage": "policies"})
+
+    def test_narrowing_a_category_hides_it_without_changing_posts(self):
+        clubs = AnnouncementTopic.objects.get(slug="clubs")
+        notice = self.create_revision(title="Club fair", topics=["clubs", "activities"])
+        publishing.transition(self.publisher, notice, "publish")
+        guest = self.client_for()
+
+        def shown():
+            post = guest.get(f"/api/public/posts/{notice.item_id}").json()
+            found = guest.get("/api/public/posts?topic=clubs").json()
+            return [topic["id"] for topic in post["topics"]], [row["id"] for row in found]
+
+        self.assertEqual(shown(), (["activities", "clubs"], [notice.item_id]))
+        publishing.change_topic_usage(self.owner, clubs, "policies")
+        self.assertEqual(shown(), (["activities"], []))
+        notice.refresh_from_db()
+        self.assertCountEqual(notice.topics, ["clubs", "activities"])
+        with self.assertRaises(ValidationError):
+            self.create_revision(topics=["clubs"])
+        publishing.change_topic_usage(self.owner, clubs, "both")
+        self.assertEqual(shown(), (["activities", "clubs"], [notice.item_id]))
+
     def test_category_selection_rejects_unknown_categories_and_unsupported_content(self):
         staff = self.client_for(self.owner)
         payload = {
@@ -332,7 +400,7 @@ class PortalTests(TestCase):
             "body": "Body",
             "summary": "Test",
         }
-        for topics in (["unknown"], "clubs", [{"id": "clubs"}]):
+        for topics in (["unknown"], ["attendance"], "clubs", [{"id": "clubs"}]):
             with self.subTest(topics=topics):
                 self.assertEqual(
                     staff.post(
@@ -343,7 +411,7 @@ class PortalTests(TestCase):
         self.assertEqual(
             staff.post(
                 "/api/posts",
-                {**payload, "kind": "subject", "topics": ["clubs"]},
+                {**payload, "kind": "exam", "topics": ["clubs"]},
                 content_type="application/json",
             ).status_code,
             400,
@@ -351,7 +419,7 @@ class PortalTests(TestCase):
         self.assertFalse(ContentItem.objects.filter(title="Invalid topics").exists())
 
     def test_shared_categories_remain_optional_and_follow_policy_revisions(self):
-        topic = publishing.create_announcement_topic(self.owner, "Attendance")
+        topic = publishing.create_announcement_topic(self.owner, "Course attendance", "both")
         notice = self.create_revision(title="Attendance reminder", topics=[topic.slug])
         publishing.transition(self.publisher, notice, "publish")
         policy = publishing.write_revision(
@@ -360,31 +428,39 @@ class PortalTests(TestCase):
                 "title": "Attendance policy",
                 "body": "The attendance requirements.",
                 "summary": "Categorize policy",
-                "topics": [topic.slug, "activities"],
+                "topics": [topic.slug, "attendance"],
                 "acknowledgement": True,
             },
             self.policy,
         )
 
         guest = Client()
-        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=attendance").json(), [])
+        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=course-attendance").json(), [])
         self.assertEqual(guest.get(f"/api/public/posts/{self.policy.pk}").json()["topics"], [])
 
         publishing.transition(self.publisher, policy, "review")
         publishing.transition(self.owner, policy, "approve")
-        Revision.objects.filter(pk=policy.pk).update(topics=["activities"])
+        Revision.objects.filter(pk=policy.pk).update(topics=["clubs"])
         with self.assertRaises(ValidationError):
             publishing.transition(self.publisher, policy, "publish")
         Revision.objects.filter(pk=policy.pk).update(topics=policy.topics)
         publishing.transition(self.publisher, policy, "publish")
 
-        matches = guest.get("/api/public/posts?topic=attendance").json()
+        matches = guest.get("/api/public/posts?topic=course-attendance").json()
         self.assertEqual({post["revision_id"] for post in matches}, {notice.pk, policy.pk})
         matches = guest.get(
-            "/api/public/posts?kind=policy&topic=clubs&topic=attendance&q=requirements"
+            "/api/public/posts?kind=policy&topic=clubs&topic=course-attendance&q=requirements"
         ).json()
         self.assertEqual([post["revision_id"] for post in matches], [policy.pk])
-        self.assertEqual({category["id"] for category in matches[0]["topics"]}, {"attendance", "activities"})
+        self.assertEqual(
+            {category["id"] for category in matches[0]["topics"]}, {"course-attendance", "attendance"}
+        )
+        public_notice = next(
+            entry
+            for entry in guest.get("/api/public/announcements").json()
+            if entry["revision_id"] == policy.pk
+        )
+        self.assertEqual([category["id"] for category in public_notice["topics"]], [topic.slug])
         historical = guest.get(f"/api/public/posts/{self.policy.pk}?revision={self.rev.pk}").json()
         self.assertEqual(historical["topics"], [])
         self.assertIn(
@@ -1233,6 +1309,7 @@ class QueryCountTests(TestCase):
                 },
             )
             offered = Area.objects.get(scope__offering=offering, category=subject_category)
+            topic = AnnouncementTopic.objects.create(slug=f"query-{n}", label=f"Query {n}", usage="both")
             for kind, area in [
                 ("general", Area.objects.get(scope=self.year, category__name="General")),
                 ("exam", Area.objects.get(scope=self.year, category__name="Examinations")),
@@ -1252,6 +1329,7 @@ class QueryCountTests(TestCase):
                         title=f"{kind} {n} v{number}",
                         body="Body",
                         summary="Summary",
+                        topics=[topic.slug] if kind in {"general", "policy"} else [],
                         state=state,
                         author=self.publisher,
                         acknowledgement=True,

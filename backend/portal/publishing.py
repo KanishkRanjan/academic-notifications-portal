@@ -132,16 +132,36 @@ def validate_links(links):
 
 
 @transaction.atomic
-def create_announcement_topic(actor, label):
+def create_announcement_topic(actor, label, usage=AnnouncementTopic.Usage.ANNOUNCEMENTS):
     require(actor, "categories.manage", scope=Scope())
     lock_portal()
+    validate_topic_usage(usage)
     slug = slugify(label, allow_unicode=True)
     if not slug:
         raise ValidationError("Enter a category name containing letters or numbers.")
     if AnnouncementTopic.objects.filter(Q(slug=slug) | Q(label__iexact=label)).exists():
         raise ValidationError("A category with this name already exists.")
-    topic = AnnouncementTopic.objects.create(slug=slug, label=label)
-    audit(actor, "announcement.topic.create", topic.pk, label)
+    topic = AnnouncementTopic.objects.create(slug=slug, label=label, usage=usage)
+    audit(actor, "announcement.topic.create", topic.pk, label, {"usage": usage})
+    return topic
+
+
+def validate_topic_usage(usage):
+    if usage not in AnnouncementTopic.Usage.values:
+        raise ValidationError("Choose Announcements, Policies, or both.")
+
+
+@transaction.atomic
+def change_topic_usage(actor, topic, usage):
+    require(actor, "categories.manage", scope=Scope())
+    validate_topic_usage(usage)
+    lock_portal()
+    topic.refresh_from_db()
+    if topic.usage == usage:
+        return topic
+    before, topic.usage = topic.usage, usage
+    topic.save(update_fields=["usage"])
+    audit(actor, "announcement.topic.usage", topic.pk, topic.label, {"from": before, "to": usage})
     return topic
 
 
@@ -186,12 +206,14 @@ def write_revision(actor, data, item=None):
     topics = data.get("topics", [])
     if not isinstance(topics, list) or any(not isinstance(topic, str) for topic in topics):
         raise ValidationError("Choose categories from the list.")
-    if topics and kind not in {"general", *NOTICE_KINDS}:
-        raise ValidationError("Categories are available for announcements, exams and policies.")
+    if topics and kind not in {"general", "policy"}:
+        raise ValidationError("Categories are available for announcements and policies.")
     if topics:
-        known = list(AnnouncementTopic.objects.filter(slug__in=topics).values_list("slug", flat=True))
+        known = [
+            topic.slug for topic in AnnouncementTopic.objects.filter(slug__in=topics) if topic.supports(kind)
+        ]
         if set(known) != set(topics):
-            raise ValidationError("Choose categories from the list.")
+            raise ValidationError("Choose categories available for this type of post.")
         topics = known
     if kind == "timetable" and not area.scope.batch_id:
         raise ValidationError("Choose a batch audience for this class card.")
