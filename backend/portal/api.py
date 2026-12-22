@@ -58,8 +58,6 @@ from .models import (
     Participation,
     Role,
     Assignment,
-    Student,
-    Batch,
     RosterOperation,
     Upload,
     Meeting,
@@ -964,25 +962,40 @@ def handle(request, route):
             {**data, "reason": text(data, "reason", 500), "expires": moment(data.get("expires"))},
         )
         return Response({"id": result.pk})
-    if route == "roster" and method == "GET":
-        access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
+    if route == "roster/batches" and method == "GET":
+        return Response(roster.batch_directory(request.user))
+    if route == "roster/students" and method == "GET":
+        batch = request.query_params.get("batch", "")
+        if batch and not batch.isdecimal():
+            raise ValidationError("Choose a batch from the list.")
         return Response(
-            {
-                "students": [
-                    {
-                        "id": s.pk,
-                        "name": s.user.get_full_name() or s.user.username,
-                        "registration": s.registration,
-                        "batch": str(m.batch)
-                        if (m := roster.current_membership(s, timezone.now()))
-                        else None,
-                    }
-                    for s in Student.objects.select_related("user")
-                ],
-                "batches": [
-                    {"id": b.pk, "name": str(b)} for b in Batch.objects.select_related("year", "period")
-                ],
-            }
+            roster.student_rows(
+                request.user,
+                batch_id=int(batch) if batch else None,
+                term=request.query_params.get("q", "")[:100],
+                unplaced=request.query_params.get("unplaced") == "1",
+            )
+        )
+    if route == "roster/moves" and method == "GET":
+        return Response(roster.recent_moves(request.user))
+    if route in {"roster/move-check", "roster/move", "roster/undo"} and method == "POST":
+        access.require(request.user, "roster.manage", scope=Scope.objects.get(pk=1))
+        schema = {
+            "roster/move-check": academic_api.MoveCheckInput,
+            "roster/move": academic_api.MoveInput,
+            "roster/undo": academic_api.UndoInput,
+        }[route]
+        parsed = schema(data=data)
+        parsed.is_valid(raise_exception=True)
+        values = dict(parsed.validated_data)
+        if route == "roster/move-check":
+            return Response(roster.check_move(request.user, values))
+        if route == "roster/move":
+            done = roster.move(request.user, values.pop("operation_id"), values)
+            return Response({"id": str(done.pk), "count": len(done.payload["moves"])})
+        done = roster.undo(request.user, values["operation_id"], values["undoes"], values["reason"])
+        return Response(
+            {"id": str(done.pk), "count": len(done.payload["moves"]), "skipped": done.payload["skipped"]}
         )
     if route == "roster/scheduled" and method == "GET":
         return Response(roster.scheduled(request.user))
@@ -1012,7 +1025,7 @@ def handle(request, route):
         import uuid
 
         result = roster.prepare(
-            request.user, uuid.UUID(data["operation_id"]), data["moves"], moment(data.get("at"))
+            request.user, uuid.UUID(data["operation_id"]), data["moves"], moment(data.get("at")), kind="year"
         )
         return Response({"id": str(result.pk), "payload": result.payload, "confirmed": result.confirmed})
     if route == "roster/confirm" and method == "POST":

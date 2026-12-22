@@ -1,0 +1,403 @@
+"""The Batches page: moving students, asking twice for serious changes, and undoing."""
+
+import uuid
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.db import connection
+from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from portal import academic, audiences, roster
+from portal.models import (
+    AcademicPeriod,
+    AdmissionCohort,
+    Audit,
+    Batch,
+    Enrolment,
+    LabGroup,
+    Membership,
+    Recipient,
+    RosterOperation,
+    Student,
+    StudyYear,
+    Subject,
+)
+
+
+@override_settings(DEBUG=True)
+class BatchMoveTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        cls.owner = User.objects.get(username="owner")
+        cls.period = AcademicPeriod.objects.get()
+        cls.batches = {(b.year.number, b.name): b for b in Batch.objects.select_related("year")}
+        cls.a, cls.b, cls.c = (cls.batches[2, name] for name in "ABC")
+        cls.labs = {
+            (batch.name, name): LabGroup.objects.create(batch=batch, name=name)
+            for batch in (cls.a, cls.b)
+            for name in ("Enigma", "Lambda")
+        }
+        cohort = AdmissionCohort.objects.first()
+        cls.people = []
+        for index in range(4):
+            user = User.objects.create_user(
+                username=f"mover{index}",
+                first_name="Mover",
+                last_name=str(index),
+                email=f"m{index}@example.invalid",
+            )
+            student = Student.objects.create(user=user, registration=f"MOVE-{index}", admission_cohort=cohort)
+            Membership.objects.create(
+                student=student,
+                batch=cls.a,
+                lab_group=cls.labs["A", "Enigma"],
+                starts=timezone.now() - timedelta(days=30),
+            )
+            cls.people.append(student)
+        for code, batch in [("SUBA", cls.a), ("SUBB", cls.b), ("SUBY3", cls.batches[3, "A"])]:
+            academic.create_offering(
+                cls.owner,
+                {
+                    "subject": Subject.objects.create(code=code, name=code),
+                    "period": cls.period,
+                    "batches": [batch],
+                },
+            )
+
+    def setUp(self):
+        self.client = Client()
+        self.client.force_login(self.owner)
+        self.student = self.people[0]
+
+    def data(self, *students, **changes):
+        return {
+            "students": [s.pk for s in students or [self.student]],
+            "status": "active",
+            "batch": self.b,
+            "lab": self.labs["B", "Lambda"],
+            "starts": None,
+            "reason": "Synthetic reason",
+            **changes,
+        }
+
+    def move(self, *students, **changes):
+        return roster.move(self.owner, uuid.uuid4(), self.data(*students, **changes))
+
+    def undo(self, operation, reason="Synthetic mistake"):
+        return roster.undo(self.owner, uuid.uuid4(), operation.pk, reason)
+
+    def now(self, student=None):
+        m = roster.current_membership(student or self.student, timezone.now())
+        return (m.batch, m.lab_group.name if m.lab_group else None, m.status)
+
+    def subjects(self, student=None, at=None):
+        at = at or timezone.now()
+        return set(
+            Enrolment.objects.filter(student=student or self.student, starts__lte=at, cancelled_at=None)
+            .exclude(ends__lte=at)
+            .values_list("offering__subject__code", flat=True)
+        )
+
+    def post(self, route, data):
+        return self.client.post(f"/api/roster/{route}", data, content_type="application/json")
+
+    # Moving --------------------------------------------------------------------------------------
+
+    def test_same_year_move_is_one_step_and_updates_lab_and_subjects(self):
+        check = roster.check_move(self.owner, self.data(self.people[0], self.people[1]))
+        self.assertFalse(check["needs_confirmation"])
+        self.assertEqual(
+            [(c["before"], c["after"]) for c in check["changes"]],
+            [("Year 2 · Batch A · Enigma", "Year 2 · Batch B · Lambda")] * 2,
+        )
+        self.assertEqual(
+            (check["changes"][0]["subjects_end"], check["changes"][0]["subjects_start"]), (["SUBA"], ["SUBB"])
+        )
+        operation = self.move(self.people[0], self.people[1])
+        for student in self.people[:2]:
+            self.assertEqual(self.now(student), (self.b, "Lambda", "active"))
+            self.assertEqual(self.subjects(student), {"SUBB"})
+        self.assertEqual(self.now(self.people[2])[0], self.a)
+        self.assertEqual(
+            Audit.objects.get(action="roster.confirm", target=str(operation.pk)).reason, "Synthetic reason"
+        )
+
+    def test_lab_is_kept_by_name_asked_for_or_changed_alone(self):
+        self.move(lab=None)
+        self.assertEqual(self.now(), (self.b, "Enigma", "active"))
+        LabGroup.objects.create(batch=self.c, name="Other")
+        with self.assertRaisesMessage(ValidationError, "Choose a lab group in Batch C."):
+            self.move(batch=self.c, lab=None)
+        with self.assertRaisesMessage(ValidationError, "Choose a lab group in the destination batch."):
+            self.move(batch=self.c, lab=self.labs["A", "Enigma"])
+        self.move(batch=self.b, lab=self.labs["B", "Lambda"])
+        self.assertEqual(self.now(), (self.b, "Lambda", "active"))
+        with self.assertRaisesMessage(ValidationError, "is already there"):
+            self.move(batch=self.b, lab=self.labs["B", "Lambda"])
+
+    def test_serious_changes_are_refused_until_acknowledged_one_student_at_a_time(self):
+        fourth = self.batches[4, "A"]
+        LabGroup.objects.create(batch=fourth, name="Enigma")
+        cases = [
+            ({"batch": fourth, "lab": None}, "Moves up from Year 2 to Year 4. Skips Year 3."),
+            ({"batch": self.batches[1, "A"], "lab": None}, "Moves back from Year 2 to Year 1."),
+            ({"batch": self.a, "lab": None, "status": "repeat"}, "Will be recorded as repeating Year 2."),
+            ({"batch": None, "lab": None, "status": "leave"}, "Will be on leave"),
+            ({"batch": None, "lab": None, "status": "defer"}, "Will be deferred"),
+            ({"batch": None, "lab": None, "status": "withdraw"}, "Will be recorded as withdrawn"),
+            ({"batch": None, "lab": None, "status": "graduate"}, "Will be recorded as graduated"),
+        ]
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                with self.assertRaisesMessage(ValidationError, message):
+                    self.move(**changes)
+                with self.assertRaisesMessage(ValidationError, "one student at a time"):
+                    self.move(self.people[0], self.people[1], acknowledged=True, **changes)
+        self.assertFalse(RosterOperation.objects.exists())
+        self.move(batch=fourth, lab=None, acknowledged=True)
+        self.assertEqual(self.now(), (fourth, "Enigma", "active"))  # the lab of the same name is kept
+
+    def test_leave_and_return_stop_and_restart_notices(self):
+        self.move(batch=None, lab=None, status="leave", acknowledged=True)
+        self.assertEqual(self.now(), (self.a, "Enigma", "leave"))
+        self.assertEqual(self.subjects(), set())
+        self.assertNotIn(self.student.user_id, audiences.recipients([f"batch:{self.a.pk}"]))
+        back = self.data(batch=self.a, lab=None)
+        self.assertIn(
+            "Returns to study", " ".join(roster.check_move(self.owner, back)["changes"][0]["warnings"])
+        )
+        self.move(batch=self.a, lab=None, acknowledged=True)
+        self.assertEqual(self.subjects(), {"SUBA"})
+        self.assertIn(self.student.user_id, audiences.recipients([f"batch:{self.a.pk}"]))
+
+    def test_reason_and_permission_are_required(self):
+        for reason in ("", "   "):
+            with self.assertRaises(ValidationError):
+                self.move(reason=reason)
+        operation = self.move()
+        with self.assertRaises(ValidationError):
+            self.undo(operation, " ")
+        for name in ("publisher", "student"):
+            user = User.objects.get(username=name)
+            for call in (
+                lambda: roster.move(user, uuid.uuid4(), self.data()),
+                lambda: roster.undo(user, uuid.uuid4(), operation.pk, "No"),
+                lambda: roster.batch_directory(user),
+                lambda: roster.student_rows(user, term="mover"),
+                lambda: roster.recent_moves(user),
+            ):
+                with self.assertRaises(PermissionDenied):
+                    call()
+
+    def test_repeating_a_request_moves_nobody_twice(self):
+        key = uuid.uuid4()
+        first = roster.move(self.owner, key, self.data())
+        self.assertEqual(roster.move(self.owner, key, self.data()).pk, first.pk)
+        self.assertEqual(Membership.objects.filter(student=self.student).count(), 2)
+        with self.assertRaisesMessage(ValidationError, "already used"):
+            roster.move(self.owner, key, self.data(reason="Something else"))
+
+    def test_move_before_a_planned_placement_keeps_the_plan(self):
+        planned = self.move(starts=timezone.now() + timedelta(days=20))
+        check = roster.check_move(self.owner, self.data(batch=self.c, lab=None))
+        self.assertEqual(check["changes"][0]["planned"]["label"], "Year 2 · Batch B · Lambda")
+        self.move(batch=self.c, lab=None)
+        later = timezone.now() + timedelta(days=21)
+        self.assertEqual(self.now()[0], self.c)
+        self.assertEqual(roster.current_membership(self.student, later).batch, self.b)
+        self.assertEqual((self.subjects(), self.subjects(at=later)), (set(), {"SUBB"}))
+        with self.assertRaisesMessage(ValidationError, "Undo that first"):
+            self.move(batch=None, lab=None, status="withdraw", acknowledged=True)
+        # Undoing the plan keeps the move made in between.
+        self.undo(planned)
+        self.assertEqual(roster.current_membership(self.student, later).batch, self.c)
+
+    # Undo ----------------------------------------------------------------------------------------
+
+    def test_undo_before_it_starts_restores_the_earlier_placement(self):
+        original = Membership.objects.get(student=self.student)
+        at = timezone.now() + timedelta(days=3)
+        operation = self.move(starts=at)
+        self.assertEqual(self.now()[0], self.a)
+        self.undo(operation)
+        original.refresh_from_db()
+        self.assertIsNone(original.ends)
+        after = at + timedelta(days=1)
+        self.assertEqual(roster.current_membership(self.student, after).pk, original.pk)
+        self.assertEqual(self.subjects(at=after), {"SUBA"})
+        self.assertEqual(Membership.objects.filter(student=self.student, cancelled_at=None).count(), 1)
+        with self.assertRaisesMessage(ValidationError, "already undone"):
+            self.undo(operation)
+
+    def test_undo_after_it_starts_adds_a_placement_and_keeps_history(self):
+        operation = self.move()
+        moved = Membership.objects.get(roster_operation=operation)
+        key = uuid.uuid4()
+        result = roster.undo(self.owner, key, operation.pk, "Wrong student")
+        self.assertEqual(roster.undo(self.owner, key, operation.pk, "Wrong student").pk, result.pk)
+        self.assertEqual(self.now(), (self.a, "Enigma", "active"))
+        self.assertEqual(self.subjects(), {"SUBA"})
+        moved.refresh_from_db()
+        self.assertIsNone(moved.cancelled_at)
+        self.assertIsNotNone(moved.ends)
+        self.assertEqual(Membership.objects.filter(student=self.student).count(), 3)
+        with self.assertRaisesMessage(ValidationError, "Nothing is left to undo"):
+            self.undo(operation)
+        with self.assertRaisesMessage(ValidationError, "Only a completed move"):
+            self.undo(result)
+
+    def test_undo_window_ends_after_fourteen_days(self):
+        operation = self.move()
+        at = timezone.datetime.fromisoformat(operation.payload["at"])
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=14, seconds=1)):
+            with self.assertRaisesMessage(ValidationError, "for 14 days"):
+                self.undo(operation)
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=14)):
+            self.assertTrue(roster.recent_moves(self.owner)[0]["can_undo"])
+            self.undo(operation)
+            self.assertEqual(self.now()[0], self.a)
+
+    def test_undo_skips_and_names_students_changed_since(self):
+        operation = self.move(*self.people[:3])
+        self.move(self.people[0], batch=self.c, lab=None)
+        result = self.undo(operation)
+        self.assertEqual(result.payload["skipped"], [{"name": "Mover 0", "why": "changed again since"}])
+        self.assertEqual([self.now(s)[0] for s in self.people[:3]], [self.c, self.a, self.a])
+
+    def test_undo_after_the_year_ends_returns_to_the_same_study_year(self):
+        start = self.period.ends + timedelta(days=1)
+        later = academic.create_period(
+            self.owner, {"name": "Next", "starts": start, "ends": start + timedelta(days=364)}
+        )
+        third = academic.create_batch(
+            self.owner, {"name": "A", "year": StudyYear.objects.get(number=3), "period": later}
+        )
+        at = timezone.make_aware(timezone.datetime.combine(start, timezone.datetime.min.time()))
+        operation = self.move(batch=third, lab=None, starts=at + timedelta(hours=1), acknowledged=True)
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=5)):
+            with self.assertRaisesMessage(ValidationError, "no Year 2 · Batch A this year"):
+                self.undo(operation)
+            second = academic.create_batch(self.owner, {"name": "A", "year": self.a.year, "period": later})
+            LabGroup.objects.create(batch=second, name="Enigma")
+            self.undo(operation)
+            self.assertEqual(self.now(), (second, "Enigma", "repeat"))
+
+    def test_past_recipients_stay_unchanged(self):
+        def snapshot():
+            return list(
+                Recipient.objects.order_by("pk").values_list("pk", "user_id", "batch_id", "acknowledged_at")
+            )
+
+        demo = User.objects.get(username="student").student
+        before = snapshot()
+        self.assertTrue(before)
+        self.undo(self.move(demo))
+        self.assertEqual(snapshot(), before)
+
+    # Page and HTTP -------------------------------------------------------------------------------
+
+    def test_directory_students_and_search(self):
+        self.move(self.people[1])
+        self.move(self.people[2], batch=None, lab=None, status="leave", acknowledged=True)
+        new = User.objects.create_user(username="unplaced", first_name="Una", last_name="Placed")
+        Student.objects.create(
+            user=new, registration="NEW-1", admission_cohort=AdmissionCohort.objects.first()
+        )
+        page = self.client.get("/api/roster/batches").json()
+        batches = {(b["year"], b["name"]): b for b in page["batches"]}
+        self.assertEqual((batches[2, "A"]["students"], batches[2, "A"]["away"]), (3, 1))
+        self.assertEqual(
+            {lab["name"]: lab["students"] for lab in batches[2, "A"]["labs"]}, {"Enigma": 2, "Lambda": 0}
+        )
+        self.assertEqual(page["unplaced"], 1)
+        rows = self.client.get(f"/api/roster/students?batch={self.a.pk}").json()["students"]
+        self.assertEqual([r["name"] for r in rows if r["status"] == "leave"], ["Mover 2"])
+        self.assertEqual(len(rows), 4)
+        found = self.client.get("/api/roster/students?q=mover 1").json()
+        self.assertEqual((found["total"], found["students"][0]["placement"]), (1, "Year 2 · Batch B"))
+        self.assertEqual(
+            self.client.get("/api/roster/students?q=move-3").json()["students"][0]["lab"], "Enigma"
+        )
+        self.assertEqual(self.client.get("/api/roster/students").json()["students"], [])
+        unplaced = self.client.get("/api/roster/students?unplaced=1").json()["students"]
+        self.assertEqual([(r["name"], r["placement"]) for r in unplaced], [("Una Placed", None)])
+
+    def test_http_round_trip_and_recent_moves(self):
+        body = {"students": [self.student.pk], "batch": self.b.pk, "lab": self.labs["B", "Lambda"].pk}
+        self.assertEqual(
+            self.post("move-check", body).json()["changes"][0]["after"], "Year 2 · Batch B · Lambda"
+        )
+        key = str(uuid.uuid4())
+        self.assertEqual(self.post("move", {**body, "operation_id": key}).status_code, 400)
+        self.assertEqual(
+            self.post("move", {**body, "operation_id": key, "reason": "Asked"}).json()["count"], 1
+        )
+        row = self.client.get("/api/roster/moves").json()[0]
+        self.assertEqual((row["names"], row["reason"], row["can_undo"]), (["Mover 0"], "Asked", True))
+        self.assertEqual(row["to"], "Year 2 · Batch B · Lambda")
+        undone = self.post("undo", {"operation_id": str(uuid.uuid4()), "undoes": key, "reason": "Oops"})
+        self.assertEqual((undone.json()["count"], undone.json()["skipped"]), (1, []))
+        rows = self.client.get("/api/roster/moves").json()
+        self.assertEqual([(r["kind"], r["can_undo"]) for r in rows], [("undo", False), ("move", False)])
+        self.client.force_login(User.objects.get(username="publisher"))
+        for route in ("batches", "students?q=a", "moves"):
+            self.assertEqual(self.client.get(f"/api/roster/{route}").status_code, 403)
+        self.assertEqual(self.post("move", {}).status_code, 403)
+
+    def test_old_rollover_route_cannot_skip_the_safeguards(self):
+        moves = [{"student_id": self.student.pk, "batch_id": self.batches[4, "A"].pk, "status": "active"}]
+        response = self.post(
+            "preview", {"operation_id": str(uuid.uuid4()), "at": timezone.now().isoformat(), "moves": moves}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("another academic year", response.content.decode())
+
+    def test_page_queries_do_not_grow_with_students(self):
+        self.move(self.people[0], self.people[1])
+        self.move(self.people[2])
+        nobody = User.objects.create_user(username="waiting", first_name="Mover", last_name="Waiting")
+        Student.objects.create(
+            user=nobody, registration="WAIT", admission_cohort=AdmissionCohort.objects.first()
+        )
+        routes = [
+            "batches",
+            f"students?batch={self.b.pk}",
+            "students?q=mover",
+            "students?unplaced=1",
+            "moves",
+        ]
+
+        def measure():
+            counts = []
+            for route in routes:
+                with CaptureQueriesContext(connection) as queries:
+                    self.assertEqual(self.client.get(f"/api/roster/{route}").status_code, 200)
+                counts.append(len(queries))
+            return counts
+
+        before = measure()
+        cohort = AdmissionCohort.objects.first()
+        more = []
+        for index in range(10, 22):
+            user = User.objects.create_user(
+                username=f"mover{index}", first_name="Mover", last_name=str(index)
+            )
+            student = Student.objects.create(user=user, registration=f"MOVE-{index}", admission_cohort=cohort)
+            if index % 4:
+                Membership.objects.create(
+                    student=student,
+                    batch=self.a,
+                    lab_group=self.labs["A", "Enigma"],
+                    starts=timezone.now() - timedelta(days=9),
+                )
+                more.append(student)
+        self.move(*more[:4])
+        for student in more[4:]:
+            self.move(student)
+        self.assertEqual(measure(), before)

@@ -108,6 +108,37 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         prior.refresh_from_db()
         self.assertIsNone(prior.ends)
 
+    def test_simultaneous_undo_restores_a_student_once(self):
+        owner = User.objects.get(username="owner")
+        student = User.objects.get(username="student").student
+        prior = Membership.objects.get(student=student)
+        batch = Batch.objects.filter(period=prior.batch.period, year=prior.batch.year).exclude(
+            pk=prior.batch_id
+        )
+        moved = roster.move(
+            owner,
+            uuid.uuid4(),
+            {
+                "students": [student.pk],
+                "status": "active",
+                "batch": batch.first(),
+                "reason": "Synthetic move",
+            },
+        )
+
+        def undo():
+            try:
+                roster.undo(User.objects.get(username="owner"), uuid.uuid4(), moved.pk, "Concurrent undo")
+                return "undone"
+            except ValidationError:
+                return "nothing left"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker, [undo, undo]))
+        self.assertCountEqual(results, ["undone", "nothing left"])
+        self.assertEqual(Membership.objects.filter(student=student).count(), 3)
+        self.assertEqual(roster.current_membership(student, timezone.now()).batch_id, prior.batch_id)
+
     def test_simultaneous_import_confirmation_creates_accounts_once(self):
         owner = User.objects.get(username="owner")
         student = User.objects.get(username="student").student

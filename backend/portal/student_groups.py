@@ -503,7 +503,7 @@ def confirm(actor, operation_id, reason):
             minor_assignments.append((student, row["minor"], row["minor_group"]))
 
     if moves:
-        preview_operation = roster.prepare(actor, uuid.uuid4(), moves, at)
+        preview_operation = roster.prepare(actor, uuid.uuid4(), moves, at, reason=reason)
         roster.confirm(actor, preview_operation)
     for student, minor_id, group_id in minor_assignments:
         minor = Minor.objects.get(pk=minor_id)

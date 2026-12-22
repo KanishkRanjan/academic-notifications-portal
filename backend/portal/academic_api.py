@@ -111,6 +111,32 @@ class ScheduleCorrectionInput(StrictInput):
         return attrs
 
 
+class MoveCheckInput(StrictInput):
+    students = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), min_length=1, max_length=500
+    )
+    status = serializers.ChoiceField(
+        choices=["active", "repeat", "defer", "leave", "withdraw", "graduate"], default="active"
+    )
+    batch = serializers.PrimaryKeyRelatedField(
+        queryset=Batch.objects.select_related("year", "period"), allow_null=True, default=None
+    )
+    lab = serializers.PrimaryKeyRelatedField(queryset=LabGroup.objects.all(), allow_null=True, default=None)
+    starts = serializers.DateTimeField(allow_null=True, default=None)
+
+
+class MoveInput(MoveCheckInput):
+    operation_id = serializers.UUIDField()
+    reason = serializers.CharField(max_length=500)
+    acknowledged = serializers.BooleanField(default=False)
+
+
+class UndoInput(StrictInput):
+    operation_id = serializers.UUIDField()
+    undoes = serializers.UUIDField()
+    reason = serializers.CharField(max_length=500)
+
+
 class PasswordInput(StrictInput):
     current_password = serializers.CharField(trim_whitespace=False, max_length=128)
     new_password = serializers.CharField(trim_whitespace=False, min_length=12, max_length=128)

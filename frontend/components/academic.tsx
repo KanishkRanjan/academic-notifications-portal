@@ -12,7 +12,7 @@ import {
 import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
-import { RosterManager } from "./roster";
+import { BatchesPage } from "./batches";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
@@ -22,7 +22,7 @@ const tabSchema = z.enum([
   "students",
   "structure",
   "calendar",
-  "transfers",
+  "batches",
   "onboarding",
   "minors",
   "accounts",
@@ -72,8 +72,8 @@ export function AcademicAdmin({
         allowed: can("academic.manage"),
       },
       {
-        id: "transfers",
-        label: "Transfers & promotions",
+        id: "batches",
+        label: "Batches",
         allowed: can("roster.manage"),
       },
       {
@@ -95,7 +95,7 @@ export function AcademicAdmin({
       : can("academic.manage")
         ? "structure"
         : can("roster.manage")
-          ? "transfers"
+          ? "batches"
           : "documents",
   );
   const [data, setData] = useState<AcademicData | null>(null);
@@ -129,7 +129,7 @@ export function AcademicAdmin({
           label="Academic administration"
           items={tabs}
           selected={current}
-          onSelect={(next) => setTab(next, ["onboarding", "progression"])}
+          onSelect={(next) => setTab(next, ["onboarding", "batches", "batch"])}
         >
           {current === "documents" ? (
             // Needs no academic records, so it works for staff who only import documents.
@@ -163,7 +163,7 @@ export function AcademicAdmin({
           ) : current === "calendar" ? (
             <CollegeCalendar data={data} changed={refresh} />
           ) : (
-            <RosterManager data={data} changed={refresh} />
+            <BatchesPage data={data} changed={refresh} />
           )}
         </SectionTabs>
       )}
