@@ -7,7 +7,18 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from .models import Area, Assignment, Audit, Membership, Overwrite, PortalState, Role, Scope, GoogleIdentity
+from .models import (
+    Area,
+    Assignment,
+    Audit,
+    Membership,
+    Offering,
+    Overwrite,
+    PortalState,
+    Role,
+    Scope,
+    GoogleIdentity,
+)
 
 ADMINISTRATOR = "administrator"
 CONTENT_KINDS = {
@@ -230,7 +241,32 @@ def global_scope(scope):
     return not any((scope.period_id, scope.year_id, scope.batch_id, scope.offering_id))
 
 
-def contains(outer, inner):
+def offering_placement(offering):
+    """The study years, and the (batch, year) pairs, that a subject offering is taught to."""
+    return (
+        set(offering.years.values_list("pk", flat=True)),
+        {
+            *offering.batches.values_list("pk", "year_id"),
+            *offering.labs.values_list("batch_id", "batch__year_id"),
+        },
+    )
+
+
+def offering_placements():
+    """`offering_placement` for every offering, in a fixed number of queries."""
+    found = {}
+    for link, column, fields in (
+        (Offering.years.through, 0, ("studyyear_id",)),
+        (Offering.batches.through, 1, ("batch_id", "batch__year_id")),
+        (Offering.labs.through, 1, ("labgroup__batch_id", "labgroup__batch__year_id")),
+    ):
+        for offering_id, *value in link.objects.values_list("offering_id", *fields):
+            entry = found.setdefault(offering_id, (set(), set()))
+            entry[column].add(value[0] if column == 0 else tuple(value))
+    return found
+
+
+def contains(outer, inner, placement=offering_placement):
     if global_scope(outer):
         return True
     if outer.offering_id:
@@ -239,13 +275,9 @@ def contains(outer, inner):
         offering = inner.offering
         if outer.period_id and outer.period_id != offering.period_id:
             return False
-        years = list(offering.years.values_list("pk", flat=True))
-        if years and (outer.batch_id or (outer.year_id and set(years) != {outer.year_id})):
+        years, placements = placement(offering)
+        if years and (outer.batch_id or (outer.year_id and years != {outer.year_id})):
             return False
-        placements = [
-            *offering.batches.values_list("pk", "year_id"),
-            *offering.labs.values_list("batch_id", "batch__year_id"),
-        ]
         return bool(years or placements) and all(
             (not outer.year_id or outer.year_id == year_id)
             and (not outer.batch_id or outer.batch_id == batch_id)
@@ -319,14 +351,30 @@ class Resolver:
         self.admin = not self.inactive and is_administrator(self.assignments)
         self._contains = {}
         self._overwrites = None
+        self._placements = None
+        self._area_permissions = {}
+
+    def placement(self, offering):
+        if self._placements is None:
+            self._placements = offering_placements()
+        return self._placements.get(offering.pk, (set(), set()))
 
     def contains(self, outer, inner):
         if outer.pk is None or inner.pk is None:
-            return contains(outer, inner)
+            return contains(outer, inner, self.placement)
         key = (outer.pk, inner.pk)
         if key not in self._contains:
-            self._contains[key] = contains(outer, inner)
+            self._contains[key] = contains(outer, inner, self.placement)
         return self._contains[key]
+
+    def allows(self, capability, area):
+        """Whether a saved area grants a permission, resolving each area once."""
+        if area.pk not in self._area_permissions:
+            self._area_permissions[area.pk] = frozenset(self.resolve(area)["permissions"])
+        return capability in self._area_permissions[area.pk]
+
+    def content_allowed(self, action, area, kind):
+        return self.allows(f"content.{action}", area) or self.allows(f"content.{kind}.{action}", area)
 
     def overwrites(self):
         if self._overwrites is None:

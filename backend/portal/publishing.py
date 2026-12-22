@@ -61,6 +61,25 @@ def operative(item, at=None):
     )
 
 
+def operative_revisions(items, at=None):
+    """The operative revision of each item in a queryset, by item, in one query."""
+    return {
+        revision.item_id: revision
+        for revision in Revision.objects.filter(
+            item__in=items, state="published", effective_at__lte=at or timezone.now()
+        )
+        .select_related(
+            "item__area__scope__batch",
+            "item__area__scope__offering",
+            "item__area__category",
+            "author",
+            "reminder_of",
+        )
+        .order_by("item_id", "-effective_at", "-number")
+        .distinct("item_id")
+    }
+
+
 def fingerprint(revision):
     value = {
         k: str(getattr(revision, k))
