@@ -1,0 +1,583 @@
+"""Reports: totals against lists, who may see whom, forms, polls and downloads."""
+
+import csv
+import io
+from datetime import timedelta
+
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.db import connection
+from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from portal import academic, documents, polls, publishing, reports
+from portal.models import (
+    AdmissionCohort,
+    Area,
+    AnonymousAnswer,
+    Assignment,
+    Audit,
+    Batch,
+    ContentItem,
+    Form,
+    FormVersion,
+    Membership,
+    Outbox,
+    Poll,
+    Recipient,
+    Role,
+    Scope,
+    Student,
+    Submission,
+    TimetableCoverage,
+    Upload,
+)
+
+
+class ReportData:
+    """Seeded college plus helpers to publish posts and add students and staff."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        cls.owner = User.objects.get(username="owner")
+        cls.publisher = User.objects.get(username="publisher")
+        cls.a, cls.b = Batch.objects.filter(year__number=2).order_by("name")[:2]
+        cls.first = Batch.objects.filter(year__number=1).order_by("name").first()
+        cls.people = {}
+        for name, batch in [
+            ("a1", cls.a), ("a2", cls.a), ("a3", cls.a), ("a4", cls.a), ("a5", cls.a),
+            ("b1", cls.b), ("b2", cls.b), ("y1", cls.first),
+        ]:  # fmt: skip
+            cls.people[name] = cls.add_student(name, batch)
+        cls.now = timezone.now()
+
+    @classmethod
+    def add_student(cls, name, batch):
+        user = User.objects.create_user(
+            username=f"syn.{name}", first_name="Syn", last_name=name.upper(), email=f"{name}@example.invalid"
+        )
+        student = Student.objects.create(
+            user=user, registration=f"ROLL-{name.upper()}", admission_cohort=AdmissionCohort.objects.first()
+        )
+        Membership.objects.create(student=student, batch=batch, starts=timezone.now() - timedelta(days=90))
+        return user
+
+    def staff(self, name, permissions, scope=None):
+        user = User.objects.create_user(username=name)
+        role = Role.objects.create(name=f"Role {name}", rank=1, capabilities=permissions)
+        Assignment.objects.create(
+            user=user,
+            role=role,
+            scope=scope or Scope.objects.get(pk=1),
+            assigned_by=self.owner,
+            reason="Test",
+        )
+        return user
+
+    def publish(
+        self, title="Notice", days=5, deadline=None, ack=True, kind="general", audience=None, **extra
+    ):
+        revision = publishing.write_revision(
+            self.publisher,
+            {
+                "audience": audience or ["college"],
+                "kind": kind,
+                "title": title,
+                "body": "Synthetic body.",
+                "summary": "Synthetic",
+                "acknowledgement": ack,
+                "effective_at": self.now - timedelta(days=days),
+                "deadline": self.now + timedelta(days=deadline) if deadline is not None else None,
+                **extra,
+            },
+        )
+        publishing.transition(self.publisher, revision, "publish")
+        revision.refresh_from_db()
+        revision.published_at = revision.effective_at
+        revision.save(update_fields=["published_at"])
+        return revision
+
+    def set(self, revision, name, **values):
+        Recipient.objects.filter(revision=revision, user=self.people[name]).update(**values)
+
+    def client_for(self, user=None):
+        client = Client()
+        if user:
+            client.force_login(user)
+        return client
+
+    def read(self, user, route, status=200):
+        response = self.client_for(user).get(f"/api/{route}")
+        self.assertEqual(response.status_code, status, f"{route}: {response.content[:300]}")
+        return response.json() if response["Content-Type"].startswith("application/json") else response
+
+    def rows(self, user, route):
+        response = self.client_for(user).get(f"/api/export/{route}")
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        return list(csv.DictReader(io.StringIO(response.content.decode())))
+
+
+@override_settings(DEBUG=True)
+class PostReportTests(ReportData, TestCase):
+    def mixed(self, **extra):
+        """A post past its deadline with a recipient in every state."""
+        post = self.publish(deadline=-1, **extra)
+        ago = lambda hours: self.now - timedelta(hours=hours)  # noqa: E731
+        self.set(post, "a1", opened_at=ago(90), acknowledged_at=ago(80))  # done in time
+        self.set(post, "a2", opened_at=ago(90), acknowledged_at=ago(2))  # done late
+        self.set(post, "a3", opened_at=ago(90))  # opened, not done
+        self.set(post, "a4", exempt_reason="On leave")  # excused
+        self.set(post, "b1", acknowledged_at=ago(70))  # confirmed without a recorded open
+        self.set(post, "b2", opened_at=ago(1), acknowledged_at=ago(80), exempt_reason="Not needed")
+        return post
+
+    def test_totals_match_lists_downloads_and_queries_for_every_state(self):
+        for ack in (True, False):
+            with self.subTest(ack=ack):
+                post = self.mixed(title=f"Mixed {ack}", ack=ack)
+                report = self.read(self.owner, f"reports/posts/{post.item_id}")
+                rows = report["recipients"]
+                self.assertEqual(len(rows), 10)
+                for name in reports.GROUPS - {"all"}:
+                    listed = [r for r in rows if name in r["groups"]]
+                    self.assertEqual(report["totals"][name], len(listed), name)
+                    self.assertEqual(
+                        len(self.rows(self.owner, f"content/{post.pk}?show={name}")), len(listed), name
+                    )
+                summary = next(
+                    p for p in self.read(self.owner, "reports/posts") if p["revision_id"] == post.pk
+                )
+                self.assertEqual(summary["sent"], report["totals"]["sent"])
+                self.assertEqual(summary["opened"], report["totals"]["opened"])
+                self.assertEqual(summary["done"], report["totals"]["done"])
+                self.assertEqual(summary["missing"], report["totals"]["missing"])
+                late_and_missing = [r for r in rows if {"late", "missing"} <= set(r["groups"])]
+                self.assertEqual(summary["overdue"], len(late_and_missing))
+                # Everyone is in exactly one of done, missing and excused.
+                for row in rows:
+                    self.assertEqual(len({"done", "missing", "excused"} & set(row["groups"])), 1, row)
+                for key in ("sent", "opened", "done", "missing"):
+                    self.assertEqual(
+                        sum(b[key] for b in report["batches"]), report["totals"].get(key, len(rows)), key
+                    )
+
+    def test_states_and_late_work(self):
+        report = self.read(self.owner, f"reports/posts/{self.mixed().item_id}")
+        found = {r["registration"]: r["groups"] for r in report["recipients"]}
+        self.assertEqual(found["ROLL-A1"], ["done"])
+        self.assertEqual(found["ROLL-A2"], ["done", "late"])
+        self.assertEqual(found["ROLL-A3"], ["missing", "opened_not_done", "late"])
+        self.assertEqual(found["ROLL-A4"], ["excused"])
+        self.assertEqual(found["ROLL-A5"], ["missing", "not_opened", "late"])
+        self.assertEqual(found["ROLL-B1"], ["done"])
+        self.assertEqual(found["ROLL-B2"], ["done"])
+
+    def test_a_deadline_alone_never_makes_an_unopened_post_overdue(self):
+        post = self.publish(ack=False, deadline=-1)
+        report = self.read(self.owner, f"reports/posts/{post.item_id}")
+        self.assertEqual((report["totals"]["late"], report["totals"]["missing"]), (0, 10))
+
+    def test_possible_reasons_come_from_recorded_facts(self):
+        post = self.publish()
+        before, after = self.now - timedelta(days=20), self.now - timedelta(days=1)
+        for name, login in [("a2", before), ("a3", after), ("a4", after), ("a5", before), ("b1", after)]:
+            User.objects.filter(pk=self.people[name].pk).update(last_login=login)
+        Outbox.objects.filter(recipient__revision=post, recipient__user=self.people["a3"]).update(
+            status="failed"
+        )
+        Outbox.objects.filter(recipient__revision=post, recipient__user=self.people["a4"]).delete()
+        self.set(post, "b2", opened_at=after)
+        # a5 signed in long ago but opened another post since, so they have been here.
+        other = self.publish("Other", ack=False)
+        self.set(other, "a5", opened_at=after)
+        found = {
+            r["registration"]: r["reason"]
+            for r in self.read(self.owner, f"reports/posts/{post.item_id}")["recipients"]
+        }
+        self.assertEqual(found["ROLL-A1"], "Has never signed in")
+        self.assertEqual(found["ROLL-A2"], "Has not signed in since it was posted")
+        self.assertEqual(found["ROLL-A3"], "The email could not be delivered")
+        self.assertEqual(found["ROLL-A4"], "Has turned off emails for these posts")
+        self.assertEqual(found["ROLL-A5"], "Has used the portal since, without opening it")
+        self.assertEqual(found["ROLL-B1"], "Has used the portal since, without opening it")
+        self.assertEqual(found["ROLL-B2"], "Opened it, but has not confirmed it")
+
+    def test_only_the_current_version_counts_and_older_ones_stay_readable(self):
+        old = self.publish("Versioned", days=9)
+        self.set(old, "a1", opened_at=self.now, acknowledged_at=self.now)
+        new = publishing.write_revision(
+            self.publisher,
+            {
+                "title": "Versioned",
+                "body": "New",
+                "summary": "New",
+                "acknowledgement": True,
+                "effective_at": self.now - timedelta(days=1),
+            },
+            old.item,
+        )
+        publishing.transition(self.publisher, new, "publish")
+        listed = [p for p in self.read(self.owner, "reports/posts") if p["id"] == old.item_id]
+        self.assertEqual([(p["revision_id"], p["done"]) for p in listed], [(new.pk, 0)])
+        report = self.read(self.owner, f"reports/posts/{old.item_id}")
+        self.assertEqual([(v["revision_id"], v["state"]) for v in report["versions"]],
+                         [(new.pk, "current"), (old.pk, "replaced")])  # fmt: skip
+        earlier = self.read(self.owner, f"reports/posts/{old.item_id}?version={old.pk}")
+        self.assertEqual((earlier["state"], earlier["totals"]["done"]), ("replaced", 1))
+        self.assertFalse(earlier["can_remind"])
+        self.assertFalse(any(r["can_remind"] for r in earlier["recipients"]))
+        other = self.publish("Another")
+        self.read(self.owner, f"reports/posts/{old.item_id}?version={other.pk}", 404)
+        ContentItem.objects.filter(pk=old.item_id).update(withdrawn=True)
+        self.assertNotIn(old.item_id, [p["id"] for p in self.read(self.owner, "reports/posts")])
+        self.assertEqual(self.read(self.owner, f"reports/posts/{old.item_id}")["state"], "withdrawn")
+
+    def test_filters_and_overview_order(self):
+        overdue = self.publish("Overdue", deadline=-1)
+        soon = self.publish("Soon", deadline=2)
+        self.publish("Plain", ack=False)
+        exam = self.publish("Exam", kind="exam", ack=False, days=40)
+        overview = self.read(self.owner, "reports/overview?kind=general")
+        self.assertEqual([p["title"] for p in overview["attention"]], ["Overdue", "Soon"])
+        self.assertEqual(overview["attention"][0]["overdue"], 10)
+        self.assertEqual(overview["students"][0]["overdue"], 1)
+        batch = self.read(self.owner, f"reports/overview?batch={self.b.pk}")
+        self.assertEqual([b["id"] for b in batch["batches"]], [self.b.pk])
+        self.assertEqual(batch["attention"][0]["sent"], 3)
+        month = {p["id"] for p in self.read(self.owner, "reports/posts?since=30")}
+        self.assertNotIn(exam.item_id, month)
+        self.assertLessEqual({overdue.item_id, soon.item_id}, month)
+        self.assertIn(exam.item_id, {p["id"] for p in self.read(self.owner, "reports/posts?since=all")})
+        for bad in ("since=5", "kind=memo", "batch=x"):
+            self.read(self.owner, f"reports/posts?{bad}", 400)
+
+    def test_timeline_counts_every_open_once(self):
+        post = self.publish(days=6)
+        for name, days in [("a1", 6), ("a2", 5), ("a3", 5), ("b1", 0)]:
+            self.set(post, name, opened_at=self.now - timedelta(days=days))
+        for days in (6, 1):
+            post.effective_at = post.published_at = self.now - timedelta(days=days)
+            post.save(update_fields=["effective_at", "published_at"])
+            line = self.read(self.owner, f"reports/posts/{post.item_id}")["timeline"]
+            self.assertEqual(line["unit"], "day" if days == 6 else "hour")
+            self.assertEqual(sum(p["opened"] for p in line["points"]) + line["later"], 4)
+            self.assertEqual(line["points"][-1]["total"] + line["later"], 4)
+
+
+@override_settings(DEBUG=True)
+class ReportAccessTests(ReportData, TestCase):
+    def setUp(self):
+        self.post_all = self.publish("College")
+        self.set(self.post_all, "a1", opened_at=self.now, acknowledged_at=self.now)
+        scope = academic.batch_areas(self.a)
+        self.mentor = self.staff("mentor", ["content.reports", "content.export"], scope)
+
+    def names(self, value):
+        """Every synthetic roll number that appears anywhere in a response."""
+        text = value.content.decode() if hasattr(value, "content") else str(value)
+        return {name for name in self.people if f"ROLL-{name.upper()}" in text}
+
+    def test_guests_students_and_staff_without_the_permission_get_nothing(self):
+        plain = self.staff("plain", ["content.write", "content.publish"])
+        item, revision = self.post_all.item_id, self.post_all.pk
+        for user in (None, self.people["a1"], plain):
+            for route in (
+                "reports/overview", "reports/posts", "reports/students", f"reports/posts/{item}",
+                f"reports/students/{self.people['a1'].pk}", f"export/content/{revision}", "export/students",
+                f"export/views/{revision}",
+            ):  # fmt: skip
+                with self.subTest(user=str(user), route=route):
+                    self.read(user, route, 403)
+            if user:
+                self.assertEqual(self.read(user, "reports/forms"), {"forms": [], "polls": []})
+
+    def test_batch_staff_see_only_their_own_students_everywhere(self):
+        own = {"a1", "a2", "a3", "a4", "a5"}
+        report = self.read(self.mentor, f"reports/posts/{self.post_all.item_id}")
+        self.assertTrue(report["own_batches_only"])
+        self.assertIsNone(report["guest_views"])
+        self.assertEqual((self.names(report), report["totals"]["sent"]), (own, 6))
+        self.assertEqual([b["id"] for b in report["batches"]], [self.a.pk])
+        self.assertEqual(self.names(self.read(self.mentor, "reports/students")), own)
+        overview = self.read(self.mentor, "reports/overview")
+        self.assertEqual([b["id"] for b in overview["batches"]], [self.a.pk])
+        self.assertEqual([b["id"] for b in self.read(self.mentor, "reports/choices")["batches"]], [self.a.pk])
+        self.assertLessEqual(self.names(overview), own)
+        self.assertTrue(all(p["sent"] <= 6 for p in self.read(self.mentor, "reports/posts")))
+        self.assertEqual(self.names(self.read(self.mentor, f"export/content/{self.post_all.pk}")), own)
+        self.assertEqual(self.names(self.read(self.mentor, "export/students")), own)
+        # Asking for another batch, student or post by address reveals nothing.
+        self.assertEqual(self.read(self.mentor, f"reports/posts?batch={self.b.pk}"), [])
+        self.assertEqual(self.read(self.mentor, f"reports/students?batch={self.b.pk}"), [])
+        self.assertEqual(self.read(self.mentor, f"reports/overview?batch={self.b.pk}")["attention"], [])
+        self.assertEqual(self.rows(self.mentor, f"content/{self.post_all.pk}?batch={self.b.pk}"), [])
+        self.read(self.mentor, f"reports/students/{self.people['b1'].pk}", 403)
+        self.read(self.mentor, f"reports/students/{self.people['a1'].pk}")
+        elsewhere = self.publish("Only B", audience=[f"batch:{self.b.pk}"])
+        self.read(self.mentor, f"reports/posts/{elsewhere.item_id}", 403)
+        self.assertNotIn(elsewhere.item_id, [p["id"] for p in self.read(self.mentor, "reports/posts")])
+        self.read(self.mentor, f"export/views/{self.post_all.pk}", 403)
+
+    def test_year_staff_and_single_type_permissions(self):
+        year = Scope.objects.get(year=self.a.year, period=None, batch=None, offering=None)
+        head = self.staff("head", ["content.general.reports"], year)
+        report = self.read(head, f"reports/posts/{self.post_all.item_id}")
+        self.assertEqual(self.names(report), set(self.people) - {"y1"})
+        exam = self.publish("Exam", kind="exam")
+        self.read(head, f"reports/posts/{exam.item_id}", 403)
+        self.assertEqual({p["kind"] for p in self.read(head, "reports/posts")}, {"general"})
+        self.read(head, "export/students", 403)
+        self.read(head, f"export/content/{self.post_all.pk}", 403)
+        self.assertFalse(report["can_export"] or report["can_remind"])
+
+    def test_reports_follow_the_batch_at_publication(self):
+        placed = Membership.objects.get(student__user=self.people["a2"])
+        placed.ends = self.now - timedelta(minutes=1)
+        placed.save()
+        Membership.objects.create(student=placed.student, batch=self.b, starts=self.now)
+        later = self.publish("After the move", days=0)
+        self.assertIn("a2", self.names(self.read(self.mentor, f"reports/posts/{self.post_all.item_id}")))
+        self.assertNotIn("a2", self.names(self.read(self.mentor, f"reports/posts/{later.item_id}")))
+
+    def test_excusing_follows_the_same_batches(self):
+        def excuse(name):
+            recipient = Recipient.objects.get(revision=self.post_all, user=self.people[name])
+            return (
+                self.client_for(self.mentor)
+                .post(
+                    "/api/recipient-exemption",
+                    {"recipient_id": recipient.pk, "exempt": True, "reason": "On leave"},
+                    content_type="application/json",
+                )
+                .status_code
+            )
+
+        self.assertEqual((excuse("a2"), excuse("b1")), (200, 403))
+
+    def test_downloads_are_recorded(self):
+        self.rows(self.owner, f"content/{self.post_all.pk}?show=missing")
+        entry = Audit.objects.filter(action="report.export").latest("pk")
+        self.assertEqual((entry.actor, entry.details), (self.owner, {"show": "missing", "students": 9}))
+        rows = self.rows(self.owner, f"content/{self.post_all.pk}?q=roll-b")
+        self.assertEqual({r["Roll number"] for r in rows}, {"ROLL-B1", "ROLL-B2"})
+        self.read(self.owner, f"export/content/{self.post_all.pk}?show=everyone", 400)
+
+
+@override_settings(DEBUG=True)
+class StudentReportTests(ReportData, TestCase):
+    def test_missing_things_come_first_and_forms_need_their_own_permission(self):
+        self.publish("Opened later", ack=False, days=1)
+        overdue = self.publish("Overdue", deadline=-1)
+        due = self.publish("Due", deadline=3, days=2)
+        done = self.publish("Done", days=1)
+        self.set(done, "a1", opened_at=self.now, acknowledged_at=self.now)
+        report = self.read(self.owner, f"reports/students/{self.people['a1'].pk}")
+        self.assertEqual([p["item_id"] for p in report["posts"][:2]], [overdue.item_id, due.item_id])
+        self.assertEqual(report["posts"][-1]["item_id"], done.item_id)
+        self.assertEqual((report["registration"], report["batch"]), ("ROLL-A1", reports.batch_label(self.a)))
+        viewer = self.staff("viewer", ["content.reports"])
+        self.assertEqual(self.read(viewer, f"reports/students/{self.people['a1'].pk}")["forms"], [])
+        self.read(self.owner, "reports/students/abc", 400)
+        self.read(self.owner, f"reports/students/{self.publisher.pk}", 403)
+
+    def test_students_are_ordered_by_what_they_owe(self):
+        post = self.publish("Overdue", deadline=-1)
+        for name in self.people:
+            if name != "a3":
+                self.set(post, name, opened_at=self.now, acknowledged_at=self.now - timedelta(days=2))
+        rows = self.read(self.owner, "reports/students")
+        self.assertEqual({r["overdue"] for r in rows[:3]}, {1})
+        self.assertIn("ROLL-A3", {r["registration"] for r in rows[:3]})
+
+
+@override_settings(DEBUG=True)
+class FormAndPollReportTests(ReportData, TestCase):
+    FIELDS = [
+        ("text", "text", {}), ("long", "textarea", {}), ("number", "number", {}), ("day", "date", {}),
+        ("pick", "select", {"options": ["X", "Y"]}), ("one", "radio", {"options": ["X", "Y"]}),
+        ("many", "multi", {"options": ["X", "Y"]}), ("tick", "checkbox", {}), ("file", "upload", {}),
+    ]  # fmt: skip
+
+    def form(self, deadline=5):
+        area = Area.objects.get(name="General", scope_id=1)
+        form = Form.objects.create(title="Synthetic form", area=area, author=self.publisher)
+        version = FormVersion.objects.create(
+            form=form,
+            number=1,
+            published=True,
+            deadline=self.now + timedelta(days=deadline),
+            schema={
+                "fields": [
+                    {"id": key, "type": kind, "label": key, "required": False, **more}
+                    for key, kind, more in self.FIELDS
+                ]
+            },
+        )
+        version.audience.set([self.people[n] for n in ("a1", "a2", "b1", "b2")])
+        return version
+
+    def answer(self, version, name, data):
+        submission = Submission.objects.create(version=version, user=self.people[name])
+        submission.revisions.create(data=data, at=self.now - timedelta(hours=2))
+        return submission
+
+    def test_every_question_counts_blanks_and_uses_the_latest_answers(self):
+        version = self.form()
+        upload = Upload.objects.create(
+            owner=self.people["a1"], filename="work.pdf", mime="application/pdf", size=1, digest="0", scan="clean",
+            form_version=version,
+        )  # fmt: skip
+        full = {
+            "text": "Hello", "long": "Long", "number": 4, "day": "2026-12-01", "pick": "X", "one": "Y",
+            "many": ["X", "Y"], "tick": True, "file": str(upload.pk),
+        }  # fmt: skip
+        first = self.answer(version, "a1", {"text": "Old answer"})
+        first.revisions.create(data=full, at=self.now)
+        Upload.objects.filter(pk=upload.pk).update(submission=first)
+        self.answer(version, "a2", {"text": "", "number": 0, "many": [], "tick": False})
+        report = self.read(self.owner, f"reports/forms/{version.pk}")
+        questions = {q["id"]: q for q in report["questions"]}
+        self.assertEqual({k: q["blank"] for k, q in questions.items()}, {
+            "text": 1, "long": 1, "number": 0, "day": 1, "pick": 1, "one": 1, "many": 1, "tick": 1, "file": 1,
+        })  # fmt: skip
+        self.assertEqual(
+            questions["many"]["options"], [{"label": "X", "count": 1}, {"label": "Y", "count": 1}]
+        )
+        self.assertEqual(questions["number"]["range"], {"lowest": "0", "highest": "4", "average": "2.0"})
+        people = {p["registration"]: p for p in report["people"]}
+        self.assertEqual({k for k, p in people.items() if p["finished"]}, {"ROLL-A1", "ROLL-A2"})
+        self.assertEqual(people["ROLL-A1"]["answers"][0], "Hello")
+        self.assertEqual(people["ROLL-A1"]["answers"][-1]["filename"], "work.pdf")
+        self.assertIsNotNone(people["ROLL-A1"]["edited_at"])
+        self.assertEqual(people["ROLL-A2"]["answers"][2], 0)
+        self.assertIsNone(people["ROLL-B1"]["answers"])
+        listed = next(f for f in self.read(self.owner, "reports/forms")["forms"] if f["id"] == version.pk)
+        self.assertEqual((listed["asked"], listed["finished"]), (4, 2))
+
+    def test_closed_forms_keep_the_batch_at_the_deadline(self):
+        version = self.form(deadline=-10)
+        placed = Membership.objects.get(student__user=self.people["a1"])
+        placed.ends = self.now - timedelta(days=2)
+        placed.save()
+        Membership.objects.create(student=placed.student, batch=self.b, starts=self.now - timedelta(days=2))
+        people = self.read(self.owner, f"reports/forms/{version.pk}")["people"]
+        self.assertEqual(next(p for p in people if p["registration"] == "ROLL-A1")["batch_id"], self.a.pk)
+        FormVersion.objects.filter(pk=version.pk).update(deadline=self.now + timedelta(days=1))
+        people = self.read(self.owner, f"reports/forms/{version.pk}")["people"]
+        self.assertEqual(next(p for p in people if p["registration"] == "ROLL-A1")["batch_id"], self.b.pk)
+
+    def test_forms_and_polls_keep_their_own_permissions(self):
+        version, poll = self.form(), Poll.objects.get(mode="identified")
+        content = self.staff("content", ["content.reports"])
+        batch = self.staff(
+            "batch", ["form.responses", "poll.participation", "poll.answers"], academic.batch_areas(self.a)
+        )
+        for user in (content, batch, self.people["a1"]):
+            self.read(user, f"reports/forms/{version.pk}", 403)
+            self.read(user, f"reports/polls/{poll.pk}", 403)
+            self.assertEqual(self.read(user, "reports/forms"), {"forms": [], "polls": []})
+        counter = self.staff("counter", ["poll.participation"])
+        polls.vote(User.objects.get(username="student"), poll, 1)
+        seen = self.read(counter, f"reports/polls/{poll.pk}")
+        self.assertIsNone(seen["results"])
+        self.assertTrue(all(p["choice"] is None for p in seen["people"]))
+        self.assertEqual(sum(p["finished"] for p in seen["people"]), 1)
+        self.assertIn(1, [p["choice"] for p in self.read(self.owner, f"reports/polls/{poll.pk}")["people"]])
+
+    def test_anonymous_polls_never_reveal_a_choice_or_a_time(self):
+        poll = Poll.objects.get(mode="anonymous")
+        poll.audience.set([*self.people.values(), User.objects.get(username="student")])
+        voters = list(self.people.values())
+        for index, user in enumerate(voters[: poll.threshold - 1]):
+            polls.vote(user, poll, index % 2)
+        report = self.read(self.owner, f"reports/polls/{poll.pk}")
+        self.assertEqual((report["results"]["suppressed"], report["results"]["counts"]), (True, []))
+        polls.vote(voters[-1], poll, 2)
+        report = self.read(self.owner, f"reports/polls/{poll.pk}")
+        self.assertEqual(sum(report["results"]["counts"]), poll.threshold)
+        allowed = {"user_id", "name", "username", "registration", "batch_id", "batch", "finished", "choice"}
+        self.assertTrue(all(set(p) == allowed and p["choice"] is None for p in report["people"]))
+        answers = {str(pk) for pk in AnonymousAnswer.objects.filter(poll=poll).values_list("pk", flat=True)}
+        self.assertFalse(any(pk in str(report) for pk in answers))
+        for row in self.read(self.owner, f"reports/students/{voters[0].pk}")["forms"]:
+            self.assertEqual(set(row), {"type", "id", "title", "deadline", "closed", "finished"})
+        self.assertEqual(
+            set(self.rows(self.owner, f"poll/{poll.pk}")[0]),
+            {"Name", "Username", "Roll number", "Batch", "Participated"},
+        )
+
+
+@override_settings(DEBUG=True)
+class ClassCardOpenTests(ReportData, TestCase):
+    def test_seeing_the_class_card_opens_that_weeks_timetable_post_only(self):
+        coverage = (
+            TimetableCoverage.objects.filter(
+                document__status="published", document__revisions__recipients__isnull=False
+            )
+            .order_by("-document__published_at", "-pk")
+            .first()
+        )
+        notice = Recipient.objects.filter(revision__documents=coverage.document, batch=coverage.batch).first()
+        Recipient.objects.update(opened_at=None)
+        monday = documents.monday(max(coverage.starts, documents.today()))
+        client = self.client_for(notice.user)
+
+        def open_week(week):
+            return client.post(
+                "/api/my-schedule/open", {"week": week}, content_type="application/json"
+            ).status_code
+
+        self.assertEqual(open_week("2020-01-06"), 200)
+        self.assertFalse(Recipient.objects.filter(opened_at__isnull=False).exists())
+        self.assertEqual(open_week(monday.isoformat()), 200)
+        opened = Recipient.objects.filter(opened_at__isnull=False)
+        self.assertEqual([r.pk for r in opened], [notice.pk])
+        first = opened.get().opened_at
+        open_week(monday.isoformat())
+        self.assertEqual(opened.get().opened_at, first)
+        self.assertEqual(open_week("soon"), 400)
+        staff = self.client_for(self.owner)
+        week = {"week": monday.isoformat()}
+        self.assertEqual(
+            staff.post("/api/my-schedule/open", week, content_type="application/json").status_code, 200
+        )
+        self.assertEqual(self.client_for().post("/api/my-schedule/open", week).status_code, 403)
+
+
+@override_settings(DEBUG=True)
+class ReportQueryTests(ReportData, TestCase):
+    def test_query_counts_do_not_grow_with_posts_or_students(self):
+        mentor = self.staff("mentor", ["content.reports"], academic.batch_areas(self.a))
+        post = self.publish("First")
+        self.set(post, "a1", opened_at=self.now)
+        version = FormVersion.objects.first()
+        poll = Poll.objects.first()
+        routes = [
+            (user, route)
+            for user in (self.owner, mentor)
+            for route in (
+                "reports/overview", "reports/posts", "reports/students", f"reports/posts/{post.item_id}",
+                f"reports/students/{self.people['a1'].pk}",
+            )
+        ] + [(self.owner, f"reports/forms/{version.pk}"), (self.owner, f"reports/polls/{poll.pk}"), (self.owner, "reports/forms")]  # fmt: skip
+
+        def measure():
+            found = []
+            for user, route in routes:
+                client = self.client_for(user)
+                with CaptureQueriesContext(connection) as queries:
+                    self.assertEqual(client.get(f"/api/{route}").status_code, 200, route)
+                found.append(len(queries))
+            return found
+
+        before = measure()
+        extra = [self.add_student(f"x{i}", self.a if i % 2 else self.b) for i in range(8)]
+        for user in extra:
+            Recipient.objects.create(revision=post, user=user, batch=self.a)
+        version.audience.add(*extra)
+        poll.audience.add(*extra)
+        for index in range(5):
+            self.publish(f"More {index}", kind=["general", "exam"][index % 2], deadline=index - 2)
+        self.assertEqual(dict(zip(map(str, routes), measure())), dict(zip(map(str, routes), before)))

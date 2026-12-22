@@ -5,6 +5,7 @@ from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.models import User
 from django.db import connection, transaction
+from django.db.models import F
 from django.utils import timezone
 from portal.models import (
     AcademicPeriod,
@@ -19,16 +20,19 @@ from portal.models import (
     LabGroup,
     FormVersion,
     Membership,
+    Outbox,
     Poll,
     PortalState,
+    Reminder,
     Revision,
     Role,
     Scope,
     Student,
     StudyYear,
     Subject,
+    Submission,
 )
-from portal import academic, audiences, documents, publishing
+from portal import academic, audiences, documents, polls, publishing
 
 
 class Command(BaseCommand):
@@ -106,6 +110,96 @@ class Command(BaseCommand):
         documents.publish(publisher, document, documents.review(document, rights)["fingerprint"])
 
     @transaction.atomic
+    def activity(self, users):
+        """Synthetic reading, answers and one reminder, so the reports have something to show."""
+        now, day = timezone.now(), timedelta(days=1)
+        students = [
+            u for u in User.objects.filter(student__isnull=False).order_by("pk") if u.username != "student"
+        ]
+        for title, body, sent, deadline in [
+            (
+                "Confirm your exam registration details",
+                "Check your name, roll number and subjects on the registration list, then confirm this post.",
+                6,
+                -1,
+            ),
+            (
+                "Lab safety briefing: read before Friday’s session",
+                "Read the briefing below before you use the lab.\n\nWear closed shoes, keep bags off the "
+                "benches, and report any broken equipment to the lab instructor.",
+                3,
+                1,
+            ),
+        ]:
+            revision = publishing.write_revision(
+                users["publisher"],
+                {
+                    "audience": ["college"],
+                    "kind": "general",
+                    "title": title,
+                    "body": body,
+                    "summary": title,
+                    "acknowledgement": True,
+                    "effective_at": now - sent * day,
+                    "deadline": now + deadline * day,
+                },
+            )
+            publishing.transition(users["publisher"], revision, "publish")
+        # Everything above was published a moment ago. Give it the past its readers need.
+        Revision.objects.filter(state="published", effective_at__lt=now).update(
+            published_at=F("effective_at")
+        )
+        for index, person in enumerate(students):
+            # The last two have never signed in.
+            if index < len(students) - 2:
+                person.last_login = now - timedelta(days=index % 5, hours=index)
+                person.save(update_fields=["last_login"])
+        revisions = (
+            Revision.objects.filter(state="published", recipients__isnull=False).distinct().order_by("pk")
+        )
+        for turn, revision in enumerate(revisions):
+            age = now - revision.effective_at
+            for index, recipient in enumerate(
+                revision.recipients.exclude(user=users["student"]).order_by("pk")
+            ):
+                if recipient.user.last_login is None or (index * 5 + turn * 3) % 7 > 4:
+                    continue
+                recipient.opened_at = revision.effective_at + age * ((index * 3 + turn) % 10) / 12
+                if revision.acknowledgement and (index + turn) % 4:
+                    recipient.acknowledged_at = recipient.opened_at + timedelta(minutes=5 + index)
+                recipient.save(update_fields=["opened_at", "acknowledged_at"])
+        late = Revision.objects.get(title="Confirm your exam registration details")
+        waiting = list(late.recipients.filter(acknowledged_at=None).exclude(user=users["student"])[:4])
+        reminder = Reminder.objects.create(
+            revision=late,
+            kind="staff",
+            sent_by=users["publisher"],
+            note="The exam office closes the list tomorrow.",
+            at=now - 2 * day,
+        )
+        reminder.recipients.set(waiting)
+        for recipient in waiting[:2]:
+            recipient.opened_at = recipient.opened_at or reminder.at + timedelta(hours=3)
+            recipient.acknowledged_at = reminder.at + timedelta(hours=4)
+            recipient.save(update_fields=["opened_at", "acknowledged_at"])
+        Outbox.objects.filter(recipient=waiting[-1]).update(
+            status="failed", attempts=5, error="Synthetic delivery failure for the demo."
+        )
+        version = FormVersion.objects.get(form__title="Project checkpoint registration")
+        for index, person in enumerate(students[:9]):
+            submission = Submission.objects.create(version=version, user=person)
+            submission.revisions.create(
+                at=now - timedelta(hours=6 * index + 1),
+                data={
+                    "project_name": f"Synthetic project {index + 1}",
+                    "progress": ["Research", "Prototype", "Testing"][index % 3],
+                    **({"questions": "How should we present our testing?"} if index % 3 == 0 else {}),
+                },
+            )
+        for poll in Poll.objects.all():
+            for index, person in enumerate(students[: 8 if poll.mode == "identified" else 6]):
+                polls.vote(person, poll, index % 3)
+
     def seed(self, **kwargs):
         if PortalState.objects.exists():
             self.stdout.write("Demo already initialized; existing data and credentials preserved.")
@@ -362,6 +456,7 @@ class Command(BaseCommand):
             poll.audience.set(audiences.recipients(["college"]).keys())
         if kwargs.get("no_credentials"):
             return
+        self.activity(users)
         path = settings.BASE_DIR.parent / ".runtime" / "demo-credentials.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(credentials) + "\n")

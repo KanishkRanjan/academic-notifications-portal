@@ -68,6 +68,8 @@ export const postSchema = z.object({
   acknowledgement: z.boolean(),
   mandatory: z.boolean(),
   acknowledged: z.boolean(),
+  reminded_at: z.string().optional(),
+  reminder_note: z.string().optional(),
   eligible: z.boolean(),
   deadline: z.string().nullable(),
   state: z.string(),

@@ -3,6 +3,7 @@ from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
+from portal import reminders
 from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
 from portal.access import class_card_batch_id, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message
@@ -38,21 +39,13 @@ class Command(BaseCommand):
                         row.save(update_fields=["status", "error"])
                         DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
                         continue
-                if row.reason.startswith("reminder:"):
-                    from portal.publishing import operative
-
-                    current = operative(revision.item)
-                    if (
-                        row.recipient.acknowledged_at
-                        or row.recipient.exempt_reason
-                        or not current
-                        or current.pk != revision.pk
-                    ):
-                        row.status = "skipped"
-                        row.error = "Reminder is no longer required."
-                        row.save(update_fields=["status", "error"])
-                        DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
-                        continue
+                reminding = row.reason.startswith(reminders.PREFIX)
+                if reminding and not reminders.still_needed(row.recipient, timezone.now()):
+                    row.status = "skipped"
+                    row.error = "Reminder is no longer required."
+                    row.save(update_fields=["status", "error"])
+                    DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
+                    continue
                 row.attempts += 1
                 try:
                     # No unique student tracking links. Provider delivery is not a read receipt.
@@ -62,8 +55,9 @@ class Command(BaseCommand):
                         if revision.item.kind in {"exam", "timetable"}
                         else []
                     )
-                    body = revision.body + ("\n\n" + "\n".join(own) if own else "")
-                    send_mail(revision.title, body, None, [row.recipient.user.email], fail_silently=False)
+                    subject, body = reminders.message(row) if reminding else (revision.title, revision.body)
+                    body += "\n\n" + "\n".join(own) if own else ""
+                    send_mail(subject, body, None, [row.recipient.user.email], fail_silently=False)
                     row.status = "sent"
                     row.error = ""
                     delivered += 1

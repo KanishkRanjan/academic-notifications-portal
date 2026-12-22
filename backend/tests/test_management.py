@@ -1,8 +1,11 @@
 import tempfile
+from datetime import timedelta
+from unittest.mock import patch
 from pathlib import Path
 from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase, Client, override_settings
+from django.utils import timezone
 from portal.models import (
     Area,
     Assignment,
@@ -55,22 +58,20 @@ class ManagementTests(TestCase):
             for route in [
                 "management",
                 f"management/areas?scope={self.area.scope_id}&section={self.area.category.name}",
-                "management/people/" + str(self.student.pk),
+                "reports/students/" + str(self.student.pk),
             ]:
                 self.assertEqual(self.client.get("/api/" + route).status_code, 403)
 
     def test_scoped_type_reporting_does_not_grant_exports_rules_or_other_reports(self):
         user = self.delegate(["content.policy.reports"], self.area)
         self.client.force_login(user)
-        overview = self.client.get("/api/management").json()
-        self.assertEqual(overview, {"rules": [], "scope_tree": [], "deliveries": [], "polls": []})
-        rows = self.client.get("/api/reports").json()
+        self.assertEqual(self.client.get("/api/management").status_code, 403)
+        rows = self.client.get("/api/reports/posts").json()
         self.assertTrue(rows)
-        self.assertTrue(all(not r["can_export"] for r in rows))
         self.assertTrue(all(Revision.objects.get(pk=r["revision_id"]).item.kind == "policy" for r in rows))
-        self.assertEqual(
-            self.client.get("/api/reports/content/" + str(self.recipient.revision_id)).status_code, 200
-        )
+        report = self.client.get("/api/reports/posts/" + str(self.recipient.revision.item_id))
+        self.assertEqual(report.status_code, 200)
+        self.assertFalse(report.json()["can_export"])
         self.assertEqual(
             self.client.get("/api/export/content/" + str(self.recipient.revision_id)).status_code, 403
         )
@@ -80,7 +81,7 @@ class ManagementTests(TestCase):
             ).status_code,
             403,
         )
-        personal = self.client.get("/api/management/people/" + str(self.student.pk)).json()
+        personal = self.client.get("/api/reports/students/" + str(self.student.pk)).json()["posts"]
         self.assertEqual({r["title"] for r in personal}, {r["title"] for r in rows})
 
     def test_invalid_reasons_do_not_partially_mutate_rules_exemptions_or_retries(self):
@@ -157,7 +158,8 @@ class ManagementTests(TestCase):
         self.assertTrue(DeliveryAttempt.objects.filter(outbox=row, outcome="sent").exists())
 
     def test_exemption_stops_a_previously_queued_reminder(self):
-        call_command("queue_reminders", verbosity=0)
+        with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(days=8)):
+            call_command("queue_reminders", verbosity=0)
         reminder = Outbox.objects.get(recipient=self.recipient, reason__startswith="reminder:")
         self.assertEqual(
             self.post(
@@ -182,16 +184,16 @@ class ManagementTests(TestCase):
         poll = Poll.objects.get(mode="anonymous")
         if not poll.participation_set.filter(user=self.student).exists():
             polls.vote(self.student, poll, 0)
-        report = self.client.get("/api/reports/poll/" + str(poll.pk)).json()
+        report = self.client.get("/api/reports/polls/" + str(poll.pk)).json()
         self.assertIn("people", report)
         self.assertNotIn("answers", report)
-        self.assertTrue(report["aggregate"]["suppressed"])
-        self.assertEqual(report["aggregate"]["counts"], [])
-        self.assertFalse(any("choice" in p for p in report["people"]))
+        self.assertTrue(report["results"]["suppressed"])
+        self.assertEqual(report["results"]["counts"], [])
+        self.assertTrue(all(p["choice"] is None for p in report["people"]))
         identified = Poll.objects.get(mode="identified")
         polls.vote(self.student, identified, 0)
-        report = self.client.get("/api/reports/poll/" + str(identified.pk)).json()
-        self.assertEqual(report["answers"][0]["choice"], 0)
+        report = self.client.get("/api/reports/polls/" + str(identified.pk)).json()
+        self.assertEqual([p["choice"] for p in report["people"] if p["finished"]], [0])
 
     def test_permission_editor_shows_scope_and_sync_preserves_restrictions(self):
         access.set_overwrite(
@@ -260,9 +262,9 @@ class ManagementTests(TestCase):
     def test_participation_only_manager_cannot_read_identified_answers(self):
         user = self.delegate(["poll.participation"])
         self.client.force_login(user)
-        data = self.client.get("/api/management").json()
-        self.assertTrue(data["polls"])
-        for p in data["polls"]:
-            report = self.client.get("/api/reports/poll/" + str(p["id"])).json()
-            self.assertNotIn("answers", report)
-            self.assertNotIn("aggregate", report)
+        found = self.client.get("/api/reports/forms").json()["polls"]
+        self.assertTrue(found)
+        for p in found:
+            report = self.client.get("/api/reports/polls/" + str(p["id"])).json()
+            self.assertIsNone(report["results"])
+            self.assertTrue(all(person["choice"] is None for person in report["people"]))

@@ -50,7 +50,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 - Public, searchable general, subject and exam announcements and policies. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
 - Illustrated policy categories. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
-- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
+- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, reminders, and reports on who opened, confirmed or missed each post. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
@@ -116,11 +116,20 @@ The default transport writes private local mail files, not real email. Configure
 
 ## Reports and management controls
 
-Authorized staff use **Reports & controls** for version-specific recipient history, student reports, exemptions and restoration, poll reporting, and failed email retries. Separate permissions govern report access and exports. Anonymous poll participation is visible without revealing individual answers; small-group results remain withheld.
+**Reports & controls** shows staff who has missed something:
+
+- **Needs attention:** important posts with students missing, overdue first, with batches compared and the students furthest behind. An important post is mandatory, asks for a confirmation or has a deadline.
+- **Posts:** one post's totals, opens over time, batches and students. Lists cover not opened, opened but not confirmed, late, confirmed and excused. Each missing student has a possible reason, such as never having signed in or an email that failed.
+- **Students:** what each student is missing, first.
+- **Forms & polls:** who finished, answers to each question, how many left it blank, and each response.
+
+Someone with the report permission for a post's own area sees all its recipients. Staff whose role covers a batch see only that batch's students, also in college-wide and year-wide posts. Forms and polls keep their own permissions. Downloads need a separate permission and are recorded in the audit log. Anonymous polls show who took part, never when or what they chose, and small groups stay hidden.
+
+**Remind** emails the students in the list and puts the post first in their inbox. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for a confirmation: the day before the deadline and once after it, or weekly when there is no deadline.
 
 **Rules & permissions** configures category delivery rules and scoped permission overrides. Overrides support Allow, Deny, Inherit and optional expiry. Making an area independent copies its category restrictions. Returning to synchronization uses the category rules. Public announcements remain public. Every mutation requires a reason, and Django enforces delegation limits.
 
-Use **Refresh reports** after a delivery worker runs. A retry queues a delivery; transport acceptance does not prove inbox arrival or reading. The worker skips obsolete reminder obligations. These management screens complete the management phase in [STATUS.md](docs/STATUS.md).
+Use **Refresh** after a delivery worker runs. A retry queues a delivery; transport acceptance does not prove inbox arrival or reading. The worker skips obsolete reminder obligations. These management screens complete the management phase in [STATUS.md](docs/STATUS.md).
 
 ## Timetables
 
@@ -134,7 +143,7 @@ Under **Academic administration → Seating plans**, a user with `documents.impo
 
 ## Email, uploads and meetings
 
-The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` creates one daily reminder per pending current policy obligation. Transport acceptance does not prove inbox arrival or reading.
+The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` queues the automatic reminders that are due; run it once a day. Transport acceptance does not prove inbox arrival or reading.
 
 Configure the private S3 bucket and AWS credentials as described in [Upload operations](docs/UPLOADS.md). Uploads enter quarantine in S3 and the scanner worker checks them before publication, response submission or download. `scripts/dev` starts that worker; production must supervise `./scripts/manage scan_uploads --watch` separately. Configure the supplied ClamAV adapter and official signature updates using [upload scanning operations](docs/UPLOADS.md). Missing configuration and scanner errors keep files blocked. The local scanner was exercised with official databases and the harmless EICAR test file. PDF.js renders PDFs in the page; images display inline and Office files download.
 
@@ -179,7 +188,7 @@ Published announcements and policy attachments are public even when labeled for 
 
 ## Signed-out view analytics
 
-Open **Reports & controls**, then choose a published version. Signed-out views have a separate total, a 30-day UTC chart and daily table. The export uses the separate content export permission. Counts belong to the exact version, including deliberately opened historical versions.
+Open **Reports & controls → Posts**, choose a post and open **Signed-out views** at the bottom. It has its own total, a 30-day UTC chart and a daily table. The export uses the separate content export permission. Counts belong to the exact version, including deliberately opened historical versions.
 
 The browser records a version once during its current page lifecycle. Reloads can add another view. These are view events, not unique people or evidence that students read the content. Feeds and search do not count. Collection respects Do Not Track and Global Privacy Control request headers. No earlier views are backfilled.
 
