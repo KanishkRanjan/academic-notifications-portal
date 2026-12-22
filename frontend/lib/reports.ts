@@ -455,15 +455,19 @@ export const homeSchema = z.object({
 });
 export type Home = z.infer<typeof homeSchema>;
 
-/** A moment in the college's time, such as "22 Dec, 14:05". */
-export function moment(value: string) {
-  return new Date(value).toLocaleString("en-IN", {
+/** A moment in the college's time, such as "22 Dec, 14:05". Another year is named. */
+export function moment(value: string, timeZone = ZONE) {
+  const year = (at: Date) =>
+    at.toLocaleString("en-IN", { year: "numeric", timeZone });
+  const at = new Date(value);
+  return at.toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
+    ...(year(at) !== year(new Date()) && { year: "numeric" }),
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
-    timeZone: ZONE,
+    hourCycle: "h23",
+    timeZone,
   });
 }
 

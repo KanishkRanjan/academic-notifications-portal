@@ -35,7 +35,7 @@ import {
   History,
   Inbox,
 } from "lucide-react";
-import { Dialog, LoadError } from "../components/interaction";
+import { Dialog, LoadError, PageHeading } from "../components/interaction";
 import { filterUpdates, UpdateFilters } from "../components/update-filters";
 import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
@@ -96,6 +96,7 @@ import {
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
+import { moment } from "../lib/reports";
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -436,11 +437,11 @@ export default function Portal() {
     view === "general" &&
     !["oldest", "title"].includes(params.get("sort") ?? "");
   const extraTitles: Partial<Record<View, string>> = {
-    workspace: "Publishing workspace",
+    workspace: "Workspace",
     builder: "Form studio",
     access: "Permissions",
     roster: "Academic administration",
-    preferences: "Notification preferences",
+    preferences: "Preferences",
     reports: "Reports & controls",
     inbox: "Your inbox",
   };
@@ -643,6 +644,7 @@ export default function Portal() {
                 <small>{session.user.username}</small>
               </div>
               <button
+                className="icon-button"
                 title="Sign out"
                 aria-label="Sign out"
                 onClick={async () => {
@@ -665,6 +667,7 @@ export default function Portal() {
           )}
         </div>
       </aside>
+      {mobile && <div className="menu-backdrop" onClick={closeMenu} />}
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumb">
@@ -679,7 +682,7 @@ export default function Portal() {
                 if (mobile && event.key === "Escape") closeMenu();
               }}
             >
-              <Menu size={22} />
+              {mobile ? <X size={22} /> : <Menu size={22} />}
             </button>
             <span>Campus</span>
             <ChevronRight size={14} />
@@ -706,10 +709,7 @@ export default function Portal() {
                 {session.user.name.charAt(0)}
               </span>
             ) : (
-              <button
-                className="button compact"
-                onClick={() => setLoginOpen(true)}
-              >
+              <button className="button" onClick={() => setLoginOpen(true)}>
                 Sign in
               </button>
             )}
@@ -746,7 +746,11 @@ export default function Portal() {
                   </>
                 )}
               </span>
-              <button aria-label="Dismiss error" onClick={() => setError("")}>
+              <button
+                className="icon-button"
+                aria-label="Dismiss error"
+                onClick={() => setError("")}
+              >
                 <X size={16} />
               </button>
             </div>
@@ -834,19 +838,19 @@ export default function Portal() {
               ) : ["general", "subject", "exam", "policy", "inbox"].includes(
                   view,
                 ) ? (
-                <div className="page-heading">
-                  <div>
-                    <h1>{pageTitle}</h1>
-                    <p>
-                      {view === "policy"
-                        ? "Browse college policies and their publication history."
-                        : view === "inbox"
-                          ? "Notifications addressed to you. What you still have to do comes first."
-                          : "Search published updates or filter by audience."}
-                    </p>
-                  </div>
-                  {view === "policy" && <SavePolicyLibrary offline={offline} />}
-                </div>
+                <PageHeading
+                  title={pageTitle}
+                  help={
+                    view === "policy"
+                      ? "Browse college policies and their publication history."
+                      : view === "inbox"
+                        ? "Notifications addressed to you. What you still have to do comes first."
+                        : "Search published updates or filter by audience."
+                  }
+                  actions={
+                    view === "policy" && <SavePolicyLibrary offline={offline} />
+                  }
+                />
               ) : null}
               {view === "policy" &&
                 (policyCategoryId ? (
@@ -1003,12 +1007,11 @@ export default function Portal() {
               {view === "timetable" &&
                 session?.user?.category === "student" && (
                   <section aria-labelledby="class-card-heading">
-                    <div className="page-heading">
-                      <div>
-                        <h1 id="class-card-heading">Your class card</h1>
-                        <p>The timetable for your current batch.</p>
-                      </div>
-                    </div>
+                    <PageHeading
+                      id="class-card-heading"
+                      title="Class card"
+                      help="The timetable for your current batch."
+                    />
                     <MySchedule />
                   </section>
                 )}
@@ -1034,10 +1037,9 @@ export default function Portal() {
                         This form version is no longer available to you.
                       </p>
                     )}
-                    <SectionTitle
-                      label="FORMS & RESPONSES"
-                      title="A simpler way to respond."
-                      description="Complete requests from your college and keep your receipts."
+                    <PageHeading
+                      title="Forms"
+                      help="Answer requests from your college and keep your receipts."
                     />
                     {can("form.manage") && (
                       <button
@@ -1088,10 +1090,9 @@ export default function Portal() {
                 ))}
               {view === "polls" && (
                 <>
-                  <SectionTitle
-                    label="HAVE YOUR SAY"
-                    title="Small questions. Useful answers."
-                    description="Your college is listening. Each poll tells you how your answer is recorded."
+                  <PageHeading
+                    title="Polls"
+                    help="Each poll tells you how your answer is recorded."
                   />
                   {can("poll.manage") && (
                     <PollCreator
@@ -1247,8 +1248,8 @@ function RoutedFormStudio({
 
   return (
     <>
-      <button className="button" onClick={back}>
-        Back to Forms workspace
+      <button className="text-button back" onClick={back}>
+        <ArrowLeft size={16} aria-hidden="true" /> Back to workspace
       </button>
       {!canManage || message ? (
         <p className="notice" role="status">
@@ -1263,25 +1264,6 @@ function RoutedFormStudio({
   );
 }
 
-function SectionTitle({
-  label,
-  title,
-  description,
-}: {
-  label: string;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="page-heading">
-      <div>
-        <div className="eyebrow">{label}</div>
-        <h1>{title}</h1>
-        <p>{description}</p>
-      </div>
-    </div>
-  );
-}
 function AnnouncementRow({
   post,
   collegeWide,
@@ -1361,9 +1343,7 @@ function AnnouncementRow({
             {post.deadline && (
               <span className="announcement-deadline">
                 <span>Deadline</span>
-                <time dateTime={post.deadline}>
-                  {deadlineLabel(post.deadline)}
-                </time>
+                <time dateTime={post.deadline}>{moment(post.deadline)}</time>
               </span>
             )}
           </div>
@@ -1383,13 +1363,6 @@ function AnnouncementRow({
       </div>
     </article>
   );
-}
-
-function deadlineLabel(value: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
 }
 
 function PostCard({
@@ -1646,9 +1619,7 @@ function PostDetail({
           {post.audience}
         </p>
         {post.deadline && (
-          <p className="detail-byline">
-            Deadline {deadlineLabel(post.deadline)}
-          </p>
+          <p className="detail-byline">Deadline {moment(post.deadline)}</p>
         )}
         {post.personal.length > 0 && (
           <div className="notice" role="note" aria-label="Just for you">

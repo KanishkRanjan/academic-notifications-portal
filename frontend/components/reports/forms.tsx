@@ -393,7 +393,7 @@ function FormBody({ data }: { data: FormReport }) {
                       {p.answers && (
                         <button
                           type="button"
-                          className="button compact"
+                          className="button"
                           aria-expanded={reading === p.user_id}
                           onClick={() =>
                             setReading(reading === p.user_id ? null : p.user_id)

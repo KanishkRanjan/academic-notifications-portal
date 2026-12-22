@@ -44,11 +44,11 @@ import {
   settling,
   SourceDocument,
   useDocument,
-  when,
   type Asking,
 } from "./document-review";
-import { Dialog, LoadError, SectionTabs } from "./interaction";
+import { Dialog, LoadError, SectionTabs, FileField } from "./interaction";
 import { Picker, type PickerNode } from "./picker";
+import { moment } from "../lib/reports";
 
 const listSchema = z.array(timetableSummarySchema);
 const tabs = [
@@ -185,7 +185,7 @@ function TimetableList({ publication }: { publication: PublicationStatus }) {
                 t.batches.length > 0 &&
                 t.batches.join(", ") !== t.title &&
                 ` · ${t.batches.join(", ")}`}
-              {` · ${t.author}, ${when(t.published_at ?? t.created)}`}
+              {` · ${t.author}, ${moment(t.published_at ?? t.created)}`}
             </p>
           </div>
           <div className="draft-actions">
@@ -625,9 +625,8 @@ function NewTimetable() {
       ) : (
         <label className="field">
           Sheet
-          <input
+          <FileField
             name="files"
-            type="file"
             multiple
             required
             accept=".pdf,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

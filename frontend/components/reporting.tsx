@@ -5,12 +5,13 @@ import { api, okSchema, type Session } from "../lib/api";
 import { errorMessage } from "../lib/academic";
 import { managementSchema, type Management } from "../lib/management";
 import { usePortalTab } from "../lib/portal-location";
-import { LoadError, SectionTabs } from "./interaction";
+import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ManagementControls } from "./management-controls";
 import { FormsAndPolls } from "./reports/forms";
 import { Overview } from "./reports/overview";
 import { Posts } from "./reports/posts";
 import { Students } from "./reports/students";
+import { moment } from "../lib/reports";
 
 const tabs = z.enum([
   "overview",
@@ -65,22 +66,19 @@ export function Reports({
     available.find((item) => item.id === tab)?.id ?? available[0]?.id;
   return (
     <section className="reports">
-      <div className="page-heading">
-        <div>
-          <h1>Reports and controls</h1>
-          <p>
-            See who has missed something and remind them, and manage the
-            permissions you look after.
-          </p>
-        </div>
-        <button
-          type="button"
-          className="button"
-          onClick={() => setGeneration((v) => v + 1)}
-        >
-          Refresh
-        </button>
-      </div>
+      <PageHeading
+        title="Reports & controls"
+        help="See who has missed something and remind them, and manage the permissions you look after."
+        actions={
+          <button
+            type="button"
+            className="button"
+            onClick={() => setGeneration((v) => v + 1)}
+          >
+            Refresh
+          </button>
+        }
+      />
       {current && (
         <SectionTabs
           label="Reports & controls"
@@ -221,7 +219,7 @@ function Deliveries({
                     {d.status}
                     <small>
                       {d.status === "retry"
-                        ? `Due ${new Date(d.next_attempt).toLocaleString()}`
+                        ? `Due ${moment(d.next_attempt)}`
                         : ""}
                     </small>
                   </td>
@@ -230,7 +228,7 @@ function Deliveries({
                   <td>
                     {d.status === "failed" && (
                       <button
-                        className="button compact"
+                        className="button"
                         onClick={() => {
                           setId(d.id);
                           setReason("");

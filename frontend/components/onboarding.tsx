@@ -8,6 +8,7 @@ import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs } from "./interaction";
 import { groupedOptions, Picker, singleValue } from "./picker";
 import { StudentGroupSetup } from "./student-groups";
+import { moment } from "../lib/reports";
 const tabSchema = z.enum(["groups", "staff", "invitations"]);
 export function AccountOnboarding({
   data,
@@ -462,7 +463,7 @@ function StaffAccounts({
                     "Protected account"
                   ) : (
                     <button
-                      className="button compact"
+                      className="button"
                       disabled={busy}
                       onClick={() => {
                         setStatus({ id: s.id, active: !s.active });
@@ -593,9 +594,7 @@ function Invitations({
                 </td>
                 <td>
                   {i.status === "sent" ? "Accepted by transport" : i.status}
-                  <small>
-                    Requested {new Date(i.created).toLocaleString()}
-                  </small>
+                  <small>Requested {moment(i.created)}</small>
                   <small>
                     {i.attempts} attempts · {i.error || "No recorded error"}
                   </small>
@@ -607,7 +606,7 @@ function Invitations({
                 </td>
                 <td>
                   <button
-                    className="button compact"
+                    className="button"
                     disabled={!i.pending || busy}
                     onClick={() => {
                       setTarget({ user: i.user_id, id: crypto.randomUUID() });

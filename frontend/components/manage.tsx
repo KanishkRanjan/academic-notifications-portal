@@ -29,7 +29,13 @@ import {
   RequestEditor,
   RequestSummary,
 } from "./post-requests";
-import { Dialog, LoadError, SectionTabs } from "./interaction";
+import {
+  Dialog,
+  LoadError,
+  SectionTabs,
+  FileField,
+  PageHeading,
+} from "./interaction";
 import { addTimetablePath, Timetables } from "./timetables";
 import { UploadStatus } from "./uploads";
 import {
@@ -356,75 +362,73 @@ export function Workspace({
   }
   return (
     <section>
-      <div className="section-heading">
-        <div>
-          <h1>Publishing workspace</h1>
-          <p className="muted">
-            Draft, review, and publish updates for the right audience.
-          </p>
-        </div>
-        <div className="workspace-heading-actions">
-          {canAddTimetable && (
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => updatePortalLocation(addTimetablePath())}
-            >
-              <Plus size={17} aria-hidden="true" /> Add timetable
-            </button>
-          )}
-          {(canWrite || open || category === "forms") && (
-            <button
-              ref={editorToggle}
-              className={open ? "button" : "button primary"}
-              disabled={saving}
-              onClick={() => {
-                if (open)
-                  updatePortalParams(
-                    {
-                      compose: null,
-                      edit: null,
+      <PageHeading
+        title="Workspace"
+        help="Draft, review, and publish updates for the right audience."
+        actions={
+          <>
+            {canAddTimetable && (
+              <button
+                type="button"
+                className="button primary"
+                onClick={() => updatePortalLocation(addTimetablePath())}
+              >
+                <Plus size={17} aria-hidden="true" /> Add timetable
+              </button>
+            )}
+            {(canWrite || open || category === "forms") && (
+              <button
+                ref={editorToggle}
+                className={open ? "button" : "button primary"}
+                disabled={saving}
+                onClick={() => {
+                  if (open)
+                    updatePortalParams(
+                      {
+                        compose: null,
+                        edit: null,
+                        type: null,
+                        reminder: null,
+                      },
+                      true,
+                    );
+                  else if (category === "forms") build();
+                  else
+                    updatePortalParams({
+                      compose: "new",
+                      draft: null,
                       type: null,
                       reminder: null,
-                    },
-                    true,
+                    });
+                }}
+              >
+                {open ? <X size={17} /> : <Plus size={17} />}
+                {open ? "Close editor" : `New ${editorLabel}`}
+              </button>
+            )}
+            {showTopicMenu && (
+              <button
+                ref={topicMenu}
+                type="button"
+                className="button workspace-topic-menu"
+                aria-label="Manage categories"
+                aria-haspopup="dialog"
+                title="Manage categories"
+                onClick={() => {
+                  setTopicStatus("");
+                  setTopicError("");
+                  setTopicUsage(
+                    category === "policy" ? "policies" : "announcements",
                   );
-                else if (category === "forms") build();
-                else
-                  updatePortalParams({
-                    compose: "new",
-                    draft: null,
-                    type: null,
-                    reminder: null,
-                  });
-              }}
-            >
-              {open ? <X size={17} /> : <Plus size={17} />}
-              {open ? "Close editor" : `New ${editorLabel}`}
-            </button>
-          )}
-          {showTopicMenu && (
-            <button
-              ref={topicMenu}
-              type="button"
-              className="button workspace-topic-menu"
-              aria-label="Manage categories"
-              aria-haspopup="dialog"
-              title="Manage categories"
-              onClick={() => {
-                setTopicStatus("");
-                setTopicError("");
-                setTopicUsage(
-                  category === "policy" ? "policies" : "announcements",
-                );
-                setTopicManagerOpen(true);
-              }}
-            >
-              <Menu size={20} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
+                  setTopicManagerOpen(true);
+                }}
+              >
+                <Menu size={20} aria-hidden="true" />
+              </button>
+            )}
+          </>
+        }
+      />
       {message && (
         <p role="status" className="notice">
           {message}
@@ -577,10 +581,9 @@ export function Workspace({
             }}
           >
             <label className="field">
-              File{" "}
-              <input
+              File
+              <FileField
                 name="file"
-                type="file"
                 required
                 accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
               />
@@ -804,9 +807,8 @@ export function Workspace({
                 </label>
                 <label className="field">
                   Attachment (optional)
-                  <input
+                  <FileField
                     key={editorKey}
-                    type="file"
                     name="attachment"
                     accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
                     aria-describedby="selected-draft-attachment"
@@ -824,7 +826,7 @@ export function Workspace({
                     {selectedAttachment &&
                       (saving
                         ? `Saving draft and attaching ${selectedAttachment}…`
-                        : `${selectedAttachment} selected. Save the draft to upload it.`)}
+                        : "Save the draft to upload it.")}
                   </span>
                 </label>
               </div>
@@ -1091,53 +1093,50 @@ export function Workspace({
                         )}
                         {r.state === "draft" && allowed(r, "write") && (
                           <div className="draft-attachment-control">
-                            <label className="button file-button">
-                              {uploading ? "Uploading…" : "Attach file"}
-                              <input
-                                type="file"
-                                aria-label="Attach file"
-                                accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                                disabled={uploading}
-                                onChange={async (event) => {
-                                  const input = event.currentTarget;
-                                  const file = input.files?.[0];
-                                  if (!file) return;
-                                  input.value = "";
+                            <FileField
+                              button={uploading ? "Uploading…" : "Attach file"}
+                              aria-label="Attach file"
+                              accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                              disabled={uploading}
+                              onChange={async (event) => {
+                                const input = event.currentTarget;
+                                const file = input.files?.[0];
+                                if (!file) return;
+                                input.value = "";
+                                setDraftUploads((current) => ({
+                                  ...current,
+                                  [r.revision_id]: {
+                                    state: "uploading",
+                                    message: `Uploading ${file.name}…`,
+                                  },
+                                }));
+                                let uploaded;
+                                try {
+                                  uploaded = await upload(
+                                    `revisions/${r.revision_id}/upload`,
+                                    file,
+                                  );
+                                } catch (error) {
                                   setDraftUploads((current) => ({
                                     ...current,
                                     [r.revision_id]: {
-                                      state: "uploading",
-                                      message: `Uploading ${file.name}…`,
+                                      state: "error",
+                                      message: `${file.name} could not be attached. ${errorText(error)}`,
                                     },
                                   }));
-                                  let uploaded;
-                                  try {
-                                    uploaded = await upload(
-                                      `revisions/${r.revision_id}/upload`,
-                                      file,
-                                    );
-                                  } catch (error) {
-                                    setDraftUploads((current) => ({
-                                      ...current,
-                                      [r.revision_id]: {
-                                        state: "error",
-                                        message: `${file.name} could not be attached. ${errorText(error)}`,
-                                      },
-                                    }));
-                                    return;
-                                  }
-                                  await reload();
-                                  setDraftUploads((current) => ({
-                                    ...current,
-                                    [r.revision_id]: {
-                                      state: "added",
-                                      id: uploaded.id,
-                                      message: `${file.name} attached. See the revision for its scan status.`,
-                                    },
-                                  }));
-                                }}
-                              />
-                            </label>
+                                  return;
+                                }
+                                await reload();
+                                setDraftUploads((current) => ({
+                                  ...current,
+                                  [r.revision_id]: {
+                                    state: "added",
+                                    id: uploaded.id,
+                                    message: `${file.name} attached. See the revision for its scan status.`,
+                                  },
+                                }));
+                              }}
+                            />
                             <span className="attachment-feedback" role="status">
                               {attachmentMessage ??
                                 (r.attachments.length === 1
@@ -1351,19 +1350,15 @@ export function Preferences({
   }
   return (
     <section>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">MAKE IT YOURS</div>
-          <h1>Choose what reaches you.</h1>
-          <p>
-            Optional updates follow your preferences. Required notifications
-            always appear in your inbox.
-          </p>
-        </div>
-      </div>
-      <button className="button new-button" onClick={changePassword}>
-        Change password
-      </button>
+      <PageHeading
+        title="Preferences"
+        help="Optional updates follow your choices. Required notifications always appear in your inbox."
+        actions={
+          <button className="button" onClick={changePassword}>
+            Change password
+          </button>
+        }
+      />
       <div className="panel">
         <div className="preference-row preference-header">
           <strong>Category</strong>

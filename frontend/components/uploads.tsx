@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { FileText, RefreshCw, Upload, Trash2 } from "lucide-react";
+import { FileText, RefreshCw, Trash2 } from "lucide-react";
 import { api, okSchema, upload } from "../lib/api";
 import { uploadStatusSchema } from "../lib/uploads";
+import { moment } from "../lib/reports";
+import { FileField } from "./interaction";
 
 const labels = {
   quarantined: "Waiting for scan",
@@ -65,8 +67,8 @@ export function UploadStatus({
           <p className="fine-print">{record.detail}</p>
           {record.scanned_at && (
             <p className="fine-print">
-              Checked {new Date(record.scanned_at).toLocaleString()}. A scan
-              reduces risk; it does not guarantee a harmless file.
+              Checked {moment(record.scanned_at)}. A scan reduces risk; it does
+              not guarantee a harmless file.
             </p>
           )}
         </>
@@ -161,9 +163,8 @@ export function ResponseUpload({
   const [error, setError] = useState("");
   return (
     <div className="upload-area">
-      <Upload size={22} />
-      <input
-        type="file"
+      <FileField
+        chosen={busy ? "Uploading…" : value ? "File added" : ""}
         aria-labelledby={labelId}
         disabled={disabled || busy || !versionId}
         accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"

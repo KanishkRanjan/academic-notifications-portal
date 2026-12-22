@@ -1013,7 +1013,7 @@ function RecentMoves({
               {move.can_undo && (
                 <button
                   type="button"
-                  className="button compact"
+                  className="button"
                   aria-label={`Undo: ${moveTitle(move)}`}
                   onClick={() => setUndoing(move)}
                 >
@@ -1414,7 +1414,7 @@ function ManageBatchDialog({
               </span>
               <button
                 type="button"
-                className="button compact"
+                className="button"
                 aria-label={`Remove lab ${lab.name || "without a name"}`}
                 onClick={() => {
                   setLabs(labs.filter((item) => item.key !== lab.key));

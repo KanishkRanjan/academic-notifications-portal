@@ -21,11 +21,11 @@ import {
   settling,
   SourceDocument,
   useDocument,
-  when,
   type Asking,
 } from "./document-review";
 import { updatePortalParams, usePortalLocation } from "../lib/portal-location";
-import { Dialog, LoadError } from "./interaction";
+import { Dialog, LoadError, FileField } from "./interaction";
+import { moment } from "../lib/reports";
 
 const STATUS_LABEL = {
   scanning: "Waiting for malware scan",
@@ -106,7 +106,7 @@ export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
                       </span>
                     </td>
                     <td>
-                      {d.author} · {when(d.created)}
+                      {d.author} · {moment(d.created)}
                     </td>
                     <td>
                       <button
@@ -190,9 +190,8 @@ function UploadDocument({
         </label>
         <label className="field">
           Files
-          <input
+          <FileField
             name="files"
-            type="file"
             multiple
             required
             accept=".pdf,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -205,7 +204,7 @@ function UploadDocument({
               <option value="">Nothing: a new document</option>
               {published.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.title} (published {when(d.published_at ?? d.created)})
+                  {d.title} (published {moment(d.published_at ?? d.created)})
                 </option>
               ))}
             </select>

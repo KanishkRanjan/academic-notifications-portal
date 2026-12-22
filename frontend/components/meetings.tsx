@@ -9,6 +9,8 @@ import {
   meetingsSchema,
   attendanceSchema,
 } from "../lib/meetings";
+import { moment } from "../lib/reports";
+import { PageHeading } from "./interaction";
 
 type Mode = "link" | "create" | "associate";
 const errorText = (error: unknown) =>
@@ -88,31 +90,27 @@ export function Meetings({ session }: { session: Session }) {
   }
   return (
     <section>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">MEET WITH YOUR COLLEGE</div>
-          <h1>The details here. The call on Meet.</h1>
-          <p>
-            Private join links and attendance metadata. Google hosts every call.
-          </p>
-        </div>
-        <button
-          className="button"
-          disabled={busy}
-          onClick={() => void action(refresh)}
-        >
-          <RefreshCw size={16} />
-          Refresh meetings
-        </button>
-      </div>
+      <PageHeading
+        title="Meetings"
+        help="Join links and attendance stay here. Google Meet hosts every call."
+        actions={
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() => void action(refresh)}
+          >
+            <RefreshCw size={16} aria-hidden="true" />
+            Refresh
+          </button>
+        }
+      />
       {message && (
         <p role="status" className="notice">
           {message}
         </p>
       )}
       <div className="panel editor section-spaced">
-        <div className="eyebrow">YOUR GOOGLE CONNECTION</div>
-        <h2>Connect the account you use for college.</h2>
+        <h2>Google connection</h2>
         {!connection ? (
           <p>Loading connection status…</p>
         ) : (
@@ -194,7 +192,7 @@ export function Meetings({ session }: { session: Session }) {
             <span className="badge purple">{m.status}</span>
             <h3>{m.title}</h3>
             <p>
-              {new Date(m.starts).toLocaleString()} · {m.audience}
+              {moment(m.starts)} · {m.audience}
             </p>
             {m.error && <p className="notice">{m.error}</p>}
             <div className="meeting-actions">
@@ -259,14 +257,10 @@ export function Meetings({ session }: { session: Session }) {
             )}
             {m.conferences.map((c) => (
               <div className="meeting-conference" key={c.id}>
-                <strong>
-                  {c.starts ? new Date(c.starts).toLocaleString() : c.resource}
-                </strong>
+                <strong>{c.starts ? moment(c.starts) : c.resource}</strong>
                 <p>
                   {c.status} ·{" "}
-                  {c.ends
-                    ? "Ended " + new Date(c.ends).toLocaleString()
-                    : "Still active"}
+                  {c.ends ? "Ended " + moment(c.ends) : "Still active"}
                 </p>
                 <div className="meeting-actions">
                   {m.can_import && (
@@ -332,8 +326,8 @@ export function Meetings({ session }: { session: Session }) {
           ) : (
             <>
               <p>
-                Last imported {new Date(report.imported_at).toLocaleString()}.
-                Totals merge overlapping devices and rejoins.
+                Last imported {moment(report.imported_at)}. Totals merge
+                overlapping devices and rejoins.
               </p>
               <div
                 className="table-wrap"

@@ -6,6 +6,7 @@ import { errorMessage } from "../lib/academic";
 import { controlsSchema, ruleSchema, type Management } from "../lib/management";
 import { ScopeSection, type Place } from "./audience-picker";
 import { Picker } from "./picker";
+import { moment } from "../lib/reports";
 const ruleLabels = {
   inherit: "Inherit from parent",
   forced: "Always mandatory",
@@ -370,7 +371,7 @@ function AreaControls({
                     <td>{o.denies.map(labelFor).join(", ") || "None"}</td>
                     <td>
                       {o.expires
-                        ? `${new Date(o.expires).toLocaleString()}${new Date(o.expires) <= new Date() ? " · Expired" : ""}`
+                        ? `${moment(o.expires)}${new Date(o.expires) <= new Date() ? " · Expired" : ""}`
                         : "No expiry"}
                     </td>
                   </tr>

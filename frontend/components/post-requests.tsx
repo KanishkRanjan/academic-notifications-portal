@@ -603,7 +603,7 @@ function ReplyForm({
         ) : (
           <button
             type="button"
-            className="button compact"
+            className="button"
             onClick={() => setEditing(true)}
           >
             Change your reply

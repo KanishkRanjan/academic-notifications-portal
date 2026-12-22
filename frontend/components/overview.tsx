@@ -33,7 +33,7 @@ import {
   type HomeWaiting,
   type RequestKind,
 } from "../lib/reports";
-import { LoadError } from "./interaction";
+import { LoadError, PageHeading } from "./interaction";
 import { ClassItem } from "./my-schedule";
 import { PolicyCategories } from "./policy-categories";
 import { missingLine } from "./reports/overview";
@@ -181,26 +181,25 @@ export function Overview({
   );
   return (
     <div className="home">
-      <div className="page-heading">
-        <div>
-          <h1>
-            {user
-              ? `${greeting(now)}, ${user.name.split(" ")[0]}`
-              : "Campus overview"}
-          </h1>
-          {line && <p>{line}</p>}
-          {!user && <p>The latest from your college.</p>}
-        </div>
-        <span className="date-chip">
-          <CalendarDays size={16} aria-hidden="true" />
-          {new Date(now).toLocaleDateString("en-IN", {
-            weekday: "short",
-            day: "numeric",
-            month: "short",
-            timeZone: ZONE,
-          })}
-        </span>
-      </div>
+      <PageHeading
+        title={
+          user
+            ? `${greeting(now)}, ${user.name.split(" ")[0]}`
+            : "Campus overview"
+        }
+        help={line || (!user && "The latest from your college.")}
+        actions={
+          <span className="date-chip">
+            <CalendarDays size={16} aria-hidden="true" />
+            {new Date(now).toLocaleDateString("en-IN", {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              timeZone: ZONE,
+            })}
+          </span>
+        }
+      />
       {signedIn && error && <LoadError message={error} retry={retry} />}
       {signedIn && !current && !error && (
         <p role="status">Loading your overview…</p>
