@@ -77,6 +77,7 @@ import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
 import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
+import { StaffClassCards } from "../components/class-cards";
 import { MySchedule } from "../components/my-schedule";
 import { PasswordDialog } from "../components/password";
 import type { WorkspaceStart } from "../lib/academic";
@@ -237,7 +238,7 @@ export default function Portal() {
   useEffect(() => {
     if (
       view !== "timetable" ||
-      !session?.user ||
+      session?.user?.category !== "student" ||
       session.user.must_change_password
     )
       return;
@@ -1090,39 +1091,54 @@ export default function Portal() {
                   </div>
                 </section>
               )}
-              {view === "timetable" && (
-                <section aria-labelledby="class-card-heading">
-                  <div className="page-heading">
-                    <div>
-                      <h1 id="class-card-heading">Your class card</h1>
-                      <p>Published timetables for your current batch.</p>
+              {view === "timetable" &&
+                session?.user?.category === "management" && (
+                  <StaffClassCards
+                    areas={session.areas}
+                    navigate={followNavigation}
+                    card={(post) => (
+                      <PostCard
+                        key={post.id}
+                        post={post}
+                        open={() => void openPost(post.id)}
+                      />
+                    )}
+                  />
+                )}
+              {view === "timetable" &&
+                session?.user?.category === "student" && (
+                  <section aria-labelledby="class-card-heading">
+                    <div className="page-heading">
+                      <div>
+                        <h1 id="class-card-heading">Your class card</h1>
+                        <p>Published timetables for your current batch.</p>
+                      </div>
                     </div>
-                  </div>
-                  {session?.user?.category === "student" && <MySchedule />}
-                  {classCards.kind === "loading" ? (
-                    <p role="status">Loading your class card…</p>
-                  ) : classCards.kind === "error" ? (
-                    <LoadError
-                      message={classCards.message}
-                      retry={() => setClassCardRetry((count) => count + 1)}
-                    />
-                  ) : classCards.posts.length ? (
-                    <div className="feed-list">
-                      {classCards.posts.map((post) => (
-                        <PostCard
-                          key={post.id}
-                          post={post}
-                          open={() => void openPost(post.id)}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="empty">
-                      No class card has been published for your current batch.
-                    </p>
-                  )}
-                </section>
-              )}
+                    <MySchedule />
+                    {classCards.kind === "loading" ? (
+                      <p role="status">Loading your class card…</p>
+                    ) : classCards.kind === "error" ? (
+                      <LoadError
+                        message={classCards.message}
+                        retry={() => setClassCardRetry((count) => count + 1)}
+                      />
+                    ) : classCards.posts.length ? (
+                      <div className="feed-list">
+                        {classCards.posts.map((post) => (
+                          <PostCard
+                            key={post.id}
+                            post={post}
+                            open={() => void openPost(post.id)}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="empty">
+                        No class card has been published for your current batch.
+                      </p>
+                    )}
+                  </section>
+                )}
               {view === "forms" &&
                 (activeForm ? (
                   <>

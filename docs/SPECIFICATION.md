@@ -18,7 +18,9 @@ General, subject and exam announcements plus policies. Search, filters, current/
 
 The full announcement card opens the post. Each card exposes one keyboard focus stop, a visible focus outline, and a link to the post's stable URL.
 
-Class cards require a batch audience. The student page shows the latest effective revision of each class card for the student's current batch. Students can open prior revisions in that batch's history. Direct links and attachments require the same current membership or staff publishing access for that area. Older campus-wide class cards are available to authorized staff.
+Class cards require a batch audience. The student page shows the latest effective revision of each class card for the student's current batch. Students can open prior revisions in that batch's history. Direct links and attachments require the same current membership. Any active staff account can read every batch's published class cards, their earlier versions and attachments. Drafts still need the timetable permissions for that area.
+
+The staff page shows one batch's week with its published class cards, or one day across the college by time and by room. It marks classes that use the same room at overlapping times. An imported timetable covers one week, so the day view names the batches with no timetable for that week and never calls a room free. Guests and students are refused, and the responses contain no student details.
 
 Native immutable published revisions with author/approver/change summary, retained version files, stable URL to operative policy, separate explicit historical URLs, superseded warnings, current-policy link and historical revisions excluded from default search. Future-effective policies must not replace current text early. Policy draft/review/approval/publication remain product features; no fixed academic-board job-role assignments. Editing invalidates exact-revision approval; author cannot self-approve, including Administrator. Explicit version acknowledgement, deadlines, reminders and pending/exempt reporting. No GitHub content integration.
 

@@ -18,7 +18,7 @@ from django.utils import timezone
 from reportlab.pdfgen import canvas
 
 from document_samples import seating_sheet, timetable_sheet
-from portal import academic, documents, google_calendar
+from portal import academic, documents, google_calendar, timetables
 from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
@@ -555,6 +555,13 @@ class DocumentFlowTests(TestCase):
         local = lambda v: datetime.datetime.fromisoformat(v).astimezone(documents.zone()).strftime("%a %H:%M")  # noqa: E731
         nt = next(s for s in theirs if s["subject"] == "Number Theory" and s["kind"] == "Tutorial")
         self.assertEqual((local(nt["starts"]), local(nt["ends"])), ("Mon 12:00", "Mon 14:00"))
+        staff = timetables.week(self.batches["Gauss"][0].pk, "2026-11-02")["sessions"]
+        self.assertEqual(
+            [(s["subject"], s["labs"]) for s in staff if s["kind"] in {"Lab", "Tutorial"}],
+            [("Stats", ["Prime"]), ("Number Theory", ["Square"])],
+        )
+        self.assertLessEqual({s["id"] for s in mine}, {s["id"] for s in staff})
+        self.assertEqual(timetables.day("2026-11-02")["rooms"], ["601", "602", "603", "604", "605", "606"])
         revision = document.revisions.filter(item__area__scope__batch=self.batches["Gauss"][0]).get()
         self.assertTrue(Recipient.objects.filter(revision=revision, user=prime).exists())
         self.assertFalse(Recipient.objects.filter(revision=revision, user=ring).exists())

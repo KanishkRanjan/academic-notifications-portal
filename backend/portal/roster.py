@@ -596,7 +596,7 @@ def _current_placements(now):
     )
 
 
-def _current_period(now):
+def current_period(now):
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     return AcademicPeriod.objects.filter(starts__lte=day, ends__gte=day).first()
 
@@ -657,7 +657,7 @@ def batch_directory(actor):
     from . import year_change
 
     now = timezone.now()
-    period = _current_period(now)
+    period = current_period(now)
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     upcoming = AcademicPeriod.objects.filter(starts__gt=day).order_by("starts").first()
     planned = Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
@@ -695,7 +695,7 @@ def student_rows(actor, *, batch_id=None, term="", unplaced=False):
             pk__in=placements.filter(batch=batch_id, status__in=STUDYING | AWAY).values("student")
         )
     elif unplaced:
-        students = _unplaced(now, _current_period(now)).select_related("user")
+        students = _unplaced(now, current_period(now)).select_related("user")
     else:
         for word in term.split():
             students = students.filter(
@@ -715,7 +715,7 @@ def student_rows(actor, *, batch_id=None, term="", unplaced=False):
         .order_by("-starts")
     ):
         planned[later.student_id] = later
-    period = _current_period(now)
+    period = current_period(now)
     return {
         "total": total,
         "students": [

@@ -148,6 +148,16 @@ export const calendarStatusSchema = z.object({
 });
 export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
 
+const classSchema = z.object({
+  id: z.number(),
+  subject: z.string(),
+  kind: z.string(),
+  rooms: z.array(z.string()),
+  starts: z.string(),
+  ends: z.string(),
+});
+export type ClassRow = z.infer<typeof classSchema>;
+
 export const scheduleSchema = z.object({
   seats: z.array(
     z.object({
@@ -160,22 +170,70 @@ export const scheduleSchema = z.object({
   ),
   classes: z.object({
     week_start: z.string().nullable(),
-    sessions: z.array(
-      z.object({
-        id: z.number(),
-        subject: z.string(),
-        kind: z.string(),
-        rooms: z.array(z.string()),
-        starts: z.string(),
-        ends: z.string(),
-      }),
-    ),
+    sessions: z.array(classSchema),
   }),
 });
 export type Schedule = z.infer<typeof scheduleSchema>;
 
+export const timetableDirectorySchema = z.object({
+  period: z.string().nullable(),
+  batches: z.array(
+    z.object({ id: z.number(), name: z.string(), year: z.number() }),
+  ),
+});
+export const batchWeekSchema = z.object({
+  batch: z.object({ id: z.number(), label: z.string() }),
+  week_start: z.string(),
+  sessions: z.array(classSchema.extend({ labs: z.array(z.string()) })),
+});
+export const collegeDaySchema = z.object({
+  date: z.string(),
+  sessions: z.array(
+    classSchema.extend({
+      audience: z.array(z.string()),
+      overlaps: z.array(z.object({ room: z.string(), session: z.number() })),
+    }),
+  ),
+  rooms: z.array(z.string()),
+  missing: z.array(
+    z.object({ year: z.number(), batches: z.array(z.string()) }),
+  ),
+});
+export type CollegeDay = z.infer<typeof collegeDaySchema>;
+
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 export const ZONE = "Asia/Kolkata";
+
+/** Calendar dates in the college's time zone, as YYYY-MM-DD. */
+export function collegeToday() {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: ZONE }).format(
+    new Date(),
+  );
+}
+export function addDays(date: string, days: number) {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+export function mondayOf(date: string) {
+  return addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+}
+
+/** The value when it is a real date, for addresses people may edit or share. */
+export function validDate(value: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().startsWith(value)
+    ? value
+    : null;
+}
+export function dateLabel(date: string, options: Intl.DateTimeFormatOptions) {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-IN", {
+    ...options,
+    timeZone: "UTC",
+  });
+}
 
 export function clockLabel(value: string) {
   return new Date(value).toLocaleTimeString("en-IN", {

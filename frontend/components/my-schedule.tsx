@@ -1,23 +1,66 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import {
+  addDays,
   clockLabel,
+  collegeToday,
   dayLabel,
+  mondayOf,
   scheduleSchema,
-  ZONE,
+  type ClassRow,
   type Schedule,
 } from "../lib/documents";
 import { LoadError } from "./interaction";
 
-function monday(offsetWeeks: number) {
-  const today = new Date(
-    new Date().toLocaleString("en-US", { timeZone: ZONE }),
+/** Classes grouped under the day they fall on. */
+export function ClassDays<T extends ClassRow>({
+  sessions,
+  note,
+}: {
+  sessions: T[];
+  note?: (session: T) => ReactNode;
+}) {
+  const days = new Map<string, T[]>();
+  for (const s of sessions) {
+    const key = dayLabel(s.starts);
+    days.set(key, [...(days.get(key) ?? []), s]);
+  }
+  return [...days.entries()].map(([day, classes]) => (
+    <div key={day} className="my-day">
+      <h3>{day}</h3>
+      <ul>
+        {classes.map((s) => (
+          <ClassItem key={s.id} session={s} note={note?.(s)} />
+        ))}
+      </ul>
+    </div>
+  ));
+}
+
+export function ClassItem({
+  session,
+  note,
+}: {
+  session: ClassRow;
+  note?: ReactNode;
+}) {
+  return (
+    <li>
+      <span className="my-time">
+        {clockLabel(session.starts)}–{clockLabel(session.ends)}
+      </span>
+      <strong>
+        {session.subject} {session.kind}
+      </strong>
+      <span>
+        {session.rooms.length
+          ? `Room ${session.rooms.join(", ")}`
+          : "Room to be announced"}
+      </span>
+      {note}
+    </li>
   );
-  const day = (today.getDay() + 6) % 7;
-  today.setDate(today.getDate() - day + offsetWeeks * 7);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
 }
 
 /** The signed-in student's exam seats and this week's classes from published documents. */
@@ -28,7 +71,12 @@ export function MySchedule() {
   async function load() {
     setError("");
     try {
-      setData(await api(`my-schedule?week=${monday(week)}`, scheduleSchema));
+      setData(
+        await api(
+          `my-schedule?week=${addDays(mondayOf(collegeToday()), week * 7)}`,
+          scheduleSchema,
+        ),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load.");
     }
@@ -38,11 +86,6 @@ export function MySchedule() {
   }, [week]);
   if (error) return <LoadError message={error} retry={() => void load()} />;
   if (!data) return <p role="status">Loading your schedule…</p>;
-  const days = new Map<string, Schedule["classes"]["sessions"]>();
-  for (const s of data.classes.sessions) {
-    const key = dayLabel(s.starts);
-    days.set(key, [...(days.get(key) ?? []), s]);
-  }
   return (
     <div className="stack my-schedule">
       {data.seats.length > 0 && (
@@ -88,31 +131,10 @@ export function MySchedule() {
             </button>
           </div>
         </div>
-        {!days.size ? (
+        {!data.classes.sessions.length ? (
           <p className="empty">No classes published for this week.</p>
         ) : (
-          [...days.entries()].map(([day, sessions]) => (
-            <div key={day} className="my-day">
-              <h3>{day}</h3>
-              <ul>
-                {sessions.map((s) => (
-                  <li key={s.id}>
-                    <span className="my-time">
-                      {clockLabel(s.starts)}–{clockLabel(s.ends)}
-                    </span>
-                    <strong>
-                      {s.subject} {s.kind}
-                    </strong>
-                    <span>
-                      {s.rooms.length
-                        ? `Room ${s.rooms.join(", ")}`
-                        : "Room to be announced"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
+          <ClassDays sessions={data.classes.sessions} />
         )}
       </section>
     </div>
