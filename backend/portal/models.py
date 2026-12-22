@@ -284,6 +284,11 @@ class Audit(models.Model):
 class RosterOperation(models.Model):
     id = models.UUIDField(primary_key=True)
     actor = models.ForeignKey(USER, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=10, choices=[(x, x) for x in ["move", "year", "undo"]], default="move")
+    reason = models.CharField(max_length=500, blank=True)
+    undoes = models.ForeignKey(
+        "self", null=True, blank=True, related_name="undone_by", on_delete=models.PROTECT
+    )
     payload = models.JSONField()
     confirmed = models.BooleanField(default=False)
     created = models.DateTimeField(default=timezone.now)

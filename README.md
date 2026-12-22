@@ -82,9 +82,11 @@ Use HTTPS for phone and production testing. Loopback addresses such as `127.0.0.
 
 Open **Academic administration** as the owner or an authorized user. Create academic periods, their batches, admission cohorts, subjects and offerings. Creating an offering enrols its matching current and scheduled students. Add Student accounts with a college email. Students use Google to sign in.
 
-Individual changes follow **student → academic period → study year → batch**. Batch choices are filtered by the selected academic period and study year. Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the common start date. Staff can filter by admission year or current batch and schedule a later date when needed. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
+**Batches** lists each batch with its students and lab groups. Tick students and choose **Move…**. A move within a study year needs a batch, a lab group if the batch has them, and a reason. Changing one student's year, or recording a repeat, leave, deferral, withdrawal or graduation, shows a warning and asks again. **Recent moves** undoes a move until 14 days after it takes effect; earlier records are kept.
 
-Use **Scheduled changes** to replace or cancel a pending roster placement. Record a reason and review the correction. Replacements retain the effective time; changing the date uses cancellation followed by a new individual change. Cancelled schedules remain visible in membership history. Changes that have taken effect cannot be edited, and later dependent schedules must be corrected first.
+Annual rollover suggests advancement by one study year and a matching batch name. Set repeat-year, changed-batch, leave or graduation exceptions, review the plan, then schedule it once. Placements switch at midnight in `ACADEMIC_TIME_ZONE` on the common start date. Staff can filter by admission year or current batch and schedule a later date when needed. Existing scheduled changes are excluded and missing destinations require a choice. This application does not infer exam results.
+
+Use **Batches → Scheduled changes** to replace or cancel a planned rollover placement, with a reason. Replacements keep the effective time. Cancelled schedules remain visible in membership history.
 
 For a college without demo data, run the empty-college setup in [Operations](docs/OPERATIONS.md#initialize-an-empty-college). CSV import, staff-account onboarding and recovery are available under Onboarding. Configure Google sign-in and account mail before a student pilot.
 
@@ -140,7 +142,7 @@ backend/config/               Django settings and URL entry point
 backend/portal/models.py      Database records and constraints
 backend/portal/access.py      Permission resolution and delegation guards
 backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
-backend/portal/roster.py      Annual rollover planning and scheduled membership changes
+backend/portal/roster.py      Student moves, undo, annual rollover and scheduled changes
 backend/portal/academic.py    Academic setup, student provisioning and enrolments
 backend/portal/student_groups.py  Roster previews, group setup and minor allocation
 backend/portal/onboarding.py      Management accounts and invitations

@@ -97,7 +97,7 @@ class PortalTests(TestCase):
         policy = next(p for p in result if p["kind"] == "policy")
         self.assertEqual(policy["number"], 2)
         self.assertNotIn("recipients", policy)
-        self.assertEqual(c.get("/api/roster").status_code, 403)
+        self.assertEqual(c.get("/api/roster/batches").status_code, 403)
         self.assertEqual(c.get("/api/forms").status_code, 403)
 
     def test_noticeboard_projects_published_exam_and_policy_without_duplicate_delivery(self):

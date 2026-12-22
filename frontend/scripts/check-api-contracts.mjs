@@ -106,6 +106,23 @@ await request("onboarding", onboarding.onboardingSchema);
 await request("google/status", meetings.googleStatusSchema);
 await request("meetings", meetings.meetingsSchema);
 await request("roster/scheduled", academic.scheduledSchema);
+const batches = await request("roster/batches", academic.batchDirectorySchema);
+for (const batch of batches.batches)
+  await request(
+    "roster/students?batch=" + batch.id,
+    academic.batchStudentsSchema,
+  );
+await request("roster/students?unplaced=1", academic.batchStudentsSchema);
+const found = await request(
+  "roster/students?q=a",
+  academic.batchStudentsSchema,
+);
+if (found.students[0])
+  await request("roster/move-check", academic.moveCheckSchema, {
+    students: [found.students[0].id],
+    status: "withdraw",
+  });
+await request("roster/moves", academic.recentMovesSchema);
 const controls = await request("management", management.managementSchema);
 const reports = await request("reports", management.reportsSchema);
 const people = new Set();
@@ -177,5 +194,5 @@ await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
+  "Live HTTP contracts passed: session, current posts, policy histories, workspace, academics, batches, move checks, recent moves, scheduled progression, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports and calendar status.",
 );
