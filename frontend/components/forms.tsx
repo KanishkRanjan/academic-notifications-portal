@@ -190,7 +190,8 @@ export function ResponseForm({
     <section className="form-response">
       <h1>{form.title}</h1>
       <p className="muted">
-        {form.audience} · Closes {dateLabel(form.deadline)}
+        {form.audience} · {closed ? "Closed" : "Closes"}{" "}
+        {dateLabel(form.deadline)}
       </p>
       {receipt ? (
         <div className="success">

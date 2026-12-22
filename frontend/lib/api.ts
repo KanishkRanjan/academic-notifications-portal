@@ -59,6 +59,14 @@ export const postRequestSchema = z.object({
     .nullable(),
 });
 export type PostRequest = z.infer<typeof postRequestSchema>;
+/** What each kind of post is called wherever it is named: badges, page titles and the overview. */
+export const POST_KINDS = {
+  general: "Announcement",
+  subject: "Subject update",
+  exam: "Exam notice",
+  policy: "Policy",
+  timetable: "Class card",
+};
 /** The same requests as staff write them. */
 export const requestFieldsSchema = z.object({
   acknowledgement: z.boolean(),
@@ -202,13 +210,22 @@ export class ApiError extends Error {
     super(message);
   }
 }
-function apiError(raw: unknown, fallback: string) {
+function apiError(raw: unknown, fallback: string, status?: number) {
   const parsed = z
     .object({
       detail: z.union([z.string(), z.array(z.string())]),
       fields: z.record(z.string(), z.array(z.string())).optional(),
     })
     .safeParse(raw);
+  // Django's own words for a missing item name its model or only say "Not permitted."
+  if (
+    parsed.success &&
+    (/matches the given query/.test(String(parsed.data.detail)) ||
+      (status === 404 && String(parsed.data.detail) === "Not permitted."))
+  )
+    return new ApiError(
+      "This is not available. It may have been removed, or you may not have access to it.",
+    );
   return parsed.success
     ? new ApiError(String(parsed.data.detail), parsed.data.fields)
     : new ApiError(fallback);
@@ -234,7 +251,8 @@ export async function api<T>(
     );
   });
   const raw: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw apiError(raw, "The request could not be completed.");
+  if (!response.ok)
+    throw apiError(raw, "The request could not be completed.", response.status);
   const parsed = schema.safeParse(raw);
   if (!parsed.success)
     throw new Error(

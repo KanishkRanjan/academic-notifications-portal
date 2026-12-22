@@ -60,9 +60,7 @@ export function RecoveryDialog({
         <KeyRound />
       </span>
       <h2 id="recovery-heading">
-        {mode.kind === "request"
-          ? "Get a password link."
-          : "Set your campus password."}
+        {mode.kind === "request" ? "Get a password link" : "Set your password"}
       </h2>
       {mode.kind === "reset" && valid !== true ? (
         <>
@@ -126,7 +124,7 @@ export function RecoveryDialog({
         >
           {mode.kind === "request" ? (
             <>
-              <p>
+              <p className="muted">
                 Enter your college email address. Your password stays unchanged
                 until you use a valid link.
               </p>
@@ -146,7 +144,7 @@ export function RecoveryDialog({
             </>
           ) : (
             <>
-              <p>
+              <p className="muted">
                 Invitation and recovery links expire and can be used once. Use a
                 password of at least 12 characters.
               </p>

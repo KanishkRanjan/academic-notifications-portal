@@ -67,6 +67,7 @@ import {
   type PortalForm,
   type Poll,
   dateLabel,
+  POST_KINDS,
 } from "../lib/api";
 import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
@@ -109,12 +110,21 @@ const navigation = [
   { id: "polls", label: "Polls", icon: Vote },
   { id: "meetings", label: "Meetings", icon: CalendarDays },
 ] satisfies { id: View; label: string; icon: typeof Bell }[];
-const kindLabel: Record<string, string> = {
-  general: "General",
-  subject: "Academics",
-  exam: "Examinations",
-  policy: "Policy",
-  timetable: "Class card",
+const kindLabel: Record<string, string> = POST_KINDS;
+const SIGN_IN_REASON: Partial<Record<View, string>> = {
+  timetable: "Sign in to see the timetable for your batch.",
+  forms: "Sign in to see the forms you are asked to fill in.",
+  polls: "Sign in to vote in polls.",
+  meetings: "Sign in to see your meetings.",
+  inbox: "Sign in to see your notifications.",
+  preferences: "Sign in to choose which notifications you get.",
+};
+const FEED_HELP: Partial<Record<View, string>> = {
+  general: "News and notices from your college.",
+  subject: "Notices about your college's subjects.",
+  exam: "Exam dates, syllabus and changes.",
+  policy: "College policies and their earlier versions.",
+  inbox: "Notifications sent to you. What you still have to do comes first.",
 };
 function takeRecoveryLink(): RecoveryMode | null {
   const params = new URLSearchParams(window.location.hash.slice(1));
@@ -143,6 +153,7 @@ export default function Portal() {
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
+  const [personalLoaded, setPersonalLoaded] = useState(false);
   const { pathname, params } = usePortalLocation();
   const view = portalView(pathname, params);
   const postId = routeId(params, "post");
@@ -210,10 +221,12 @@ export default function Portal() {
       setInbox(i);
       setForms(f);
       setPolls(p);
+      setPersonalLoaded(true);
     } else {
       setInbox([]);
       setForms([]);
       setPolls([]);
+      setPersonalLoaded(false);
     }
   }, []);
   useEffect(() => {
@@ -461,9 +474,7 @@ export default function Portal() {
       ),
     ) ?? false;
   const pageTitle = detail
-    ? detail.kind === "timetable"
-      ? "Class card"
-      : "Announcement"
+    ? kindLabel[detail.kind]
     : (navigation.find((n) => n.id === view)?.label ??
       extraTitles[view] ??
       "Campus");
@@ -802,27 +813,22 @@ export default function Portal() {
               }}
             />
           ) : privateView && !session?.user ? (
-            <div className="sign-in-state panel">
-              <span className="large-icon">
-                <LogIn />
-              </span>
-              <h1>
-                {view === "timetable"
-                  ? "Your class card"
-                  : "Make it your campus."}
-              </h1>
-              <p>
-                {view === "timetable"
-                  ? "Sign in to see the timetable for your batch."
-                  : "Sign in to respond to forms, vote in polls, and keep track of your notifications."}
-              </p>
-              <button
-                className="button primary"
-                onClick={() => setLoginOpen(true)}
-              >
-                Sign in
-              </button>
-            </div>
+            <>
+              <PageHeading title={pageTitle} />
+              <div className="empty panel">
+                <LogIn aria-hidden="true" />
+                <p>
+                  {SIGN_IN_REASON[view] ??
+                    "Sign in with a staff account to open this page."}
+                </p>
+                <button
+                  className="button primary"
+                  onClick={() => setLoginOpen(true)}
+                >
+                  Sign in
+                </button>
+              </div>
+            </>
           ) : (
             <>
               {view === "overview" ? (
@@ -840,13 +846,7 @@ export default function Portal() {
                 ) ? (
                 <PageHeading
                   title={pageTitle}
-                  help={
-                    view === "policy"
-                      ? "Browse college policies and their publication history."
-                      : view === "inbox"
-                        ? "Notifications addressed to you. What you still have to do comes first."
-                        : "Search published updates or filter by audience."
-                  }
+                  help={FEED_HELP[view]}
                   actions={
                     view === "policy" && <SavePolicyLibrary offline={offline} />
                   }
@@ -872,35 +872,24 @@ export default function Portal() {
                 view,
               ) && (
                 <section aria-labelledby="updates-heading">
-                  <div className="section-heading">
-                    <div>
+                  {view === "policy" ? (
+                    <div className="section-heading">
                       <h2 id="updates-heading">
-                        {view === "inbox"
-                          ? "Your notifications"
-                          : view === "policy"
-                            ? (policyCategory?.label ??
-                              (policyCategoryId
-                                ? "Category unavailable"
-                                : "All policies"))
-                            : view === "exam"
-                              ? "Exam notices"
-                              : "Browse updates"}
+                        {policyCategory?.label ??
+                          (policyCategoryId
+                            ? "Category unavailable"
+                            : "All policies")}
                       </h2>
-                      {view === "policy" && (
-                        <p className="muted small">Current versions</p>
-                      )}
+                      <span className="count-label">
+                        {filtered.length}{" "}
+                        {filtered.length === 1 ? "policy" : "policies"}
+                      </span>
                     </div>
-                    <span className="count-label">
-                      {filtered.length}{" "}
-                      {view === "policy"
-                        ? filtered.length === 1
-                          ? "policy"
-                          : "policies"
-                        : filtered.length === 1
-                          ? "update"
-                          : "updates"}
-                    </span>
-                  </div>
+                  ) : (
+                    <h2 id="updates-heading" className="visually-hidden">
+                      {pageTitle}
+                    </h2>
+                  )}
                   {(!policyCategoryId || feedPosts.length > 0) && (
                     <UpdateFilters
                       key={view}
@@ -910,6 +899,13 @@ export default function Portal() {
                       kind={view}
                     />
                   )}
+                  {view !== "policy" &&
+                    filtered.length > 0 &&
+                    filtered.length < feedPosts.length && (
+                      <p role="status" className="count-label">
+                        {filtered.length} of {feedPosts.length} updates
+                      </p>
+                    )}
                   <div className="feed-list">
                     {filtered.map((post, index) => {
                       const postedDay = dateLabel(
@@ -958,7 +954,6 @@ export default function Portal() {
                           ) : (
                             <PostCard
                               post={post}
-                              collegeWide={collegeWide}
                               open={() => openPost(post.id)}
                             />
                           )}
@@ -990,7 +985,7 @@ export default function Portal() {
                           )}
                         </div>
                       )}
-                    {view === "inbox" && !inbox.length && (
+                    {view === "inbox" && personalLoaded && !inbox.length && (
                       <div className="empty">
                         <Inbox />
                         <h3>You’re all caught up</h3>
@@ -1022,6 +1017,7 @@ export default function Portal() {
                       className="text-button back"
                       onClick={() => returnToPortalList("/forms")}
                     >
+                      <ArrowLeft size={17} aria-hidden="true" />
                       Back to forms
                     </button>
                     <ResponseForm
@@ -1050,6 +1046,7 @@ export default function Portal() {
                         Create a form
                       </button>
                     )}
+                    <h2 className="visually-hidden">Your forms</h2>
                     <div className="content-grid">
                       {forms.map((f) => (
                         <button
@@ -1067,23 +1064,31 @@ export default function Portal() {
                             <FileText />
                           </span>
                           <span
-                            className={`badge ${f.submitted ? "green" : "purple"}`}
+                            className={`badge ${f.submitted ? "green" : hasPassed(f.deadline) ? "" : "purple"}`}
                           >
-                            {f.submitted ? "Responded" : "Open form"}
+                            {f.submitted
+                              ? "Responded"
+                              : hasPassed(f.deadline)
+                                ? "Closed"
+                                : "Open form"}
                           </span>
                           <h3>{f.title}</h3>
                           <p>{f.audience}</p>
                           <div className="card-bottom">
-                            <span>Closes {dateLabel(f.deadline)}</span>
+                            <span>
+                              {hasPassed(f.deadline) ? "Closed" : "Closes"}{" "}
+                              {dateLabel(f.deadline)}
+                            </span>
                             <ChevronRight size={17} />
                           </div>
                         </button>
                       ))}
                     </div>
-                    {!forms.length && (
+                    {personalLoaded && !forms.length && (
                       <div className="empty">
                         <FileText />
                         <h3>No forms for you right now</h3>
+                        <p>Forms your college sends you appear here.</p>
                       </div>
                     )}
                   </>
@@ -1100,6 +1105,7 @@ export default function Portal() {
                       created={() => void refresh()}
                     />
                   )}
+                  <h2 className="visually-hidden">Your polls</h2>
                   <div className="poll-grid">
                     {polls.map((p) => (
                       <PollCard
@@ -1109,6 +1115,13 @@ export default function Portal() {
                       />
                     ))}
                   </div>
+                  {personalLoaded && !polls.length && (
+                    <div className="empty">
+                      <Vote />
+                      <h3>No polls for you right now</h3>
+                      <p>Polls your college sends you appear here.</p>
+                    </div>
+                  )}
                 </>
               )}
               {view === "workspace" && session && (
@@ -1333,7 +1346,9 @@ function AnnouncementRow({
               ))}
             </div>
           )}
-          <p className="announcement-summary">{post.summary}</p>
+          {post.summary.trim() !== post.title.trim() && (
+            <p className="announcement-summary">{post.summary}</p>
+          )}
         </div>
         {(post.deadline || post.announcement_notice) && (
           <div className="announcement-dates">
@@ -1365,16 +1380,7 @@ function AnnouncementRow({
   );
 }
 
-function PostCard({
-  post,
-  collegeWide = false,
-  open,
-}: {
-  post: Post;
-  collegeWide?: boolean;
-  open: () => void;
-}) {
-  const announcement = post.kind === "general";
+function PostCard({ post, open }: { post: Post; open: () => void }) {
   const Icon =
     post.kind === "policy"
       ? ShieldCheck
@@ -1382,72 +1388,47 @@ function PostCard({
         ? GraduationCap
         : post.kind === "subject"
           ? BookOpen
-          : CalendarDays;
-  const date = (
-    <time dateTime={post.effective_at}>{dateLabel(post.effective_at)}</time>
-  );
-  const title = (
-    <a
-      className="post-title"
-      href={`/?post=${post.id}`}
-      onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-          return;
-        event.preventDefault();
-        open();
-      }}
-    >
-      {post.title}
-    </a>
-  );
-  const reminder = post.reminded_at && (
-    <span className="badge reminder-badge">Reminder</span>
-  );
-  const labels = (
-    <>
-      {post.topics.map((topic) => (
-        <span className="badge" key={topic.id}>
-          {topic.label}
-        </span>
-      ))}
-      {post.mandatory && (
-        <span className="mandatory-label">Required notification</span>
-      )}
-    </>
-  );
-  const showAudience = !announcement || !collegeWide;
-
+          : post.kind === "general"
+            ? Megaphone
+            : CalendarDays;
   return (
-    <article
-      className={announcement ? "post-card announcement-row" : "post-card"}
-    >
-      {!announcement && (
-        <div className={`post-symbol ${post.kind}`}>
-          <Icon size={21} aria-hidden="true" />
-        </div>
-      )}
+    <article className="post-card">
+      <div className={`post-symbol ${post.kind}`}>
+        <Icon size={21} aria-hidden="true" />
+      </div>
       <div className="post-content">
-        {announcement ? (
-          <>
-            {reminder}
-            <div className="announcement-row-heading">
-              {title}
-              {date}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="post-meta">
-              <span className={`badge ${post.kind}`}>
-                {kindLabel[post.kind]}
-              </span>
-              {reminder}
-              {labels}
-              {date}
-            </div>
-            {title}
-          </>
-        )}
+        <div className="post-meta">
+          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
+          {post.reminded_at && <span className="badge">Reminder</span>}
+          {post.topics.map((topic) => (
+            <span className="badge" key={topic.id}>
+              {topic.label}
+            </span>
+          ))}
+          {post.mandatory && (
+            <span className="mandatory-label">Required notification</span>
+          )}
+          <time dateTime={post.effective_at}>
+            {dateLabel(post.effective_at)}
+          </time>
+        </div>
+        <a
+          className="post-title"
+          href={`/?post=${post.id}`}
+          onClick={(event) => {
+            if (
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            open();
+          }}
+        >
+          {post.title}
+        </a>
         {post.reminder_note && (
           <p className="reminder-note">Note from staff: {post.reminder_note}</p>
         )}
@@ -1455,24 +1436,15 @@ function PostCard({
           {post.body.slice(0, 150)}
           {post.body.length > 150 ? "…" : ""}
         </p>
-        {(showAudience ||
-          post.requests.length > 0 ||
-          (announcement && (post.topics.length > 0 || post.mandatory))) && (
-          <div className="post-foot">
-            {announcement && labels}
-            {showAudience && (
-              <span>
-                {!announcement && <Users size={13} aria-hidden="true" />}
-                {post.audience}
-              </span>
-            )}
-            <RequestBadge post={post} />
-          </div>
-        )}
+        <div className="post-foot">
+          <span>
+            <Users size={13} aria-hidden="true" />
+            {post.audience}
+          </span>
+          <RequestBadge post={post} />
+        </div>
       </div>
-      {!announcement && (
-        <ChevronRight className="post-open" size={20} aria-hidden="true" />
-      )}
+      <ChevronRight className="post-open" size={20} aria-hidden="true" />
     </article>
   );
 }
@@ -1759,10 +1731,10 @@ function LoginDialog({
         height={42}
         alt="Newton School of Technology"
       />
-      <h2 id="login-heading">Welcome to your campus.</h2>
+      <h2 id="login-heading">Sign in</h2>
       <p className="muted">
-        Students use their college Google account. Management users can use
-        Google or their permitted management credentials.
+        Students use their college Google account. Staff can use Google or a
+        username and password.
       </p>
       <button
         className="button primary full-width"
@@ -1791,12 +1763,10 @@ function LoginDialog({
         Sign in with Google
       </button>
       {!googleEnabled && (
-        <p className="fine-print">
-          Student Google sign-in is unavailable on this installation.
-        </p>
+        <p className="fine-print">Google sign-in has not been set up yet.</p>
       )}
       <form
-        aria-label="Management sign-in"
+        aria-label="Staff sign-in"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
@@ -1812,7 +1782,7 @@ function LoginDialog({
         }}
       >
         <label className="field">
-          Management username
+          Staff username
           <input
             data-initial-focus=""
             autoComplete="username"
@@ -1837,19 +1807,20 @@ function LoginDialog({
           </p>
         )}
         <button disabled={busy} className="button primary full-width">
-          {busy ? "Signing in…" : "Sign in as management"}
+          {busy ? "Signing in…" : "Sign in as staff"}
         </button>
       </form>
       <button className="text-button" onClick={forgot}>
         Forgot password?
       </button>
       <p className="fine-print">
-        Accounts are provisioned by your college. Public announcements are
-        available without signing in.
+        Your college creates your account. Anyone can read announcements without
+        signing in.
       </p>
     </Dialog>
   );
 }
+const hasPassed = (deadline: string) => new Date(deadline) <= new Date();
 function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
   const [choice, setChoice] = useState<number | null>(null);
   const [message, setMessage] = useState("");
@@ -1858,6 +1829,7 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
     suppressed: boolean;
     counts: number[];
   } | null>(null);
+  const closed = hasPassed(poll.deadline);
   const card = useRef<HTMLElement>(null);
   // A post that asks for this poll links straight to it.
   useEffect(() => {
@@ -1880,7 +1852,9 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
             ? "Anonymous answers"
             : "Identified answers"}
         </span>
-        <span>{dateLabel(poll.deadline)}</span>
+        <span>
+          {closed ? "Closed" : "Closes"} {dateLabel(poll.deadline)}
+        </span>
       </div>
       <h3>{poll.title}</h3>
       <p className="muted small">
@@ -1897,7 +1871,7 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
             type="radio"
             name={`poll-${poll.id}`}
             checked={choice === i}
-            disabled={poll.voted}
+            disabled={poll.voted || closed}
             onChange={() => setChoice(i)}
           />
           <span>{option}</span>
@@ -1907,7 +1881,7 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
       <div className="poll-footer">
         <button
           className="button primary"
-          disabled={poll.voted || choice === null}
+          disabled={poll.voted || closed || choice === null}
           onClick={async () => {
             try {
               await api(`polls/${poll.id}/vote`, okSchema, { choice });
@@ -1923,6 +1897,8 @@ function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
               <Check size={15} />
               Voted
             </>
+          ) : closed ? (
+            "Poll closed"
           ) : (
             "Submit vote"
           )}

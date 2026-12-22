@@ -10,14 +10,24 @@ import {
   attendanceSchema,
 } from "../lib/meetings";
 import { moment } from "../lib/reports";
-import { PageHeading } from "./interaction";
+import { LoadError, PageHeading } from "./interaction";
 
+const MEETING_STATUS: Record<string, string> = {
+  unavailable: "Link not ready",
+  queued: "Being created",
+  running: "Being created",
+  uncertain: "Needs checking",
+  failed: "Could not be created",
+};
 type Mode = "link" | "create" | "associate";
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "The request failed.";
 
 export function Meetings({ session }: { session: Session }) {
-  const [meetings, setMeetings] = useState<z.infer<typeof meetingsSchema>>([]);
+  const [meetings, setMeetings] = useState<z.infer<
+    typeof meetingsSchema
+  > | null>(null);
+  const [failed, setFailed] = useState("");
   const [connection, setConnection] = useState<z.infer<
     typeof googleStatusSchema
   > | null>(null);
@@ -51,9 +61,11 @@ export function Meetings({ session }: { session: Session }) {
         ),
       );
   }
-  useEffect(() => {
-    void refresh().catch((e) => setMessage(errorText(e)));
-  }, []);
+  function load() {
+    setFailed("");
+    void refresh().catch((e) => setFailed(errorText(e)));
+  }
+  useEffect(load, []);
   async function action(work: () => Promise<void>) {
     setBusy(true);
     setMessage("");
@@ -92,11 +104,11 @@ export function Meetings({ session }: { session: Session }) {
     <section>
       <PageHeading
         title="Meetings"
-        help="Join links and attendance stay here. Google Meet hosts every call."
+        help="Your meetings and their links. Calls take place on Google Meet."
         actions={
           <button
             className="button"
-            disabled={busy}
+            disabled={busy || !meetings}
             onClick={() => void action(refresh)}
           >
             <RefreshCw size={16} aria-hidden="true" />
@@ -109,91 +121,33 @@ export function Meetings({ session }: { session: Session }) {
           {message}
         </p>
       )}
-      <div className="panel editor section-spaced">
-        <h2>Google connection</h2>
-        {!connection ? (
-          <p>Loading connection status…</p>
-        ) : (
-          <>
-            <p>
-              {connection.configured
-                ? "Google API configuration is available. Connecting requires Google consent and the verified email recorded on your college account."
-                : "Google API access is not configured. You can still share existing Meet links. Automatic creation and attendance import remain unavailable."}
-            </p>
-            <div className="meeting-actions">
-              <span className="badge purple">
-                {connection.identity_connected
-                  ? "Identity verified"
-                  : "Identity not connected"}
-              </span>
-              <span className="badge">
-                {connection.organizer_connected
-                  ? "Organizer connected"
-                  : "Organizer not connected"}
-              </span>
-            </div>
-            <div className="meeting-actions">
-              {!connection.identity_connected && (
-                <button
-                  className="button"
-                  disabled={busy || !connection.configured}
-                  onClick={() => void action(() => connect("identity"))}
-                >
-                  Verify my Google identity
-                </button>
-              )}
-              {connection.can_organize && (
-                <button
-                  className="button primary"
-                  disabled={busy || !connection.configured}
-                  onClick={() => void action(() => connect("organizer"))}
-                >
-                  {connection.organizer_connected
-                    ? "Reconnect organizer"
-                    : "Connect organizer"}
-                </button>
-              )}
-              {connection.organizer_connected && (
-                <button
-                  className="button"
-                  disabled={busy || !connection.configured}
-                  onClick={() =>
-                    void action(async () => {
-                      await api("google/disconnect", okSchema, {});
-                      await refresh();
-                      setMessage(
-                        "Organizer access revoked. Verified identity and imported records are retained.",
-                      );
-                    })
-                  }
-                >
-                  Revoke organizer access
-                </button>
-              )}
-            </div>
-            <p className="fine-print">
-              Verification links your Google identity for attendance matching.
-              It does not sign you into this portal or grant a role. Display
-              names never establish a match.
-            </p>
-          </>
-        )}
-      </div>
-      {!meetings.length && (
-        <div className="empty-state section-spaced">
+      {failed && !meetings && <LoadError message={failed} retry={load} />}
+      {!failed && !meetings && (
+        <p role="status" className="muted">
+          Loading your meetings…
+        </p>
+      )}
+      {meetings && <h2 className="visually-hidden">Your meetings</h2>}
+      {meetings?.length === 0 && (
+        <div className="empty">
           <CalendarDays />
-          <h3>No meetings to show yet.</h3>
-          <p>Meeting notices appear for your academic audience.</p>
+          <h3>No meetings right now</h3>
+          <p>Meetings your college sends you appear here.</p>
         </div>
       )}
-      <div className="content-grid section-spaced">
-        {meetings.map((m) => (
-          <article className="panel response-card" key={m.id}>
-            <span className="badge purple">{m.status}</span>
+      <div className="content-grid">
+        {meetings?.map((m) => (
+          <article className="panel meeting-card" key={m.id}>
+            <div className="post-meta">
+              <span>{moment(m.starts)}</span>
+              {!m.joinable && (
+                <span className="badge">
+                  {MEETING_STATUS[m.status] ?? m.status}
+                </span>
+              )}
+            </div>
             <h3>{m.title}</h3>
-            <p>
-              {moment(m.starts)} · {m.audience}
-            </p>
+            <p>{m.audience}</p>
             {m.error && <p className="notice">{m.error}</p>}
             <div className="meeting-actions">
               <button
@@ -376,6 +330,83 @@ export function Meetings({ session }: { session: Session }) {
             </>
           )}
         </section>
+      )}
+      {connection && (
+        <div className="panel editor section-spaced">
+          <h2>Google connection</h2>
+          <p>
+            {connection.configured
+              ? connection.identity_connected
+                ? "Your attendance can be matched to your college Google account."
+                : "Connect your college Google account so that your attendance can be matched to you. Google asks for your permission first."
+              : connection.can_organize
+                ? "Google is not set up on this portal. You can still share existing Meet links, but not create meetings or import attendance."
+                : "Google is not set up on this portal yet, so there is nothing to connect."}
+          </p>
+          {connection.can_organize && connection.configured && (
+            <p>
+              Connecting as organizer also lets the portal create meetings and
+              import attendance through your Google account.
+            </p>
+          )}
+          <div className="meeting-actions">
+            <span className="badge purple">
+              {connection.identity_connected
+                ? "Your account is connected"
+                : "Your account is not connected"}
+            </span>
+            {(connection.can_organize || connection.organizer_connected) && (
+              <span className="badge">
+                {connection.organizer_connected
+                  ? "Organizer connected"
+                  : "Organizer not connected"}
+              </span>
+            )}
+          </div>
+          <div className="meeting-actions">
+            {!connection.identity_connected && (
+              <button
+                className="button"
+                disabled={busy || !connection.configured}
+                onClick={() => void action(() => connect("identity"))}
+              >
+                Verify my Google identity
+              </button>
+            )}
+            {connection.can_organize && (
+              <button
+                className="button primary"
+                disabled={busy || !connection.configured}
+                onClick={() => void action(() => connect("organizer"))}
+              >
+                {connection.organizer_connected
+                  ? "Reconnect organizer"
+                  : "Connect organizer"}
+              </button>
+            )}
+            {connection.organizer_connected && (
+              <button
+                className="button"
+                disabled={busy || !connection.configured}
+                onClick={() =>
+                  void action(async () => {
+                    await api("google/disconnect", okSchema, {});
+                    await refresh();
+                    setMessage(
+                      "Organizer access revoked. Verified identity and imported records are retained.",
+                    );
+                  })
+                }
+              >
+                Revoke organizer access
+              </button>
+            )}
+          </div>
+          <p className="fine-print">
+            Verifying your identity is used only to match your attendance. It
+            does not sign you in or change what you may do here.
+          </p>
+        </div>
       )}
       {!!areas.length && (
         <form

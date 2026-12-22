@@ -9,7 +9,13 @@ import {
   Users,
   Video,
 } from "lucide-react";
-import { api, dateLabel, type Post, type Session } from "../lib/api";
+import {
+  api,
+  dateLabel,
+  POST_KINDS,
+  type Post,
+  type Session,
+} from "../lib/api";
 import {
   portalPaths,
   workspacePath,
@@ -122,7 +128,7 @@ function summary(home: Home, now: number) {
             : "Nothing waiting for you",
         ]
       : []),
-    ...(missing?.length ? ["students are missing important posts"] : []),
+    ...(missing?.length ? ["some students are missing important posts"] : []),
   ].join(" · ");
 }
 
@@ -490,11 +496,7 @@ function MeetingRows({
 // --- staff --------------------------------------------------------------------------------------
 
 const KINDS = {
-  general: "Announcement",
-  subject: "Subject update",
-  exam: "Exam notice",
-  policy: "Policy",
-  timetable: "Timetable",
+  ...POST_KINDS,
   seating: "Seating plan",
   form: "Form",
   email: "",
