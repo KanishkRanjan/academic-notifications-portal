@@ -3,7 +3,9 @@ import tempfile
 from datetime import timedelta
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, Client, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.contrib.auth.models import User
 from portal.models import (
@@ -11,10 +13,13 @@ from portal.models import (
     Area,
     Assignment,
     Batch,
+    Category,
     ContentItem,
     DeliveryAttempt,
+    Form,
     FormVersion,
     IdentifiedAnswer,
+    LabGroup,
     Meeting,
     Membership,
     Outbox,
@@ -26,9 +31,12 @@ from portal.models import (
     Revision,
     Role,
     Scope,
+    StudyYear,
+    Subject,
     Submission,
+    Upload,
 )
-from portal import publishing, access, forms, polls, roster
+from portal import academic, publishing, access, forms, polls, roster
 from s3_test_support import mock_upload_bucket
 
 
@@ -1183,3 +1191,185 @@ class PortalTests(TestCase):
         self.area.refresh_from_db()
         self.assertFalse(self.area.synced)
         self.assertFalse(access.content_allowed(self.student, "write", self.area, "general"))
+
+
+@override_settings(DEBUG=True)
+class QueryCountTests(TestCase):
+    """Feeds, inbox, workspace and reports run as many queries for much content as for a little."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        cls.owner = User.objects.get(username="owner")
+        cls.publisher = User.objects.get(username="publisher")
+        cls.student = User.objects.get(username="student")
+        batch = Membership.objects.get(student__user=cls.student).batch
+        year = Scope.objects.get(year=batch.year, batch=None, offering=None)
+        cls.batch, cls.year = batch, year
+        # A role on one year has to compare its scope with every subject offering.
+        cls.writer = User.objects.create_user(username="year.writer", email="year.writer@example.invalid")
+        role = Role.objects.create(
+            name="Year writer", rank=1, capabilities=["content.write", "content.reports", "form.manage"]
+        )
+        Assignment.objects.create(
+            user=cls.writer, role=role, scope=year, assigned_by=cls.owner, reason="Synthetic"
+        )
+
+    def setUp(self):
+        self.serial = 0
+
+    def fill(self, rounds):
+        now = timezone.now()
+        subject_category = Category.objects.get(name="Academics")
+        for _ in range(rounds):
+            self.serial += 1
+            n = self.serial
+            offering = academic.create_offering(
+                self.owner,
+                {
+                    "subject": Subject.objects.create(code=f"QRY{n}", name=f"Query {n}"),
+                    "period": self.batch.period,
+                    "batches": [self.batch],
+                },
+            )
+            offered = Area.objects.get(scope__offering=offering, category=subject_category)
+            for kind, area in [
+                ("general", Area.objects.get(scope=self.year, category__name="General")),
+                ("exam", Area.objects.get(scope=self.year, category__name="Examinations")),
+                ("policy", Area.objects.get(scope_id=1, category__name="Policies")),
+                ("subject", offered),
+            ]:
+                item = ContentItem.objects.create(title=f"{kind} {n}", kind=kind, area=area)
+                for number, state, starts in [
+                    (1, "published", now - timedelta(hours=2)),
+                    (2, "published", now - timedelta(hours=1)),
+                    (3, "published", now + timedelta(days=1)),
+                    (4, "draft", now),
+                ]:
+                    revision = Revision.objects.create(
+                        item=item,
+                        number=number,
+                        title=f"{kind} {n} v{number}",
+                        body="Body",
+                        summary="Summary",
+                        state=state,
+                        author=self.publisher,
+                        acknowledgement=True,
+                        announce=state == "published",
+                        effective_at=starts,
+                        published_at=now if state == "published" else None,
+                    )
+                    Upload.objects.create(
+                        revision=revision,
+                        owner=self.owner,
+                        filename="a.pdf",
+                        mime="application/pdf",
+                        size=1,
+                        digest="0" * 64,
+                    )
+                    if state == "published":
+                        recipient = Recipient.objects.create(revision=revision, user=self.student)
+                        Outbox.objects.create(recipient=recipient, status="failed")
+            form = Form.objects.create(title=f"Form {n}", area=offered, author=self.owner)
+            version = FormVersion.objects.create(
+                form=form,
+                number=1,
+                title=form.title,
+                deadline=now + timedelta(days=1),
+                published=True,
+                schema={"fields": [{"id": "a", "label": "A", "type": "text", "required": True}]},
+            )
+            for person in (self.owner, self.publisher, self.writer):
+                submission = Submission.objects.create(version=version, user=person)
+                submission.revisions.create(data={"a": "Answer"})
+
+    def read(self, user, route):
+        client = Client()
+        if user:
+            client.force_login(user)
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get(f"/api/{route}")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        return len(queries), len(data) if isinstance(data, list) else sum(map(len, data.values()))
+
+    def test_query_counts_do_not_grow_with_content(self):
+        viewers = {
+            "public/posts": [None, self.student],
+            "public/announcements": [None, self.student],
+            "inbox": [self.student],
+            "workspace": [self.owner, self.publisher, self.writer],
+            "reports": [self.owner, self.publisher, self.writer],
+        }
+        pairs = [(user, route) for route, users in viewers.items() for user in users]
+        self.fill(2)
+        before = [self.read(*pair) for pair in pairs]
+        self.fill(5)
+        for (user, route), (queries, rows) in zip(pairs, before):
+            with self.subTest(route=route, user=str(user)):
+                now_queries, now_rows = self.read(user, route)
+                self.assertGreater(now_rows, rows)
+                self.assertEqual(now_queries, queries)
+
+    def test_batched_rows_match_single_rows_and_each_viewers_access(self):
+        self.fill(2)
+        workspace = self.client_get(self.writer, "workspace")
+        for row in workspace["published"] + workspace["drafts"]:
+            area = Area.objects.get(pk=row["area_id"])
+            self.assertTrue(access.content_allowed(self.writer, "write", area, row["kind"]))
+        self.assertNotIn("policy", {row["kind"] for row in workspace["published"]})
+        self.assertIn("subject", {row["kind"] for row in workspace["published"]})
+        exam = [r for r in workspace["published"] if r["title"] == "exam 1 v2"][0]
+        self.assertEqual([h["number"] for h in exam["history"]], [2, 1])
+        self.assertEqual((exam["historical"], len(exam["attachments"])), (False, 1))
+        later = [r for r in workspace["published"] if r["title"] == "exam 1 v3"][0]
+        self.assertEqual((later["upcoming"], later["current_revision"]), (True, exam["revision_id"]))
+
+        Recipient.objects.filter(revision_id=exam["revision_id"]).update(acknowledged_at=timezone.now())
+        report = {r["revision_id"]: r for r in self.client_get(self.writer, "reports")}
+        row = report[exam["revision_id"]]
+        counts = ["recipients", "opened", "acknowledged", "pending", "failed_email"]
+        self.assertEqual([row[k] for k in counts], [1, 0, 1, 0, 1])
+        self.assertEqual([report[later["revision_id"]][k] for k in counts], [1, 0, 0, 1, 1])
+        self.assertFalse(row["can_export"])
+        mine = {r["revision_id"]: r for r in self.client_get(self.student, "public/posts")}
+        guest = {r["revision_id"]: r for r in self.client_get(None, "public/posts")}
+        self.assertTrue(mine[exam["revision_id"]]["acknowledged"])
+        self.assertFalse(guest[exam["revision_id"]]["eligible"])
+
+    def client_get(self, user, route):
+        client = Client()
+        if user:
+            client.force_login(user)
+        return client.get(f"/api/{route}").json()
+
+    def test_batched_permissions_match_checking_each_scope_alone(self):
+        batch, period = self.batch, self.batch.period
+        other = Batch.objects.exclude(year=batch.year).first()
+        lab = LabGroup.objects.create(batch=batch, name="Resolver lab")
+        third = StudyYear.objects.get(number=3)
+        for index, taught in enumerate(
+            [
+                {"years": [batch.year]},
+                {"years": [batch.year, third]},
+                {"batches": [batch]},
+                {"labs": [lab]},
+                {"batches": [batch, other]},
+            ]
+        ):
+            subject = Subject.objects.create(code=f"RES{index}", name=f"Resolver {index}")
+            academic.create_offering(self.owner, {"subject": subject, "period": period, **taught})
+        Scope.objects.create(name="Period", period=period)
+        resolver = access.Resolver(self.writer)
+        scopes = list(Scope.objects.all())
+        for outer in scopes:
+            for inner in scopes:
+                with self.subTest(outer=outer.name, inner=inner.name):
+                    self.assertEqual(resolver.contains(outer, inner), access.contains(outer, inner))
+        for area in Area.objects.select_related("scope__batch"):
+            for user in (self.writer, self.publisher, self.owner, self.student):
+                for action in ("write", "reports", "export"):
+                    self.assertEqual(
+                        access.Resolver(user).content_allowed(action, area, "exam"),
+                        access.content_allowed(user, action, area, "exam"),
+                    )

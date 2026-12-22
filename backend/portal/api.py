@@ -4,7 +4,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
-from django.db.models import Q
+from django.db.models import prefetch_related_objects, Count, Prefetch, Q
 from django.http import Http404, HttpResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -46,12 +46,14 @@ from .models import (
     Scope,
     Category,
     ContentItem,
+    DocumentImport,
     Revision,
     Recipient,
     Preference,
     Form,
     FormVersion,
     Submission,
+    SubmissionRevision,
     Poll,
     Participation,
     Role,
@@ -115,13 +117,74 @@ def announcement_topics(request):
     return request._announcement_topics
 
 
+REVISION_FIELDS = (
+    "item__area__scope__batch",
+    "item__area__scope__offering",
+    "item__area__category",
+    "author",
+    "reminder_of",
+)
+
+
 def revision_data(revision, request, detail=False):
-    item = revision.item
-    record = (
-        Recipient.objects.filter(revision=revision, user_id=request.user.pk).first()
+    return revision_rows([revision], request, detail)[0]
+
+
+def revision_rows(revisions, request, detail=False):
+    """Response data for many revisions, with a fixed number of queries.
+
+    A notice from an imported document adds the signed-in recipient's own seat or classes.
+    """
+    revisions = list(revisions)
+    ids = [r.pk for r in revisions]
+    records = (
+        {r.revision_id: r for r in Recipient.objects.filter(user_id=request.user.pk, revision__in=ids)}
         if request.user.is_authenticated
-        else None
+        else {}
     )
+    imported = (
+        set(
+            DocumentImport.revisions.through.objects.filter(revision__in=records).values_list(
+                "revision_id", flat=True
+            )
+        )
+        if records
+        else set()
+    )
+    now, histories = timezone.now(), {}
+    if detail:
+        prefetch_related_objects(revisions, "attachments")
+        for version in (
+            Revision.objects.filter(
+                item__in={r.item_id for r in revisions}, state="published", effective_at__lte=now
+            )
+            .select_related("author")
+            .only(
+                "item_id",
+                "number",
+                "summary",
+                "effective_at",
+                "author__first_name",
+                "author__last_name",
+                "author__username",
+            )
+            .order_by("-number")
+        ):
+            histories.setdefault(version.item_id, []).append(version)
+    return [
+        _revision_row(
+            r,
+            request,
+            records.get(r.pk),
+            r.pk in imported,
+            (histories.get(r.item_id, []), now) if detail else None,
+        )
+        for r in revisions
+    ]
+
+
+def _revision_row(revision, request, record, imported, versions):
+    item = revision.item
     result = {
         "id": item.pk,
         "revision_id": revision.pk,
@@ -160,16 +223,17 @@ def revision_data(revision, request, detail=False):
         "state": revision.state,
         # The recipient's own seat or classes, never shown to anyone else.
         "personal": documents.personal_lines(revision, request.user)
-        if record and item.kind in {"exam", "timetable"}
+        if imported and item.kind in {"exam", "timetable"}
         else [],
     }
-    if detail:
-        current = publishing.operative(item)
+    if versions:
+        history, now = versions
+        current = max(history, key=lambda r: (r.effective_at, r.number), default=None)
         result.update(
             links=list(dict.fromkeys(revision.links)),
             current_revision=current.pk if current else None,
             historical=not current or current.pk != revision.pk,
-            upcoming=revision.state == "published" and revision.effective_at > timezone.now(),
+            upcoming=revision.state == "published" and revision.effective_at > now,
             history=[
                 {
                     "id": r.pk,
@@ -178,9 +242,7 @@ def revision_data(revision, request, detail=False):
                     "effective_at": r.effective_at.isoformat(),
                     "author": r.author.get_full_name() or r.author.username,
                 }
-                for r in item.revisions.filter(state="published", effective_at__lte=timezone.now()).order_by(
-                    "-number"
-                )
+                for r in history
             ],
             attachments=[
                 {"id": str(u.pk), "filename": u.filename, "mime": u.mime, "scan": u.scan}
@@ -203,8 +265,23 @@ def allowed_forms(request):
 
 
 def form_data(version, user):
-    submission = Submission.objects.filter(version=version, user=user).first()
-    revisions = list(submission.revisions.order_by("at", "pk")) if submission else []
+    return form_rows([version], user)[0]
+
+
+def form_rows(versions, user):
+    """Response data for many form versions, with this user's own submissions."""
+    versions = list(versions)
+    submissions = {
+        s.version_id: s
+        for s in Submission.objects.filter(version__in=versions, user=user).prefetch_related(
+            Prefetch("revisions", SubmissionRevision.objects.order_by("at", "pk"))
+        )
+    }
+    return [_form_row(v, submissions.get(v.pk)) for v in versions]
+
+
+def _form_row(version, submission):
+    revisions = list(submission.revisions.all()) if submission else []
     return {
         "id": version.form_id,
         "version_id": version.pk,
@@ -405,17 +482,13 @@ def handle(request, route):
             state="published",
             announce=True,
             item__kind__in=publishing.NOTICE_KINDS,
-        ).select_related("item__area__scope", "item__area__category", "author", "reminder_of")
-        entries = []
-        for revision in notices:
-            entry = revision_data(revision, request)
-            entry["body"] = revision.summary
+        ).select_related(*REVISION_FIELDS)
+        entries = revision_rows(notices, request)
+        for entry in entries:
+            entry["body"] = entry["summary"]
             entry["deadline"] = None
-            entries.append(entry)
-        for item in current_items().filter(kind="general"):
-            revision = publishing.operative(item)
-            if revision:
-                entries.append(revision_data(revision, request))
+        general = publishing.operative_revisions(current_items().filter(kind="general"))
+        entries += revision_rows(general.values(), request)
         return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
     if route == "public/audiences" and method == "GET":
         # Published posts already name their audience, so filtering by it is public too.
@@ -426,17 +499,17 @@ def handle(request, route):
         kind = request.query_params.get("kind", "")
         area = request.query_params.get("area", "")
         topics = set(request.query_params.getlist("topic"))
-        for item in current_items().exclude(kind="timetable"):
-            rev = publishing.operative(item)
+        for rev in publishing.operative_revisions(current_items().exclude(kind="timetable")).values():
             if (
-                rev
-                and (not kind or item.kind == kind)
-                and (not area or str(item.area_id) == area)
+                (not kind or rev.item.kind == kind)
+                and (not area or str(rev.item.area_id) == area)
                 and (not topics or not topics.isdisjoint(rev.topics))
                 and (not query or query in (rev.title + " " + rev.body).lower())
             ):
-                results.append(revision_data(rev, request))
-        return Response(sorted(results, key=lambda r: r["published_at"] or "", reverse=True))
+                results.append(rev)
+        return Response(
+            sorted(revision_rows(results, request), key=lambda r: r["published_at"] or "", reverse=True)
+        )
     parts = route.split("/")
     if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
         item = get_object_or_404(current_items(), pk=parts[2])
@@ -565,42 +638,47 @@ def handle(request, route):
     if len(parts) == 2 and parts[0] == "academic" and method == "POST":
         return academic_api.mutate(request, parts[1])
     if route == "workspace" and method == "GET":
-        revisions = [
-            revision_data(r, request, True)
-            for r in Revision.objects.select_related(
-                "item__area__scope", "item__area__category", "author"
-            ).exclude(state="published")
+        resolver = access.Resolver(request.user)
+        drafts = [
+            r
+            for r in Revision.objects.select_related(*REVISION_FIELDS)
+            .exclude(state="published")
+            .order_by("pk")
             if any(
-                access.content_allowed(request.user, action, r.item.area, r.item.kind)
+                resolver.content_allowed(action, r.item.area, r.item.kind)
                 for action in ["write", "review", "approve", "publish"]
             )
         ]
         versions = [
-            form_data(v, request.user)
-            for v in FormVersion.objects.select_related("form__area__scope")
-            if "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
+            v
+            for v in FormVersion.objects.select_related(
+                "form__area__scope__batch", "form__area__scope__offering"
+            ).order_by("pk")
+            if resolver.allows("form.manage", v.form.area)
         ]
-        published = []
-        for item in current_items():
-            if not access.content_allowed(request.user, "write", item.area, item.kind):
-                continue
-            if current := publishing.operative(item):
-                published.append(revision_data(current, request, True))
-            if item.kind in publishing.NOTICE_KINDS:
-                for revision in item.revisions.filter(
-                    announce=True, state="published", effective_at__gt=timezone.now()
-                ):
-                    published.append(revision_data(revision, request, True))
-        return Response({"drafts": revisions, "forms": versions, "published": published})
+        # Each item's operative revision, then its announced notices that take effect later.
+        upcoming = Revision.objects.filter(
+            item__in=current_items().filter(kind__in=publishing.NOTICE_KINDS),
+            announce=True,
+            state="published",
+            effective_at__gt=timezone.now(),
+        ).select_related(*REVISION_FIELDS)
+        published = [*publishing.operative_revisions(current_items()).values(), *upcoming.order_by("pk")]
+        published = [r for r in published if resolver.content_allowed("write", r.item.area, r.item.kind)]
+        published.sort(key=lambda r: r.item_id)
+        return Response(
+            {
+                "drafts": revision_rows(drafts, request, True),
+                "forms": form_rows(versions, request.user),
+                "published": revision_rows(published, request, True),
+            }
+        )
     if route == "class-cards" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
         if batch_id is None:
             return Response([])
-        cards = [
-            revision_data(revision, request)
-            for item in current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
-            if (revision := publishing.operative(item))
-        ]
+        items = current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
+        cards = revision_rows(publishing.operative_revisions(items).values(), request)
         return Response(sorted(cards, key=lambda card: card["effective_at"], reverse=True))
     if route == "inbox" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
@@ -608,18 +686,21 @@ def handle(request, route):
         if batch_id is not None:
             visibility |= Q(revision__item__area__scope__batch_id=batch_id)
         return Response(
-            [
-                revision_data(r.revision, request)
-                for r in Recipient.objects.filter(
-                    user=request.user,
-                    inbox=True,
-                    revision__effective_at__lte=timezone.now(),
-                    revision__item__withdrawn=False,
-                )
-                .filter(visibility)
-                .select_related("revision__item__area__scope", "revision__item__area__category")
-                .order_by("-pk")
-            ]
+            revision_rows(
+                (
+                    r.revision
+                    for r in Recipient.objects.filter(
+                        user=request.user,
+                        inbox=True,
+                        revision__effective_at__lte=timezone.now(),
+                        revision__item__withdrawn=False,
+                    )
+                    .filter(visibility)
+                    .select_related(*(f"revision__{field}" for field in REVISION_FIELDS))
+                    .order_by("-pk")
+                ),
+                request,
+            )
         )
     if route == "preferences":
         if method == "GET":
@@ -988,27 +1069,46 @@ def handle(request, route):
             return Response(response)
     if route == "reports" and method == "GET":
         reports = []
-        for rev in Revision.objects.filter(state="published").select_related("item__area"):
-            if not access.content_allowed(request.user, "reports", rev.item.area, rev.item.kind):
-                continue
-            records = rev.recipients.all()
+        resolver = access.Resolver(request.user)
+        allowed = [
+            rev
+            for rev in Revision.objects.filter(state="published")
+            .select_related("item__area__scope__batch", "item__area__scope__offering")
+            .defer("body")
+            .order_by("pk")
+            if resolver.content_allowed("reports", rev.item.area, rev.item.kind)
+        ]
+        totals = {
+            row["revision"]: row
+            for row in Recipient.objects.filter(revision__in=allowed)
+            .values("revision")
+            .annotate(
+                recipients=Count("pk"),
+                opened=Count("opened_at"),
+                acknowledged=Count("acknowledged_at"),
+                pending=Count("pk", filter=Q(acknowledged_at=None, exempt_reason="")),
+            )
+        }
+        failed = dict(
+            Outbox.objects.filter(recipient__revision__in=allowed, status="failed")
+            .values_list("recipient__revision")
+            .annotate(Count("pk"))
+        )
+        for rev in allowed:
+            counts = totals.get(rev.pk, {})
             reports.append(
                 {
                     "revision_id": rev.pk,
                     "area_id": rev.item.area_id,
                     "acknowledgement": rev.acknowledgement,
-                    "can_export": access.content_allowed(
-                        request.user, "export", rev.item.area, rev.item.kind
-                    ),
+                    "can_export": resolver.content_allowed("export", rev.item.area, rev.item.kind),
                     "title": rev.title,
                     "number": rev.number,
-                    "recipients": records.count(),
-                    "opened": records.exclude(opened_at=None).count(),
-                    "acknowledged": records.exclude(acknowledged_at=None).count(),
-                    "pending": records.filter(acknowledged_at=None, exempt_reason="").count()
-                    if rev.acknowledgement
-                    else 0,
-                    "failed_email": Outbox.objects.filter(recipient__revision=rev, status="failed").count(),
+                    "recipients": counts.get("recipients", 0),
+                    "opened": counts.get("opened", 0),
+                    "acknowledged": counts.get("acknowledged", 0),
+                    "pending": counts.get("pending", 0) if rev.acknowledgement else 0,
+                    "failed_email": failed.get(rev.pk, 0),
                 }
             )
         return Response(reports)
