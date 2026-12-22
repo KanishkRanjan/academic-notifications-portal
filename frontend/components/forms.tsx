@@ -11,6 +11,12 @@ import {
   Type,
   ListChecks,
   Check,
+  AlignLeft,
+  CalendarDays,
+  CircleDot,
+  FileUp,
+  Hash,
+  SquareCheck,
 } from "lucide-react";
 import {
   insertNode,
@@ -43,6 +49,17 @@ const fieldLabels: Record<Field["type"], string> = {
   checkbox: "Confirmation",
   upload: "File upload",
 };
+const fieldIcons = {
+  text: Type,
+  textarea: AlignLeft,
+  number: Hash,
+  date: CalendarDays,
+  select: ChevronDown,
+  radio: CircleDot,
+  multi: ListChecks,
+  checkbox: SquareCheck,
+  upload: FileUp,
+} satisfies Record<Field["type"], typeof Type>;
 export function FormFields({
   fields,
   values,
@@ -407,20 +424,23 @@ export function FormBuilder({
           <aside className="panel toolbox">
             <h3>Add a field</h3>
             <p className="muted small">Choose a field to add to your form.</p>
-            {Object.entries(fieldLabels).map(([key, label]) => (
-              <button
-                className="tool"
-                key={key}
-                onClick={() => {
-                  const type = fieldType(key);
-                  add(type);
-                }}
-              >
-                <Type size={16} />
-                {label}
-                <Plus size={14} />
-              </button>
-            ))}
+            {Object.entries(fieldLabels).map(([key, label]) => {
+              const Icon = fieldIcons[fieldType(key)];
+              return (
+                <button
+                  className="tool"
+                  key={key}
+                  onClick={() => {
+                    const type = fieldType(key);
+                    add(type);
+                  }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  {label}
+                  <Plus size={14} />
+                </button>
+              );
+            })}
           </aside>
           <div className="builder-canvas">
             {fields.length === 0 ? (
@@ -510,7 +530,6 @@ export function FormBuilder({
                     />
                   </label>
                 )}
-                <p className="muted small">Field ID: {field.id}</p>
               </>
             ) : (
               <p className="muted">Select a field to edit it.</p>
@@ -525,7 +544,7 @@ export function FormBuilder({
       )}
       <div className="builder-footer">
         <p className="muted">
-          Versions are preserved. Publishing snapshots the audience.
+          Every version is kept. Publishing fixes who receives the form.
         </p>
         <button
           disabled={busy}

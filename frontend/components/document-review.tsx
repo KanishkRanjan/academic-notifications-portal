@@ -87,7 +87,7 @@ export function ScanState({ doc }: { doc: { status: string; error: string } }) {
     );
   if (doc.status === "failed")
     return (
-      <p className="notice" role="alert">
+      <p className="error" role="alert">
         {doc.error || "The document could not be read."}
       </p>
     );
@@ -273,16 +273,16 @@ export function ReasonDialog({
           />
         </label>
         {error && (
-          <p className="notice" role="alert">
+          <p className="error" role="alert">
             {error}
           </p>
         )}
-        <div className="document-publish-actions">
-          <button className="button primary" disabled={busy}>
-            {confirm}
-          </button>
+        <div className="dialog-actions">
           <button type="button" className="button" onClick={close}>
             Cancel
+          </button>
+          <button className="button primary" disabled={busy}>
+            {confirm}
           </button>
         </div>
       </form>

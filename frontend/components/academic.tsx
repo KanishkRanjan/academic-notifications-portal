@@ -2,7 +2,13 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { BookOpen, CalendarDays, Check, Plus, Users } from "lucide-react";
-import { api, contentAllowed, type Session } from "../lib/api";
+import {
+  api,
+  capital,
+  contentAllowed,
+  dateLabel,
+  type Session,
+} from "../lib/api";
 import {
   academicSchema,
   type AcademicData,
@@ -119,6 +125,12 @@ export function AcademicAdmin({
   return (
     <section>
       <PageHeading title="Academic administration" />
+      {!current && (
+        <p className="notice">
+          You do not have access to academic administration. Ask an
+          administrator for a role that includes it.
+        </p>
+      )}
       {current && (
         <SectionTabs
           label="Academic administration"
@@ -453,9 +465,9 @@ function AcademicStructure({
         aria-label="Batches and publishing"
         tabIndex={0}
       >
-        <h2>Batches & publishing</h2>
+        <h3>Batches & publishing</h3>
         <p className="muted small">Add a timetable for a batch.</p>
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Batch</th>
@@ -469,7 +481,7 @@ function AcademicStructure({
                 <td>
                   <strong>{b.label}</strong>
                 </td>
-                <td>
+                <td data-label="Publishing">
                   {b.area_count ? (
                     <span className="badge green">
                       <Check size={13} />
@@ -502,7 +514,7 @@ function AcademicStructure({
                     </button>
                   )}
                 </td>
-                <td>
+                <td data-label="Timetable">
                   {historyPeriod ? (
                     "—"
                   ) : (
@@ -529,8 +541,8 @@ function AcademicStructure({
         aria-label="Subject offerings"
         tabIndex={0}
       >
-        <h2>Subject offerings</h2>
-        <table>
+        <h3>Subject offerings</h3>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Subject</th>
@@ -548,9 +560,11 @@ function AcademicStructure({
                   </strong>
                   {data.subjects.find((s) => s.id === o.subject)?.name}
                 </td>
-                <td>{data.periods.find((p) => p.id === o.period)?.name}</td>
-                <td>{o.audience.join(", ")}</td>
-                {!historyPeriod && <td>{o.enrolled}</td>}
+                <td data-label="Period">
+                  {data.periods.find((p) => p.id === o.period)?.name}
+                </td>
+                <td data-label="Audience">{o.audience.join(", ")}</td>
+                {!historyPeriod && <td data-label="Enrolled">{o.enrolled}</td>}
               </tr>
             ))}
           </tbody>
@@ -608,7 +622,7 @@ function CollegeCalendar({
           These dates determine which period the portal uses for student setup,
           batches, and subject offerings.
         </p>
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Academic period</th>
@@ -623,9 +637,11 @@ function CollegeCalendar({
                 <td>
                   <strong>{period.name}</strong>
                 </td>
-                <td>{period.starts}</td>
-                <td>{period.ends}</td>
-                <td>
+                <td data-label="Starts">
+                  {dateLabel(`${period.starts}T00:00`)}
+                </td>
+                <td data-label="Ends">{dateLabel(`${period.ends}T00:00`)}</td>
+                <td data-label="Status">
                   {period.id === data.current_period_id
                     ? "Current"
                     : period.starts > data.calendar_date
@@ -900,7 +916,7 @@ function StudentAccounts({
         aria-label="Student accounts"
         tabIndex={0}
       >
-        <table>
+        <table className="stacked-table">
           <thead>
             <tr>
               <th>Student</th>
@@ -917,10 +933,10 @@ function StudentAccounts({
                   <small>{s.registration}</small>
                   <small>{s.email}</small>
                 </td>
-                <td>{s.cohort}</td>
-                <td>
+                <td data-label="Admission year">{s.cohort}</td>
+                <td data-label="Current batch">
                   {s.batch ?? "No current membership"}
-                  <small>{s.status}</small>
+                  {s.status && <small>{capital(s.status)}</small>}
                   <details className="membership-history">
                     <summary>Membership history</summary>
                     <ol>
@@ -935,7 +951,7 @@ function StudentAccounts({
                                 : m.ends && new Date(m.ends) <= new Date()
                                   ? "Previous"
                                   : "Current"}{" "}
-                            · {m.status}
+                            · {capital(m.status)}
                           </span>
                           <small>
                             {m.cancelled_at ? (
@@ -955,7 +971,7 @@ function StudentAccounts({
                     </ol>
                   </details>
                 </td>
-                <td>
+                <td data-label="Account">
                   <span className={`badge ${s.active ? "green" : "purple"}`}>
                     {s.active ? "Active" : "Inactive"}
                   </span>

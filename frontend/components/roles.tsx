@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { ApiError, api, dateLabel, okSchema } from "../lib/api";
+import { ApiError, api, capital, dateLabel, okSchema } from "../lib/api";
 import {
   auditSchema,
   explainSchema,
@@ -385,7 +385,7 @@ function RoleEditor({
           <h2>{role ? role.name : "New role"}</h2>
           <p className="muted small">
             {role
-              ? `${role.members} ${role.members === 1 ? "person" : "people"} · rank ${role.rank}`
+              ? `${role.members} ${role.members === 1 ? "person" : "people"}`
               : "Set a name and permissions, then save."}
           </p>
           {role && !role.can_edit && role.locked_reason && (
@@ -695,13 +695,17 @@ function PermissionEditor({
                           const key = contentKey(kind, action);
                           return (
                             <td key={action}>
-                              <input
-                                type="checkbox"
-                                aria-label={`${kindLabel}: ${actionLabel}`}
-                                checked={chosen.has(key)}
-                                disabled={!canToggle(key)}
-                                onChange={(e) => toggle(key, e.target.checked)}
-                              />
+                              <label className="tick-cell">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`${kindLabel}: ${actionLabel}`}
+                                  checked={chosen.has(key)}
+                                  disabled={!canToggle(key)}
+                                  onChange={(e) =>
+                                    toggle(key, e.target.checked)
+                                  }
+                                />
+                              </label>
                             </td>
                           );
                         })}
@@ -1004,7 +1008,7 @@ function AssignmentTable({
       aria-label="Role assignments"
       tabIndex={0}
     >
-      <table className="assignment-table">
+      <table className="assignment-table stacked-table">
         <thead>
           <tr>
             <th>Person</th>
@@ -1029,8 +1033,8 @@ function AssignmentTable({
                     <div className="muted small">{person.username}</div>
                   )}
                 </td>
-                {!hideRole && <td>{a.role}</td>}
-                <td>
+                {!hideRole && <td data-label="Role">{a.role}</td>}
+                <td data-label="Scope and dates">
                   {a.scope}
                   <div className="muted small nowrap">
                     {moment(a.starts, data.time_zone)}
@@ -1038,12 +1042,12 @@ function AssignmentTable({
                     {a.ends ? moment(a.ends, data.time_zone) : "no end"}
                   </div>
                 </td>
-                <td>
+                <td data-label="Status">
                   <span className={`status-pill ${a.status}`}>
                     {STATUS_LABELS[a.status]}
                   </span>
                 </td>
-                <td>
+                <td data-label="Assigned by">
                   <div className="small">{a.assigned_by}</div>
                   <div className="muted small">{a.reason}</div>
                 </td>
@@ -1199,7 +1203,7 @@ function CheckerTab({ data }: { data: RolesData }) {
 
   const stageTitles: Record<string, string> = {
     base: "1. Their roles in this scope",
-    baseline: "2. Signed-in baseline override",
+    baseline: "2. Override for everyone signed in",
     roles: "3. Role overrides",
     member: "4. Personal override",
   };
@@ -1343,6 +1347,67 @@ const ACTION_LABELS: Record<string, string> = {
   "overwrite.save": "Changed override",
   "area.sync": "Changed area sync",
   "accounts.domains": "Changed email domains",
+  "accounts.invite": "Sent an invitation",
+  "accounts.staff.create": "Created a staff account",
+  "accounts.staff.status": "Changed a staff account's status",
+  "account.password.change": "Changed their password",
+  "account.password.reset": "Reset their password",
+  "academic.batch.areas": "Enabled publishing for a batch",
+  "academic.batch.create": "Added a batch",
+  "academic.batch.update": "Changed a batch",
+  "academic.offering.create": "Added a subject offering",
+  "academic.period.create": "Added an academic period",
+  "academic.subject.create": "Added a subject",
+  "academic.year.create": "Added a study year",
+  "announcement.topic.create": "Added a category",
+  "announcement.topic.usage": "Changed where a category is used",
+  "document.upload": "Uploaded a sheet",
+  "document.type": "Started a timetable by hand",
+  "document.details": "Changed a sheet's details",
+  "document.edit": "Corrected a row",
+  "document.exclude": "Left out a row",
+  "document.include": "Included a row again",
+  "document.remove": "Removed a row",
+  "document.resolve": "Settled a check",
+  "document.publish": "Published a sheet",
+  "document.discard": "Discarded a sheet",
+  "document.withdraw": "Took down a sheet",
+  "form.version": "Saved a form version",
+  "google.connected": "Connected a Google account",
+  "google.disconnected": "Disconnected a Google account",
+  "meeting.created": "Created a meeting",
+  "meeting.job_queued": "Sent a request to Google Meet",
+  "notification.retry": "Retried an email",
+  "notification.rule": "Changed a notification rule",
+  "onboarding.groups.confirm": "Set up student groups",
+  "onboarding.minor.assign": "Assigned a minor",
+  "onboarding.minor.create": "Added a minor",
+  "onboarding.minor.groups.add": "Added minor groups",
+  "post.remind": "Sent reminders for a post",
+  "recipient.exempt": "Excused a student from a post",
+  "recipient.restore": "Stopped excusing a student from a post",
+  "report.export": "Downloaded a report",
+  "revision.create": "Saved a draft",
+  "revision.review": "Sent a draft for review",
+  "revision.approve": "Approved a draft",
+  "revision.publish": "Published an update",
+  "academic.batch.archive": "Archived a batch",
+  "academic.batch.delete": "Deleted a batch",
+  "student.activate": "Turned on a student's account",
+  "student.deactivate": "Turned off a student's account",
+  "roster.confirm": "Moved students",
+  "roster.undo": "Undid a move",
+  "roster.year.start": "Started a new year",
+  "roster.year.confirm": "Confirmed a new year",
+  "roster.year.discard": "Discarded a new year",
+  "student.create": "Added a student",
+  "student.recovery.issued": "Sent a sign-in recovery link",
+  "student.recovery.completed": "Recovered a student's sign-in",
+  "student.recovery.cancelled": "Cancelled a sign-in recovery",
+  "upload.detached": "Removed a file",
+  "upload.scan_bypassed": "Attached a file without a scan",
+  "upload.scan_result": "Recorded a file scan",
+  "upload.scan_retry": "Scanned a file again",
 };
 
 function ActivityTab({ data }: { data: RolesData }) {
@@ -1392,7 +1457,7 @@ function ActivityTab({ data }: { data: RolesData }) {
       aria-label="Activity log"
       tabIndex={0}
     >
-      <table className="assignment-table activity-table">
+      <table className="assignment-table activity-table stacked-table">
         <thead>
           <tr>
             <th>When</th>
@@ -1405,12 +1470,17 @@ function ActivityTab({ data }: { data: RolesData }) {
           {rows.map((row) => (
             <tr key={row.id}>
               <td className="nowrap">{moment(row.at)}</td>
-              <td>{row.actor}</td>
-              <td>
-                <div>{ACTION_LABELS[row.action] ?? row.action}</div>
+              <td data-label="Who">{row.actor}</td>
+              <td data-label="What">
+                <div>
+                  {ACTION_LABELS[row.action] ??
+                    capital(row.action.replaceAll(".", " "))}
+                </div>
                 <div className="muted small">{summary(row.details)}</div>
               </td>
-              <td className="small">{row.reason}</td>
+              <td data-label="Reason" className="small">
+                {row.reason}
+              </td>
             </tr>
           ))}
         </tbody>

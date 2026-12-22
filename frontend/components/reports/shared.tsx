@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ZodType } from "zod";
+import { ArrowLeft } from "lucide-react";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/academic";
 import {
@@ -307,7 +308,7 @@ export function DetailHeading({
   return (
     <header className="report-heading">
       <button type="button" className="text-button" onClick={close}>
-        ← {back}
+        <ArrowLeft size={16} aria-hidden="true" /> {back}
       </button>
       <h2 ref={heading} tabIndex={-1}>
         {title}

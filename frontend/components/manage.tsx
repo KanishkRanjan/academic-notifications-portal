@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { Plus, Save, Send, Check, Download, Menu, X } from "lucide-react";
+import { Plus, Save, Send, Check, Download, Tags, X } from "lucide-react";
 import {
   api,
   announcementTopicSchema,
@@ -16,6 +16,7 @@ import {
   type Session,
   type PortalForm,
   dateLabel,
+  capital,
 } from "../lib/api";
 
 import { AudiencePicker } from "./audience-picker";
@@ -230,6 +231,7 @@ export function Workspace({
   >({});
   const [loadError, setLoadError] = useState("");
   const [draftError, setDraftError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [saving, setSaving] = useState(false);
   const [selectedAttachment, setSelectedAttachment] = useState("");
   const [draftUploads, setDraftUploads] = useState<
@@ -297,6 +299,7 @@ export function Workspace({
     setSelectedAttachment("");
     setDraftError("");
     setMessage("");
+    setActionError("");
     setLoadedEditor(editorKey);
   }, [editorAllowed, editingPost, editorKey, loadedEditor, reminder]);
 
@@ -329,6 +332,8 @@ export function Workspace({
     void reload();
   }, []);
   async function transition(id: number, action: string) {
+    setMessage("");
+    setActionError("");
     try {
       await api(`revisions/${id}/${action}`, okSchema, {});
       if (action === "publish" && draftId === id)
@@ -337,7 +342,7 @@ export function Workspace({
       await refresh();
       changed();
     } catch (e) {
-      setMessage(errorText(e));
+      setActionError(errorText(e));
     }
   }
   function requestDraftAction(
@@ -423,7 +428,7 @@ export function Workspace({
                   setTopicManagerOpen(true);
                 }}
               >
-                <Menu size={20} aria-hidden="true" />
+                <Tags size={20} aria-hidden="true" />
               </button>
             )}
           </>
@@ -432,6 +437,11 @@ export function Workspace({
       {message && (
         <p role="status" className="notice">
           {message}
+        </p>
+      )}
+      {actionError && (
+        <p role="alert" className="error">
+          {actionError}
         </p>
       )}
       {loadError && (
@@ -597,7 +607,7 @@ export function Workspace({
                 {overrideError}
               </p>
             )}
-            <div className="draft-actions">
+            <div className="dialog-actions">
               <button
                 type="button"
                 className="button"
@@ -1041,7 +1051,11 @@ export function Workspace({
                       id={`workspace-draft-${r.revision_id}`}
                     >
                       <div>
-                        <span className="badge purple">{r.state}</span>
+                        <span className="badge purple">
+                          {r.state === "review"
+                            ? "In review"
+                            : capital(r.state)}
+                        </span>
                         <h3>{r.title}</h3>
                         <p className="muted small">
                           Post {r.id} · Version {r.number} · {r.audience} ·{" "}
@@ -1070,7 +1084,7 @@ export function Workspace({
                             }
                             onClick={() => requestDraftAction(r, "approve")}
                           >
-                            Approve exact revision
+                            Approve this version
                           </button>
                         )}
                         {(r.state === "approved" || r.kind !== "policy") && (
@@ -1139,9 +1153,11 @@ export function Workspace({
                             />
                             <span className="attachment-feedback" role="status">
                               {attachmentMessage ??
-                                (r.attachments.length === 1
-                                  ? "1 file attached"
-                                  : `${r.attachments.length} files attached`)}
+                                (r.attachments.length === 0
+                                  ? "No files attached"
+                                  : r.attachments.length === 1
+                                    ? "1 file attached"
+                                    : `${r.attachments.length} files attached`)}
                             </span>
                           </div>
                         )}
@@ -1180,7 +1196,7 @@ export function Workspace({
                         >
                           {draftId === r.revision_id
                             ? "Hide revision"
-                            : "Read this revision"}
+                            : "Read this version"}
                         </button>
                         {draftId === r.revision_id && (
                           <div>
@@ -1284,8 +1300,10 @@ export function Workspace({
                               await refresh();
                               changed();
                               setMessage("Form published.");
+                              setActionError("");
                             } catch (e) {
-                              setMessage(errorText(e));
+                              setMessage("");
+                              setActionError(errorText(e));
                             }
                           }}
                         >
@@ -1396,7 +1414,9 @@ export function Preferences({
       </div>
       {session.user?.category === "management" && (
         <p className="fine-print">
-          How this portal sends email: {session.integrations.email}.
+          {session.integrations.email.startsWith("local")
+            ? "Email is off on this portal: messages are saved to a folder instead of being sent."
+            : "Email is on. Check that a test message arrives before you rely on it."}
         </p>
       )}
       {message && (

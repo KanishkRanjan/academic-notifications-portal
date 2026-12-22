@@ -309,6 +309,9 @@ export async function postFiles<T>(
     );
   return parsed.data;
 }
+/** "draft" as "Draft", for status words that come from the database. */
+export const capital = (word: string) =>
+  word.charAt(0).toUpperCase() + word.slice(1).replaceAll("_", " ");
 export function dateLabel(value: string) {
   return new Date(value).toLocaleDateString("en-IN", {
     day: "numeric",

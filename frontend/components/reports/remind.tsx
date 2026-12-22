@@ -79,10 +79,7 @@ export function RemindDialog({
             {error}
           </p>
         )}
-        <div className="report-actions">
-          <button className="button primary" disabled={busy}>
-            {busy ? "Sending…" : `Remind ${plural(chosen.length, "student")}`}
-          </button>
+        <div className="dialog-actions">
           <button
             type="button"
             className="button"
@@ -90,6 +87,9 @@ export function RemindDialog({
             onClick={close}
           >
             Cancel
+          </button>
+          <button className="button primary" disabled={busy}>
+            {busy ? "Sending…" : `Remind ${plural(chosen.length, "student")}`}
           </button>
         </div>
       </form>

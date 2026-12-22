@@ -66,7 +66,7 @@ function FormList() {
             aria-label="Forms and polls"
             tabIndex={0}
           >
-            <table className="report-table">
+            <table className="report-table stacked-table">
               <thead>
                 <tr>
                   <th>Form or poll</th>
@@ -357,7 +357,7 @@ function FormBody({ data }: { data: FormReport }) {
           aria-label="Students"
           tabIndex={0}
         >
-          <table className="report-table">
+          <table className="report-table stacked-table">
             <thead>
               <tr>
                 <th>Student</th>
@@ -499,7 +499,7 @@ function PollBody({ data }: { data: PollReport }) {
           aria-label="Students"
           tabIndex={0}
         >
-          <table className="report-table">
+          <table className="report-table stacked-table">
             <thead>
               <tr>
                 <th>Student</th>

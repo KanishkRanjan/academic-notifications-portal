@@ -185,7 +185,7 @@ export function OpensChart({
         </p>
       )}
       <details>
-        <summary>Opens as a table</summary>
+        <summary>Show as a table</summary>
         <div
           className="table-wrap"
           role="region"

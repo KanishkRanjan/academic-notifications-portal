@@ -79,7 +79,7 @@ function PostList() {
             aria-label="Posts"
             tabIndex={0}
           >
-            <table className="report-table">
+            <table className="report-table stacked-table">
               <thead>
                 <tr>
                   <th>Post</th>
@@ -459,7 +459,7 @@ function PostStudents({
           aria-label="Students"
           tabIndex={0}
         >
-          <table className="report-table">
+          <table className="report-table stacked-table">
             <thead>
               <tr>
                 <th>Student</th>

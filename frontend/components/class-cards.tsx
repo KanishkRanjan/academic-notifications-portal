@@ -78,11 +78,11 @@ export function StaffClassCards({
     <section className="class-cards" aria-labelledby="class-cards-heading">
       <PageHeading
         id="class-cards-heading"
-        title="Class cards"
+        title="Class card"
         help="Every batch’s classes, by week or for one day."
       />
       <SectionTabs
-        label="Class cards"
+        label="Class card"
         items={[...views]}
         selected={view}
         onSelect={setView}
@@ -271,7 +271,7 @@ function Steps({
   next: () => void;
 }) {
   return (
-    <div className="document-publish-actions">
+    <div className="document-publish-actions week-moves">
       <button type="button" className="button" onClick={back}>
         Previous {unit}
       </button>
