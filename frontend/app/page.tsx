@@ -80,6 +80,7 @@ import { Reports } from "../components/reporting";
 import { AcademicAdmin } from "../components/academic";
 import { StaffClassCards } from "../components/class-cards";
 import { MySchedule } from "../components/my-schedule";
+import { Overview } from "../components/overview";
 import { PasswordDialog } from "../components/password";
 import {
   portalPaths,
@@ -821,93 +822,15 @@ export default function Portal() {
           ) : (
             <>
               {view === "overview" ? (
-                <>
-                  <div className="page-heading">
-                    <div>
-                      <h1>
-                        {session?.user
-                          ? `Welcome back, ${session.user.name.split(" ")[0]}.`
-                          : "Campus overview"}
-                      </h1>
-                    </div>
-                    <span className="date-chip">
-                      <CalendarDays size={16} />
-                      {new Date().toLocaleDateString("en-IN", {
-                        weekday: "short",
-                        day: "numeric",
-                        month: "short",
-                      })}
-                    </span>
-                  </div>
-                  <div className="quick-grid">
-                    <button
-                      className="quick-card"
-                      onClick={() => navigate("general")}
-                    >
-                      <span className="quick-icon">
-                        <Megaphone aria-hidden="true" />
-                      </span>
-                      <div>
-                        <strong>Announcements</strong>
-                        <small>Read the college noticeboard</small>
-                      </div>
-                      <ChevronRight size={18} aria-hidden="true" />
-                    </button>
-                    <button
-                      className="quick-card"
-                      onClick={() => navigate("timetable")}
-                    >
-                      <span className="quick-icon schedule">
-                        <CalendarDays />
-                      </span>
-                      <div>
-                        <strong>Your class card</strong>
-                        <small>Find your weekly schedule</small>
-                      </div>
-                      <ChevronRight size={18} />
-                    </button>
-                    <button
-                      className="quick-card"
-                      onClick={() =>
-                        navigate(pending.length ? "inbox" : "policy")
-                      }
-                    >
-                      <span className="quick-icon policies">
-                        <ShieldCheck />
-                      </span>
-                      <div>
-                        <strong>
-                          {pending.length
-                            ? `${pending.length} ${pending.length > 1 ? "posts need" : "post needs"} a response`
-                            : "College policies"}
-                        </strong>
-                        <small>
-                          {pending.length
-                            ? "Open your inbox"
-                            : "Browse current policies"}
-                        </small>
-                      </div>
-                      <ChevronRight size={18} />
-                    </button>
-                    <button
-                      className="quick-card"
-                      onClick={() => navigate("forms")}
-                    >
-                      <span className="quick-icon forms">
-                        <FileText />
-                      </span>
-                      <div>
-                        <strong>Forms & responses</strong>
-                        <small>
-                          {session?.user
-                            ? `${forms.filter((f) => !f.submitted).length} open requests`
-                            : "Sign in to view requests"}
-                        </small>
-                      </div>
-                      <ChevronRight size={18} />
-                    </button>
-                  </div>
-                </>
+                <Overview
+                  key={userId ?? "guest"}
+                  user={session?.user ?? null}
+                  posts={posts}
+                  categories={policyCategories}
+                  navigate={followNavigation}
+                  openPost={openPost}
+                  signIn={() => setLoginOpen(true)}
+                />
               ) : ["general", "subject", "exam", "policy", "inbox"].includes(
                   view,
                 ) ? (
@@ -1138,7 +1061,7 @@ export default function Portal() {
                             )
                           }
                         >
-                          <span className="quick-icon schedule">
+                          <span className="response-icon">
                             <FileText />
                           </span>
                           <span

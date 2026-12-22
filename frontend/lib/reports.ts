@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ZONE } from "./documents";
+import { collegeDaySchema, scheduleSchema, ZONE } from "./documents";
 
 const person = {
   user_id: z.number(),
@@ -370,6 +370,90 @@ export const REQUEST_NAMES: Record<
   form: { column: "Filled in the form", todo: "Form not filled in" },
   poll: { column: "Answered the poll", todo: "Poll not answered" },
 };
+
+// --- the overview -------------------------------------------------------------------------------
+
+const homeTask = z.object({
+  type: z.enum(["post", "form", "poll"]),
+  id: z.number(),
+  title: z.string(),
+  left: z.array(requestKind),
+  due: z.string().nullable(),
+});
+export type HomeTask = z.infer<typeof homeTask>;
+const homeNotice = z.object({
+  id: z.number(),
+  title: z.string(),
+  kind,
+  audience: z.string(),
+  at: z.string(),
+  unopened: z.boolean(),
+});
+export type HomeNotice = z.infer<typeof homeNotice>;
+const homeWaiting = z.object({
+  type: z.enum(["post", "form", "timetable", "seating", "email"]),
+  id: z.union([z.number(), z.string()]),
+  title: z.string(),
+  kind: z.enum([...kind.options, "form", "seating", "email"]),
+  step: z.enum([
+    "finish",
+    "open",
+    "approve",
+    "publish",
+    "check",
+    "fix",
+    "retry",
+  ]),
+  detail: z.string(),
+  count: z.number(),
+});
+export type HomeWaiting = z.infer<typeof homeWaiting>;
+const homeMeetings = z.array(
+  z.object({
+    id: z.number(),
+    title: z.string(),
+    starts: z.string(),
+    audience: z.string(),
+  }),
+);
+const collegeClasses = z.array(
+  collegeDaySchema.shape.sessions.element.omit({ overlaps: true }),
+);
+/** What Django lets this person see. A section their role does not allow is null. */
+export const homeSchema = z.object({
+  student: z
+    .object({
+      tasks: z.array(homeTask),
+      total: z.number(),
+      more: z.object({ post: z.number(), form: z.number(), poll: z.number() }),
+      notices: z.array(homeNotice),
+      classes: z.object({
+        date: z.string().nullable(),
+        sessions: scheduleSchema.shape.classes.shape.sessions,
+        covered: z.boolean(),
+      }),
+      seats: scheduleSchema.shape.seats,
+      meetings: homeMeetings,
+    })
+    .nullable(),
+  staff: z
+    .object({
+      waiting: z.array(homeWaiting).nullable(),
+      missing: z.array(postRowSchema).nullable(),
+      actions: z.array(
+        z.enum(["announcement", "form", "timetable", "batches", "meeting"]),
+      ),
+      today: z.object({
+        classes: z.number(),
+        now: collegeClasses,
+        next: collegeClasses,
+        missing: collegeDaySchema.shape.missing,
+        meetings: homeMeetings,
+      }),
+    })
+    .nullable(),
+});
+export type Home = z.infer<typeof homeSchema>;
 
 /** A moment in the college's time, such as "22 Dec, 14:05". */
 export function moment(value: string) {

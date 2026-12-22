@@ -128,13 +128,17 @@ class Viewer:
             )
         return self._areas
 
-    def require_any(self):
-        """Refuse people without a report permission anywhere, instead of showing them empty lists."""
-        if not any(
+    def may_report(self):
+        """Whether this person has a report permission anywhere."""
+        return any(
             self.resolver.content_allowed("reports", area, kind)
             for area in self.areas()
             for kind in access.CONTENT_KINDS
-        ):
+        )
+
+    def require_any(self):
+        """Refuse people without a report permission anywhere, instead of showing them empty lists."""
+        if not self.may_report():
             raise PermissionDenied("You do not have permission to see reports.")
 
     def batches(self, action, kind):
@@ -322,10 +326,19 @@ def _urgency(row):
     )
 
 
+def _attention(found):
+    return sorted((r for r in found if r["important"] and r["missing"]), key=_urgency)
+
+
+def urgent(viewer):
+    """This year's important posts with students missing, most urgent first."""
+    return _attention(_post_rows(viewer, *_matching(viewer, filters({}))))
+
+
 def overview(viewer, params):
     revisions, asks, rows = _matching(viewer, filters(params))
     found = _post_rows(viewer, revisions, asks, rows)
-    attention = sorted((r for r in found if r["important"] and r["missing"]), key=_urgency)
+    attention = _attention(found)
     by_batch = {row["batch"]: row for row in rows.order_by().values("batch").annotate(**counts())}
     named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
     behind = [row for row in _student_rows(rows) if row["todo"]]
