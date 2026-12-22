@@ -171,17 +171,6 @@ class Scope(models.Model):
     batch = models.ForeignKey(Batch, null=True, blank=True, on_delete=models.PROTECT)
     offering = models.ForeignKey(Offering, null=True, blank=True, on_delete=models.PROTECT)
 
-    def picker_path(self):
-        if self.batch_id:
-            return [f"Year {self.batch.year.number}", f"{self.batch.name} · {self.batch.period.name}"]
-        if self.year_id:
-            return [f"Year {self.year.number}"]
-        if self.offering_id:
-            return ["Subject offerings"]
-        if self.period_id:
-            return ["Academic periods", self.period.name]
-        return ["College-wide"]
-
     def __str__(self):
         return self.name
 

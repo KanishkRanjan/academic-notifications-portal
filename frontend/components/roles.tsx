@@ -21,6 +21,7 @@ import {
   type RolesData,
 } from "../lib/management";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
+import { ScopeSection, scopeNodes, type Place } from "./audience-picker";
 import { Picker, groupedOptions, singleValue } from "./picker";
 
 type Role = RolesData["roles"][number];
@@ -805,7 +806,7 @@ function AssignDialog({
 }) {
   const [user, setUser] = useState(0);
   const [roleId, setRoleId] = useState(role?.id ?? 0);
-  const [scope, setScope] = useState(data.scopes[0]?.id ?? 0);
+  const [scope, setScope] = useState(data.scope_tree[0]?.id ?? 0);
   const [starts, setStarts] = useState("");
   const [ends, setEnds] = useState("");
   const [reason, setReason] = useState("");
@@ -866,9 +867,7 @@ function AssignDialog({
         )}
         <Picker
           label="Scope"
-          nodes={groupedOptions(
-            data.scopes.map((s) => ({ id: s.id, label: s.name, path: s.path })),
-          )}
+          nodes={scopeNodes(data.scope_tree)}
           selected={singleValue(scope)}
           onChange={([id]) => setScope(Number(id))}
         />
@@ -1173,19 +1172,19 @@ function PeopleTab({
 function CheckerTab({ data }: { data: RolesData }) {
   const { label, byKey } = useCatalogue(data.catalogue);
   const [user, setUser] = useState(0);
-  const [area, setArea] = useState(0);
+  const [place, setPlace] = useState<Place>({ scope: 0, section: "" });
   const [focus, setFocus] = useState("");
   const [result, setResult] = useState<z.infer<typeof explainSchema> | null>(
     null,
   );
   const [error, setError] = useState("");
 
-  async function check(nextUser = user, nextArea = area) {
-    if (!nextUser || !nextArea) return;
+  async function check(nextUser = user, next = place) {
+    if (!nextUser || !next.scope || !next.section) return;
     try {
       setResult(
         await api(
-          `permissions?area=${nextArea}&user=${nextUser}`,
+          `permissions?scope=${next.scope}&section=${encodeURIComponent(next.section)}&user=${nextUser}`,
           explainSchema,
         ),
       );
@@ -1235,22 +1234,15 @@ function CheckerTab({ data }: { data: RolesData }) {
           selected={singleValue(user)}
           onChange={([id]) => {
             setUser(Number(id));
-            void check(Number(id), area);
+            void check(Number(id), place);
           }}
         />
-        <Picker
-          label="Area"
-          nodes={groupedOptions(
-            data.areas.map((a) => ({
-              id: a.id,
-              label: `${a.name} · ${a.scope}`,
-              path: [a.category],
-            })),
-          )}
-          selected={singleValue(area)}
-          onChange={([id]) => {
-            setArea(Number(id));
-            void check(user, Number(id));
+        <ScopeSection
+          tree={data.scope_tree}
+          value={place}
+          onChange={(next) => {
+            setPlace(next);
+            void check(user, next);
           }}
         />
         <label className="field">
@@ -1272,14 +1264,14 @@ function CheckerTab({ data }: { data: RolesData }) {
       )}
       {!result && !error && (
         <p className="muted">
-          Choose a person and an area to see how each step decides their
+          Choose a person and a scope to see how each step decides their
           permissions.
         </p>
       )}
       {result && (
         <div className="checker-result">
           <h3>
-            {result.person} in {result.area.name} · {result.area.scope}
+            {result.person} in {result.section} · {result.scope}
           </h3>
           {verdict && (
             <p className="notice" role="status">
@@ -1300,7 +1292,7 @@ function CheckerTab({ data }: { data: RolesData }) {
                     <p className="muted small">
                       {stage.roles?.length
                         ? `From ${stage.roles.join(", ")}: ${stage.permissions?.length ?? 0} permissions.`
-                        : "No role applies to this area's scope."}
+                        : "No role applies to this scope."}
                     </p>
                   ) : (
                     <p className="muted small">
@@ -1339,7 +1331,7 @@ function CheckerTab({ data }: { data: RolesData }) {
           )}
           <p className="muted small">
             {result.synced
-              ? `This area follows the ${result.area.category} category's overrides.`
+              ? `This area follows the ${result.section} category's overrides.`
               : "This area has its own overrides."}
           </p>
           <h4>Final permissions · {result.permissions.length}</h4>

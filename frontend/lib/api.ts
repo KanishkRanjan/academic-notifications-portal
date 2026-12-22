@@ -2,9 +2,7 @@ import { z } from "zod";
 export const areaSchema = z.object({
   id: z.number(),
   name: z.string(),
-  scope: z.string(),
   scope_id: z.number(),
-  scope_path: z.array(z.string()),
   batch_id: z.number().nullable(),
   category_id: z.number(),
   permissions: z.array(z.string()),
@@ -55,7 +53,6 @@ export const postSchema = z.object({
   reminder_of: z.number().nullable(),
   announcement_notice: z.boolean(),
   area: z.string(),
-  area_audience: z.string(),
   audience: z.string(),
   audience_keys: z.array(z.string()),
   category_id: z.number(),
@@ -277,8 +274,3 @@ export const workspaceSchema = z.object({
   published: z.array(detailSchema),
   forms: z.array(formSchema),
 });
-export function areaLabel(area: Session["areas"][number]) {
-  return area.name.includes(area.scope)
-    ? area.name
-    : `${area.name} · ${area.scope}`;
-}

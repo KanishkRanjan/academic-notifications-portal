@@ -1,20 +1,14 @@
 import { useId, useRef, useState } from "react";
 import { ArrowDownUp, Search, SlidersHorizontal } from "lucide-react";
-import { areaLabel, type Post, type Session } from "../lib/api";
+import type { Post } from "../lib/api";
+import type { ReadingNode } from "../lib/audiences";
 import {
   updatePortalLocation,
   updatePortalParams,
 } from "../lib/portal-location";
+import { Picker, type PickerNode } from "./picker";
 
-const filterKeys = [
-  "area",
-  "audience",
-  "type",
-  "from",
-  "to",
-  "topic",
-  "tag-mode",
-];
+const filterKeys = ["for", "type", "from", "to", "topic", "tag-mode"];
 
 const sortOptions = [
   { value: "newest", label: "Newest first" },
@@ -25,8 +19,7 @@ const sortOptions = [
 function readFilters(params: URLSearchParams) {
   return {
     query: params.get("q") ?? "",
-    area: params.get("area") ?? "",
-    audience: params.get("audience") ?? "",
+    audience: params.get("for") ?? "",
     type: params.get("type") ?? "",
     from: params.get("from") ?? "",
     to: params.get("to") ?? "",
@@ -51,12 +44,67 @@ function updateDate(post: Post, kind: string) {
     : post.effective_at;
 }
 
+/** For each audience, the audiences whose posts concern it: itself, what contains it, what is inside. */
+function relatedAudiences(tree: ReadingNode[]) {
+  const related = new Map<string, Set<string>>();
+  function visit(node: ReadingNode, outer: string[]): string[] {
+    const path = node.key ? [...outer, node.key] : outer;
+    const inside = node.children.flatMap((child) => visit(child, path));
+    if (!node.key) return inside;
+    related.set(node.key, new Set([...path, ...inside]));
+    return [node.key, ...inside];
+  }
+  tree.forEach((node) => visit(node, []));
+  return related;
+}
+
+function concerns(
+  post: Post,
+  audience: string,
+  related: Map<string, Set<string>>,
+) {
+  return post.audience_keys.some(
+    (key) => key === audience || related.get(audience)?.has(key),
+  );
+}
+
+/** The audiences that listed posts concern, or nothing when no choice would shorten the list. */
+function audienceChoices(posts: Post[], tree: ReadingNode[]) {
+  const related = relatedAudiences(tree);
+  let narrows = false;
+  function prune(nodes: ReadingNode[]): PickerNode[] {
+    return nodes.flatMap((node) => {
+      const count = node.key
+        ? posts.filter((post) => concerns(post, node.key!, related)).length
+        : 0;
+      const children = prune(node.children);
+      if (!count && !children.length) return [];
+      if (count && count < posts.length) narrows = true;
+      // "All audiences" already stands for the whole college.
+      if (node.key === "college") return children;
+      return [
+        {
+          label: node.label,
+          summary: node.summary,
+          value: count ? node.key! : undefined,
+          children,
+        },
+      ];
+    });
+  }
+  const nodes = prune(tree);
+  const only = nodes.length === 1 && !nodes[0].value ? nodes[0] : null;
+  return narrows ? (only?.children ?? nodes) : [];
+}
+
 export function filterUpdates(
   posts: Post[],
   params: URLSearchParams,
   kind: string,
+  tree: ReadingNode[],
 ) {
-  const { query, area, audience, type, from, to, topics, exclude, sort } =
+  const related = relatedAudiences(tree);
+  const { query, audience, type, from, to, topics, exclude, sort } =
     readFilters(params);
   const term = query.trim().toLowerCase();
   return posts
@@ -69,8 +117,7 @@ export function filterUpdates(
           `${post.title} ${post.summary} ${post.body}`
             .toLowerCase()
             .includes(term)) &&
-        (!area || String(post.area_id) === area) &&
-        (!audience || String(post.scope_id) === audience) &&
+        (!audience || concerns(post, audience, related)) &&
         (!type || post.kind === type) &&
         (!from || date >= from) &&
         (!to || date <= to) &&
@@ -88,12 +135,12 @@ export function filterUpdates(
 
 export function UpdateFilters({
   posts,
-  areas,
+  tree,
   params,
   kind,
 }: {
   posts: Post[];
-  areas: Session["areas"];
+  tree: ReadingNode[];
   params: URLSearchParams;
   kind: string;
 }) {
@@ -103,16 +150,8 @@ export function UpdateFilters({
   const [open, setOpen] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState("");
   const filters = readFilters(params);
-  const groupedAudience = kind === "general";
-  const audienceKey = groupedAudience ? "audience" : "area";
-  const audienceOptions = groupedAudience
-    ? Array.from(new Map(posts.map((post) => [post.scope_id, post.area_audience])))
-    : areas
-        .filter((area) => posts.some((post) => post.area_id === area.id))
-        .map(
-          (area) =>
-            [area.id, kind === "inbox" ? areaLabel(area) : area.scope] as const,
-        );
+  const [audience, setAudience] = useState(filters.audience);
+  const choices = audienceChoices(posts, tree);
   const topics = Array.from(
     new Map(
       posts.flatMap((post) => post.topics.map((topic) => [topic.id, topic])),
@@ -124,13 +163,8 @@ export function UpdateFilters({
       .filter((topic) => topic.label.toLowerCase().includes(categoryTerm))
       .map((topic) => topic.id),
   );
-  const selected = filters[audienceKey];
-  const selectedArea =
-    audienceOptions.length === 1 && selected === String(audienceOptions[0][0])
-      ? ""
-      : selected;
   const count =
-    Number(!!(selectedArea || (groupedAudience && filters.area))) +
+    Number(!!filters.audience) +
     Number(!!(filters.from || filters.to)) +
     Number(!!filters.topics.length) +
     Number(!!filters.type);
@@ -199,6 +233,7 @@ export function UpdateFilters({
         onToggle={(event) => {
           setOpen(event.newState === "open");
           setCategoryQuery("");
+          setAudience(filters.audience);
           if (event.newState === "closed") {
             event.currentTarget.querySelector("form")?.reset();
             event.currentTarget
@@ -209,7 +244,7 @@ export function UpdateFilters({
       >
         <form
           key={JSON.stringify([
-            selectedArea,
+            filters.audience,
             filters.type,
             filters.from,
             filters.to,
@@ -225,21 +260,20 @@ export function UpdateFilters({
             if (end instanceof HTMLInputElement) end.setCustomValidity("");
           }}
         >
-          {audienceOptions.length > 0 && (
-            <label className="field">
-              Audience
-              <select name={audienceKey} defaultValue={selectedArea}>
-                <option value="">All audiences</option>
-                {audienceOptions.length > 1 &&
-                  audienceOptions.map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-              </select>
-            </label>
+          {(choices.length > 0 || filters.audience) && (
+            <>
+              <input type="hidden" name="for" value={audience} />
+              <Picker
+                label="Show posts for"
+                nodes={[{ value: "all", label: "All audiences" }, ...choices]}
+                selected={[audience || "all"]}
+                onChange={([value]) =>
+                  setAudience(value === "all" ? "" : value)
+                }
+              />
+            </>
           )}
-          {groupedAudience && (
+          {kind === "general" && (
             <label className="field update-filter-type">
               Notice type
               <select name="type" defaultValue={filters.type}>
@@ -252,7 +286,7 @@ export function UpdateFilters({
           )}
           <fieldset className="update-filter-fields">
             <legend>
-              {groupedAudience ? "Posted date" : "Effective date"}
+              {kind === "general" ? "Posted date" : "Effective date"}
             </legend>
             <div className="update-filter-dates">
               <label className="field">

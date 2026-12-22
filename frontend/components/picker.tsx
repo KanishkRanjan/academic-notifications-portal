@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, type RefObject } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import type { AcademicData } from "../lib/academic";
 
 export type PickerNode = {
@@ -88,6 +88,9 @@ export function Picker({
     );
   }
 
+  // In a tree, rows without an expand button keep its space, so every level steps in evenly.
+  const aligned = nodes.some((node) => node.children?.length);
+
   function matches(node: PickerNode): boolean {
     return (node.summary ?? node.label).toLowerCase().includes(search);
   }
@@ -98,8 +101,6 @@ export function Picker({
     inherited = false,
     showAll = !search,
   ) {
-    // Leaves line up with siblings that have an expand button.
-    const aligned = items.some((item) => item.children?.length);
     return items.map((node) => {
       const path = parent + "/" + (node.value ?? node.label);
       const children = node.children ?? [];
@@ -113,6 +114,12 @@ export function Picker({
         .flatMap(descendants)
         .filter((item) => item.value && picked.has(item.value)).length;
       const partly = !selected && !inherited && pickedInside > 0;
+      // In a single choice the picked row covers what is inside it, and each row stays pickable.
+      const included = !multiple && inherited && !selected && (
+        <span className="picker-hint picker-included">
+          <Check size={14} aria-hidden="true" /> Included
+        </span>
+      );
       return (
         <div key={path} className="picker-node">
           <div className="picker-row">
@@ -170,10 +177,14 @@ export function Picker({
                   {node.hint && (
                     <span className="picker-hint">{node.hint}</span>
                   )}
+                  {included}
                 </button>
               )
             ) : (
-              <span className="picker-group-label">{node.label}</span>
+              <>
+                <span className="picker-group-label">{node.label}</span>
+                {included}
+              </>
             )}
             {!branchOpen && pickedInside > 0 && !selected && !inherited && (
               <span className="picker-hint">{pickedInside} selected</span>
@@ -200,6 +211,8 @@ export function Picker({
       }}
       onKeyDown={(event) => {
         if (open && event.key === "Escape") {
+          // Close only the options, not the dialog or filter panel around them.
+          event.preventDefault();
           event.stopPropagation();
           close();
         }
@@ -220,7 +233,16 @@ export function Picker({
           if (open) close();
           else {
             setExpanded((items) =>
-              Array.from(new Set([...items, ...selectionPaths(nodes)])),
+              Array.from(
+                new Set([
+                  ...items,
+                  ...selectionPaths(nodes),
+                  // A single root, such as College-wide, opens to show what is inside it.
+                  ...(nodes.length === 1
+                    ? ["/" + (nodes[0].value ?? nodes[0].label)]
+                    : []),
+                ]),
+              ),
             );
             setOpen(true);
           }
@@ -242,6 +264,10 @@ export function Picker({
             placeholder="Search…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              // Searching must not submit the surrounding form.
+              if (e.key === "Enter") e.preventDefault();
+            }}
           />
           <div className="picker-options">
             {nodes.flatMap(descendants).some(matches) ? (
@@ -291,7 +317,14 @@ export function academicOptions(
     audience = false,
     yearNumber,
     showYear = true,
-  }: { audience?: boolean; yearNumber?: number; showYear?: boolean } = {},
+    selectableYears = false,
+  }: {
+    audience?: boolean;
+    yearNumber?: number;
+    showYear?: boolean;
+    /** Give years the value `years:<id>`; `batchIds` expands them. */
+    selectableYears?: boolean;
+  } = {},
 ): PickerNode[] {
   const years = data.years.filter(
     (year) => !yearNumber || year.number === yearNumber,
@@ -300,15 +333,15 @@ export function academicOptions(
     const name = `Year ${year.number}`;
     return {
       label: name,
-      ...(audience
+      ...(audience || selectableYears
         ? { value: `years:${year.id}`, summary: `${name} · All batches` }
         : {}),
       children: data.batches
         .filter((batch) => batch.period === period && batch.year === year.id)
         .map((batch) => {
-          const label = `${name} · ${batch.name}`;
+          const label = `${name} · Batch ${batch.name}`;
           return {
-            label: batch.name,
+            label: `Batch ${batch.name}`,
             summary: label,
             value: audience ? `batches:${batch.id}` : String(batch.id),
             children: audience
@@ -327,4 +360,20 @@ export function academicOptions(
   return showYear
     ? available
     : available.flatMap((node) => node.children ?? []);
+}
+
+/** The batches a selection covers, with each `years:<id>` expanded to its batches in the period. */
+export function batchIds(
+  data: AcademicData,
+  period: number,
+  selected: string[],
+) {
+  return data.batches
+    .filter(
+      (batch) =>
+        batch.period === period &&
+        (selected.includes(String(batch.id)) ||
+          selected.includes(`years:${batch.year}`)),
+    )
+    .map((batch) => batch.id);
 }

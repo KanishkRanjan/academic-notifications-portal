@@ -547,19 +547,16 @@ function Details({
   return (
     <section className="panel" aria-labelledby="document-details-heading">
       <h3 id="document-details-heading">
-        {doc.kind === "seating" ? "Exam details" : "Week and class cards"}
+        {doc.kind === "seating" ? "Exam details" : "Week"}
       </h3>
       <form
         className="document-details"
         onSubmit={async (event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
-          const values: Record<string, string | number> = {};
+          const values: Record<string, string> = {};
           for (const [key, value] of form.entries())
-            if (typeof value === "string" && value !== "")
-              values[key] = ["area", "category"].includes(key)
-                ? Number(value)
-                : value;
+            if (typeof value === "string" && value !== "") values[key] = value;
           await run("details", values).catch(() => {});
         }}
       >
@@ -581,45 +578,26 @@ function Details({
               Ends
               <input name="ends" type="time" defaultValue={text("ends")} />
             </label>
-            <label className="field">
-              Publish the notice in
-              <select name="area" defaultValue={text("area")}>
-                <option value="">Choose an area</option>
-                {doc.options?.areas?.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </label>
           </>
         ) : (
-          <>
-            <label className="field">
-              Week starting (Monday)
-              <input
-                name="week_start"
-                type="date"
-                defaultValue={text("week_start")}
-              />
-            </label>
-            <label className="field">
-              Class card category
-              <select name="category" defaultValue={text("category")}>
-                <option value="">Choose a category</option>
-                {doc.options?.categories?.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </>
+          <label className="field">
+            Week starting (Monday)
+            <input
+              name="week_start"
+              type="date"
+              defaultValue={text("week_start")}
+            />
+          </label>
         )}
         <button className="button" disabled={busy}>
           Save details
         </button>
       </form>
+      <p className="fine-print">
+        {doc.kind === "seating"
+          ? "The notice is filed under Examinations for the seated students’ batches, and only seated students are notified."
+          : "Class cards are filed under each batch’s Timetable."}
+      </p>
     </section>
   );
 }

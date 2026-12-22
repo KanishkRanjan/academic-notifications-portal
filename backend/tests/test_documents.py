@@ -23,12 +23,10 @@ from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
     AdmissionCohort,
-    Area,
     CalendarEvent,
     CalendarShare,
     Assignment,
     Batch,
-    Category,
     ClassSession,
     LabelAlias,
     LabGroup,
@@ -40,6 +38,7 @@ from portal.models import (
     Seat,
     Student,
     StudyYear,
+    Subject,
     Upload,
 )
 from s3_test_support import mock_upload_bucket
@@ -232,8 +231,6 @@ class DocumentFlowTests(TestCase):
             batch = Batch.objects.create(name=name, year=year, period=period)
             academic.batch_areas(batch)
             cls.batches[name] = (batch, {g: LabGroup.objects.create(batch=batch, name=g) for g in groups})
-        cls.exam_area = Area.objects.get(scope_id=1, category__name="Examinations")
-        cls.timetable_category = Category.objects.get(name="Timetable")
 
     def setUp(self):
         self.bucket = mock_upload_bucket()
@@ -285,10 +282,29 @@ class DocumentFlowTests(TestCase):
         documents.set_context(
             self.owner,
             document,
-            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30"},
         )
         document.refresh_from_db()
         return document, expected, users
+
+    def gauss_exam_publisher(self):
+        importer = User.objects.create_user(username="importer", email="importer@example.invalid")
+        for name, permissions, scope in [
+            ("Importer", ["documents.import"], Scope.objects.get(pk=1)),
+            (
+                "Gauss exams",
+                ["content.exam.write", "content.exam.publish"],
+                Scope.objects.get(batch=self.batches["Gauss"][0]),
+            ),
+        ]:
+            Assignment.objects.create(
+                user=importer,
+                role=Role.objects.create(name=name, capabilities=permissions),
+                scope=scope,
+                assigned_by=self.owner,
+                reason="Synthetic",
+            )
+        return importer
 
     # seating ------------------------------------------------------------------------------------
 
@@ -335,6 +351,37 @@ class DocumentFlowTests(TestCase):
         self.assertIn(f"Your seat: Room 901 · {expected[0]['position']}", sent[users[0].email])
         self.assertNotIn(expected[1]["position"], sent[users[0].email])
 
+    def test_seating_notice_is_filed_under_the_seated_batches(self):
+        document, expected, users = self.seating_ready()
+        for values in ({"area": 1}, {"category": 1}):
+            with self.assertRaisesMessage(ValidationError, "Unexpected details"):
+                documents.set_context(self.owner, document, values)
+        other = self.student(expected[3]["roll"], expected[3]["name"], batch="Noether", group="Ring")
+        gauss, noether = self.batches["Gauss"][0], self.batches["Noether"][0]
+        importer = self.gauss_exam_publisher()
+        state = self.settle(document)
+        with self.assertRaisesMessage(PermissionDenied, "You cannot publish to Year 2 · Batch Noether."):
+            documents.publish(importer, document, state["fingerprint"])
+        documents.publish(self.owner, document, state["fingerprint"])
+        item = document.revisions.get().item
+        self.assertEqual(
+            (item.kind, item.area.category.name, item.area.scope.year.number), ("exam", "Examinations", 2)
+        )
+        self.assertEqual(set(item.audience_keys), {f"batch:{gauss.pk}", f"batch:{noether.pk}"})
+        self.assertEqual(item.audience_label, "Students seated in this plan")
+        self.assertEqual(
+            set(Recipient.objects.filter(revision__item=item).values_list("user_id", flat=True)),
+            {u.pk for u in [*users, other]},
+        )
+
+    def test_batch_exam_publisher_can_publish_a_plan_for_only_their_batch(self):
+        document, _, _ = self.seating_ready()
+        gauss = Scope.objects.get(batch=self.batches["Gauss"][0])
+        state = self.settle(document)
+        importer = self.gauss_exam_publisher()
+        documents.publish(importer, document, state["fingerprint"])
+        self.assertEqual(document.revisions.get().item.area.scope, gauss)
+
     def test_corrections_are_audited_and_replace_static_issues(self):
         sheet, expected = seating_sheet()
         block = next(b for b in sheet.blocks if expected[0]["roll"] in b.text)
@@ -371,7 +418,7 @@ class DocumentFlowTests(TestCase):
         documents.set_context(
             self.owner,
             newer,
-            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30"},
         )
         newer.refresh_from_db()
         self.assertEqual(documents.plan(newer)["changed"], 2)
@@ -442,8 +489,6 @@ class DocumentFlowTests(TestCase):
     def timetable_ready(self, sheet=None):
         sheet, _ = sheet or timetable_sheet()
         document = self.upload("timetable", [("tt.xlsx", sheet.xlsx())], title="Sem 3 timetable")
-        documents.set_context(self.owner, document, {"category": self.timetable_category.pk})
-        document.refresh_from_db()
         return document
 
     def test_timetable_labels_map_by_name_and_alias(self):
@@ -466,6 +511,28 @@ class DocumentFlowTests(TestCase):
         )
         self.assertTrue(LabelAlias.objects.filter(kind="batch", label="g section").exists())
 
+    def test_timetable_links_only_subjects_offered_in_its_period(self):
+        document = self.timetable_ready()
+        for values in ({"category": 1}, {"area": 1}):
+            with self.assertRaisesMessage(ValidationError, "Unexpected details"):
+                documents.set_context(self.owner, document, values)
+        gauss = self.batches["Gauss"][0]
+        taught = Subject.objects.create(code="STATS", name="Stats")
+        idle = Subject.objects.create(code="GEO", name="Geometry")
+        self.assertEqual(list(documents.offered_subjects(document).filter(pk__in=[taught.pk, idle.pk])), [])
+        academic.create_offering(self.owner, {"subject": taught, "period": gauss.period, "batches": [gauss]})
+        client = Client()
+        client.force_login(self.owner)
+        body = client.get(f"/api/documents/{document.pk}").json()
+        self.assertEqual(set(body["options"]), {"batches", "groups", "subjects"})
+        offered = [s["label"] for s in body["options"]["subjects"]]
+        self.assertIn("STATS · Stats", offered)
+        self.assertNotIn("GEO · Geometry", offered)
+        mapping = documents.review(document)["mapping"]["subject"]
+        self.assertEqual((mapping["stats"]["id"], mapping["geo"]["id"]), (taught.pk, None))
+        with self.assertRaisesMessage(ValidationError, "Choose a subject offered"):
+            documents.map_label(self.owner, document, "subject", "geo", idle.pk)
+
     def test_timetable_publication_targets_lab_groups(self):
         prime = self.student("E25B070101", "Prime Student", "Gauss", "Prime")
         ring = self.student("E25B070102", "Ring Student", "Noether", "Ring")
@@ -474,6 +541,9 @@ class DocumentFlowTests(TestCase):
         documents.publish(self.owner, document, state["fingerprint"])
         self.assertEqual(ClassSession.objects.filter(document=document).count(), 9)
         self.assertEqual(document.revisions.count(), 2)
+        self.assertEqual(
+            set(document.revisions.values_list("item__area__category__name", flat=True)), {"Timetable"}
+        )
         week = datetime.date(2026, 11, 2)
         mine = documents.my_sessions(prime, week)["sessions"]
         theirs = documents.my_sessions(ring, week)["sessions"]
@@ -502,7 +572,6 @@ class DocumentFlowTests(TestCase):
         newer = self.upload(
             "timetable", [("tt.xlsx", changed.xlsx())], title="Sem 3 timetable", replaces=document
         )
-        documents.set_context(self.owner, newer, {"category": self.timetable_category.pk})
         newer.refresh_from_db()
         self.assertEqual(documents.plan(newer)["notify_batches"], 1)
         documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
@@ -727,7 +796,7 @@ class CalendarSyncTests(DocumentFlowTests):
         documents.set_context(
             self.owner,
             newer,
-            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30", "area": self.exam_area.pk},
+            {"date": "2027-01-20", "starts": "09:30", "ends": "12:30"},
         )
         newer.refresh_from_db()
         documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])

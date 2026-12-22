@@ -18,13 +18,12 @@ from django.db.models import Q
 from django.db.models.functions import Upper
 from django.utils import timezone
 
-from . import access, files, publishing
+from . import access, audiences, files, publishing
 from .document_import import PARSER_VERSION, grid as grids, seating, timetable
 from .models import (
     Area,
     ContentItem,
     Batch,
-    Category,
     ClassSession,
     DocumentFile,
     DocumentImport,
@@ -221,11 +220,18 @@ def candidate_batches(document):
     return list(found.order_by("year__number", "name"))
 
 
+def offered_subjects(document):
+    """Subjects taught in the academic period of this week, the only ones a class can link to."""
+    periods = {b.period_id for b in candidate_batches(document)}
+    return Subject.objects.filter(offering__period__in=periods).distinct().order_by("code")
+
+
 def resolve_labels(document):
     """Map each batch, sub-batch and subject label to a portal record, by saved alias or exact name."""
     batches, groups, subjects = labels_of(document)
     options = candidate_batches(document)
     mapping = {"batch": {}, "group": {}, "subject": {}}
+    offered = list(offered_subjects(document))
     aliases = {(a.kind, a.label): a for a in LabelAlias.objects.all()}
     for key, label in batches.items():
         alias = aliases.get(("batch", key))
@@ -254,9 +260,9 @@ def resolve_labels(document):
         if not key:
             continue
         alias = aliases.get(("subject", key))
-        match = alias.subject if alias else None
+        match = alias.subject if alias and alias.subject in offered else None
         if match is None:
-            same = list(Subject.objects.filter(Q(code__iexact=label.strip()) | Q(name__iexact=label.strip())))
+            same = [s for s in offered if label.strip().casefold() in {s.code.casefold(), s.name.casefold()}]
             match = same[0] if len(same) == 1 else None
         mapping["subject"][key] = {"label": label, "id": match.pk if match else None, "alias": bool(alias)}
     return mapping
@@ -405,8 +411,6 @@ def seating_checks(document, active):
             )
     if context.get("starts") and context.get("ends") and context["starts"] >= context["ends"]:
         found.append(issue("bad_times", "blocking", "The exam must end after it starts."))
-    if not context.get("area"):
-        found.append(issue("missing_area", "blocking", "Choose where to publish the exam notice."))
     return found
 
 
@@ -445,8 +449,6 @@ def timetable_checks(document, active, mapping):
     )
     for item in checks.items:
         found.append(issue(item["code"], item["level"], item["message"], item["row"]))
-    if not document.context.get("category"):
-        found.append(issue("missing_category", "blocking", "Choose the category for the class cards."))
     stated, chosen = document.result.get("week_start"), document.context.get("week_start")
     if stated and chosen and stated != chosen:
         # Keyed by the chosen week, so acknowledging one change does not cover a later one.
@@ -591,8 +593,8 @@ def resolve_issue(actor, document, issue_id, reason):
 def set_context(actor, document, values):
     document = _locked(actor, document)
     allowed = {
-        "seating": {"title", "date", "starts", "ends", "area"},
-        "timetable": {"title", "week_start", "category"},
+        "seating": {"title", "date", "starts", "ends"},
+        "timetable": {"title", "week_start"},
     }
     if not isinstance(values, dict) or set(values) - allowed[document.kind]:
         raise ValidationError("Unexpected details.")
@@ -614,13 +616,6 @@ def set_context(actor, document, values):
             if not isinstance(value, str) or not TIME.match(value):
                 raise ValidationError("Enter times as HH:MM.")
             context[field] = value
-        elif field == "area":
-            area = Area.objects.select_related("category").get(pk=int(value))
-            if not access.content_allowed(actor, "publish", area, "exam"):
-                raise PermissionDenied("You cannot publish exam notices in that area.")
-            context[field] = area.pk
-        elif field == "category":
-            context[field] = Category.objects.get(pk=int(value)).pk
     document.context = context
     document.save(update_fields=["context", "title"])
     access.audit(actor, "document.details", document.pk, details={"fields": sorted(values)})
@@ -647,7 +642,10 @@ def map_label(actor, document, kind, label_key, target_id):
                 raise ValidationError("Choose a lab group of the mapped batch.")
             values["lab_group"] = group
         else:
-            values["subject"] = Subject.objects.get(pk=int(target_id))
+            subject = Subject.objects.get(pk=int(target_id))
+            if subject not in offered_subjects(document):
+                raise ValidationError("Choose a subject offered in the academic period of this week.")
+            values["subject"] = subject
     if target_id is None:
         LabelAlias.objects.filter(kind=kind, label=label_key).delete()
     else:
@@ -831,11 +829,23 @@ def publish(actor, document, fingerprint):
     return document
 
 
+def _exam_audience(actor, student_ids, moment):
+    """File an exam notice at the narrowest scope covering these students' batches.
+
+    The actor must be allowed to publish exam notices to every one of those batches.
+    """
+    today = audiences.today()
+    batches = Batch.objects.filter(
+        pk__in=current_batches(student_ids, moment).values(),
+        period__starts__lte=today,
+        period__ends__gte=today,
+    ).order_by("pk")
+    keys = [f"batch:{pk}" for pk in batches.values_list("pk", flat=True)] or ["college"]
+    return audiences.plan(actor, "exam", keys, "publish")
+
+
 def _publish_seating(actor, document, active):
-    area = Area.objects.select_related("category", "scope").get(pk=document.context["area"])
     starts, ends = _exam_times(document)
-    if not access.content_allowed(actor, "publish", area, "exam"):
-        raise PermissionDenied("You cannot publish exam notices in that area.")
     seated = {}
     for row in active:
         if row.get("student") and row["student"]["active"]:
@@ -861,12 +871,16 @@ def _publish_seating(actor, document, active):
     if not notify:
         return
     users = dict(Student.objects.filter(pk__in=notify).values_list("pk", "user_id"))
-    batches = current_batches(notify, timezone.now())
+    now = timezone.now()
+    batches = current_batches(notify, now)
+    # Moved or removed students are notified too, so their batches need the same permission.
+    _exam_audience(actor, set(seated) | notify, now)
+    filed = _exam_audience(actor, seated, now)
     item = None
     if document.replaces_id:
         item = document.replaces.revisions.order_by("-pk").values_list("item", flat=True).first()
         item = ContentItem.objects.get(pk=item) if item else None
-        if item and item.area_id != area.pk:
+        if item and sorted(item.audience_keys) != sorted(filed.keys):
             item = None
     local = starts.astimezone(zone())
     when = f"{local:%A %d %B %Y}, {local:%H:%M}–{ends.astimezone(zone()):%H:%M}"
@@ -880,7 +894,8 @@ def _publish_seating(actor, document, active):
     revision = publishing.write_revision(
         actor,
         {
-            "area": area,
+            "area": filed.area,
+            "audience_keys": filed.keys,
             "kind": "exam",
             "audience_label": "Students seated in this plan",
             "title": f"Seating plan: {document.title}"[:200],
@@ -894,7 +909,6 @@ def _publish_seating(actor, document, active):
 
 
 def _publish_timetable(actor, document, active, mapping):
-    category = Category.objects.get(pk=document.context["category"])
     start = week_start(document)
     changed = _changed_batches(document, active, mapping) if document.replaces_id else None
     per_batch = {}
@@ -921,9 +935,9 @@ def _publish_timetable(actor, document, active, mapping):
     for batch in Batch.objects.filter(pk__in=per_batch).select_related("year", "period"):
         if changed is not None and batch.pk not in changed:
             continue
-        area = Area.objects.filter(scope__batch=batch, category=category).first()
+        area = Area.objects.filter(scope__batch=batch, category__name="Timetable").first()
         if area is None:
-            raise ValidationError(f"Batch {batch.name} has no {category.name} area for class cards.")
+            raise ValidationError(f"Batch {batch.name} has no Timetable area for class cards.")
         if not access.content_allowed(actor, "publish", area, "timetable"):
             raise PermissionDenied(f"You cannot publish class cards for batch {batch.name}.")
         lines = []

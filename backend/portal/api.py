@@ -138,7 +138,6 @@ def revision_data(revision, request, detail=False):
         "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,
-        "area_audience": item.area.scope.name,
         "audience": item.audience_label,
         "audience_keys": item.audience_keys,
         "category_id": item.area.category_id,
@@ -304,20 +303,12 @@ def handle(request, route):
                     {
                         "id": a.pk,
                         "name": a.name,
-                        "scope": a.scope.name,
                         "scope_id": a.scope_id,
-                        "scope_path": a.scope.picker_path(),
                         "batch_id": a.scope.batch_id,
                         "category_id": a.category_id,
                         "permissions": resolver.resolve(a)["permissions"],
                     }
-                    for a in Area.objects.select_related(
-                        "scope__batch__year",
-                        "scope__batch__period",
-                        "scope__year",
-                        "scope__period",
-                        "category",
-                    )
+                    for a in Area.objects.select_related("scope__batch", "scope__offering")
                 ],
                 "categories": list(Category.objects.values("id", "name", "notification_rule")),
                 "integrations": {
@@ -426,6 +417,9 @@ def handle(request, route):
             if revision:
                 entries.append(revision_data(revision, request))
         return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
+    if route == "public/audiences" and method == "GET":
+        # Published posts already name their audience, so filtering by it is public too.
+        return Response(audiences.reading_tree())
     if route == "public/posts" and method == "GET":
         results = []
         query = request.query_params.get("q", "").lower()
@@ -812,15 +806,15 @@ def handle(request, route):
             return Response(polls.aggregate(poll))
     if route == "management" and method == "GET":
         return Response(management_views.overview(request.user))
-    if len(parts) == 3 and parts[0] == "management" and parts[1] in {"areas", "people"} and method == "GET":
+    if route == "management/areas" and method == "GET":
+        area = audiences.section_area(
+            request.query_params.get("scope", ""), request.query_params.get("section", "")
+        )
+        return Response(management_views.area_controls(request.user, area))
+    if len(parts) == 3 and parts[:2] == ["management", "people"] and method == "GET":
         if not parts[2].isdecimal():
             raise ValidationError("Use a numeric record ID.")
-        record_id = int(parts[2])
-        if parts[1] == "areas":
-            return Response(
-                management_views.area_controls(request.user, get_object_or_404(Area, pk=record_id))
-            )
-        return Response(management_views.person_report(request.user, record_id))
+        return Response(management_views.person_report(request.user, int(parts[2])))
     if route == "notification-rules" and method == "POST":
         reason = text(data, "reason", 500)
         management_views.change_rule(
@@ -863,7 +857,7 @@ def handle(request, route):
             access.delete_role(request.user, role, data.get("reason"))
             return Response({"ok": True})
         if parts[2] == "impact":
-            return Response(access.role_impact(request.user, role, data.get("capabilities")))
+            return Response(management_views.role_impact(request.user, role, data.get("capabilities")))
         raise Http404
     if route == "assignments/revoke" and method == "POST":
         assignment = get_object_or_404(Assignment, pk=number(data.get("id")))
@@ -873,10 +867,12 @@ def handle(request, route):
         result = access.assign_role(request.user, data)
         return Response({"id": result.pk})
     if route == "permissions" and method == "GET":
-        area_id, user_id = request.query_params.get("area", ""), request.query_params.get("user", "")
-        if not area_id.isdecimal() or (user_id and not user_id.isdecimal()):
-            raise ValidationError("Choose a person and an area.")
-        area = get_object_or_404(Area, pk=int(area_id))
+        user_id = request.query_params.get("user", "")
+        if user_id and not user_id.isdecimal():
+            raise ValidationError("Choose a person, a scope and a section.")
+        area = audiences.section_area(
+            request.query_params.get("scope", ""), request.query_params.get("section", "")
+        )
         target = get_object_or_404(User, pk=int(user_id)) if user_id else request.user
         return Response(management_views.explain(request.user, target, area))
     if route == "overwrites" and method == "POST":

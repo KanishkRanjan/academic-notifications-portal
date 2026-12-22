@@ -67,6 +67,7 @@ async function request(route, schema, body) {
 }
 let session = await request("session", client.sessionSchema);
 csrf = session.csrf;
+await request("public/audiences", audiences.readingNodeSchema.array());
 const posts = await request("public/posts", client.postSchema.array());
 const announcements = await request(
   "public/announcements",
@@ -119,19 +120,28 @@ for (const id of people)
   await request("management/people/" + id, management.personalSchema);
 for (const poll of controls.polls)
   await request("reports/poll/" + poll.id, management.pollReportSchema);
-for (const area of controls.areas)
-  await request("management/areas/" + area.id, management.controlsSchema);
+function places(nodes) {
+  return nodes.flatMap((node) => [
+    ...node.sections.map(
+      (section) => `scope=${node.id}&section=${encodeURIComponent(section)}`,
+    ),
+    ...places(node.children),
+  ]);
+}
+for (const place of places(controls.scope_tree))
+  await request("management/areas?" + place, management.controlsSchema);
 const roles = await request("roles", management.rolesSchema);
 await request("audit", management.auditSchema);
 for (const role of roles.roles)
   await request(`roles/${role.id}/impact`, management.impactSchema, {
     capabilities: role.capabilities,
   });
-if (roles.users[0] && roles.areas[0])
-  await request(
-    `permissions?area=${roles.areas[0].id}&user=${roles.users[0].id}`,
-    management.explainSchema,
-  );
+if (roles.users[0])
+  for (const place of places(roles.scope_tree))
+    await request(
+      `permissions?${place}&user=${roles.users[0].id}`,
+      management.explainSchema,
+    );
 for (const kind of [
   "general",
   "exam",

@@ -1,4 +1,23 @@
 import { z } from "zod";
+
+/** Where a role or override applies. Rows without an id cannot be picked. */
+export type ScopeNode = {
+  id: number | null;
+  label: string;
+  summary: string;
+  sections: string[];
+  children: ScopeNode[];
+};
+const scopeNodeSchema: z.ZodType<ScopeNode> = z.lazy(() =>
+  z.object({
+    id: z.number().nullable(),
+    label: z.string(),
+    summary: z.string(),
+    sections: z.array(z.string()),
+    children: z.array(scopeNodeSchema),
+  }),
+);
+
 export const ruleSchema = z.enum(["inherit", "forced", "choice", "optional"]);
 export const managementSchema = z.object({
   rules: z.array(
@@ -9,14 +28,7 @@ export const managementSchema = z.object({
       effective: ruleSchema,
     }),
   ),
-  areas: z.array(
-    z.object({
-      id: z.number(),
-      name: z.string(),
-      scope: z.string(),
-      scope_path: z.array(z.string()),
-    }),
-  ),
+  scope_tree: z.array(scopeNodeSchema),
   deliveries: z.array(
     z.object({
       id: z.number(),
@@ -129,6 +141,7 @@ export const controlsSchema = z.object({
   synced: z.boolean(),
   category: z.string(),
   scope_id: z.number(),
+  scope: z.string(),
   can_sync: z.boolean(),
   can_baseline: z.boolean(),
   capabilities: z.array(z.string()),
@@ -191,19 +204,9 @@ export const rolesSchema = z.object({
       locked_reason: z.string(),
     }),
   ),
-  scopes: z.array(
-    z.object({ id: z.number(), name: z.string(), path: z.array(z.string()) }),
-  ),
+  scope_tree: z.array(scopeNodeSchema),
   users: z.array(
     z.object({ id: z.number(), name: z.string(), username: z.string() }),
-  ),
-  areas: z.array(
-    z.object({
-      id: z.number(),
-      name: z.string(),
-      category: z.string(),
-      scope: z.string(),
-    }),
   ),
   assignments: z.array(
     z.object({
@@ -247,12 +250,8 @@ export const explainSchema = z.object({
   person: z.string(),
   owner: z.boolean(),
   synced: z.boolean(),
-  area: z.object({
-    id: z.number(),
-    name: z.string(),
-    category: z.string(),
-    scope: z.string(),
-  }),
+  section: z.string(),
+  scope: z.string(),
   stages: z.array(
     z.object({
       stage: z.string(),

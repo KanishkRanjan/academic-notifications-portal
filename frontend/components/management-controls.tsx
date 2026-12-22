@@ -4,7 +4,8 @@ import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage } from "../lib/academic";
 import { controlsSchema, ruleSchema, type Management } from "../lib/management";
-import { groupedOptions, Picker, singleValue } from "./picker";
+import { ScopeSection, type Place } from "./audience-picker";
+import { Picker } from "./picker";
 const ruleLabels = {
   inherit: "Inherit from parent",
   forced: "Always mandatory",
@@ -18,7 +19,7 @@ export function ManagementControls({
   data: Management;
   changed: () => Promise<void>;
 }) {
-  const [area, setArea] = useState(0);
+  const [place, setPlace] = useState<Place>({ scope: 0, section: "" });
   return (
     <section>
       {data.rules.length > 0 && (
@@ -37,25 +38,22 @@ export function ManagementControls({
           ))}
         </div>
       )}
-      {data.areas.length > 0 && (
+      {data.scope_tree.length > 0 && (
         <section className="section-spaced">
           <h2>Area permission overrides</h2>
-          <Picker
-            label="Permission area"
-            nodes={groupedOptions(
-              data.areas.map((area) => ({
-                id: area.id,
-                path: area.scope_path,
-                label: area.name.includes(area.scope)
-                  ? area.name
-                  : `${area.name} · ${area.scope}`,
-              })),
-            )}
-            selected={singleValue(area)}
-            onChange={([id]) => setArea(Number(id))}
-          />
-          {area > 0 && (
-            <AreaControls key={area} area={area} changed={changed} />
+          <div className="checker-controls">
+            <ScopeSection
+              tree={data.scope_tree}
+              value={place}
+              onChange={setPlace}
+            />
+          </div>
+          {place.section && (
+            <AreaControls
+              key={`${place.scope}:${place.section}`}
+              place={place}
+              changed={changed}
+            />
           )}
         </section>
       )}
@@ -139,10 +137,10 @@ type Target =
   | { kind: "baseline"; key: string; name: string }
   | { kind: "role" | "member"; key: string; name: string; id: number };
 function AreaControls({
-  area,
+  place,
   changed,
 }: {
-  area: number;
+  place: Place;
   changed: () => Promise<void>;
 }) {
   const [data, setData] = useState<z.infer<typeof controlsSchema> | null>(null);
@@ -155,12 +153,13 @@ function AreaControls({
   const [busy, setBusy] = useState(false);
   const [sync, setSync] = useState<boolean | null>(null);
   const [review, setReview] = useState(false);
+  const url = `management/areas?scope=${place.scope}&section=${encodeURIComponent(place.section)}`;
   async function refresh() {
-    setData(await api(`management/areas/${area}`, controlsSchema));
+    setData(await api(url, controlsSchema));
   }
   useEffect(() => {
     let active = true;
-    void api(`management/areas/${area}`, controlsSchema)
+    void api(url, controlsSchema)
       .then((d) => {
         if (active) setData(d);
       })
@@ -170,7 +169,7 @@ function AreaControls({
     return () => {
       active = false;
     };
-  }, [area]);
+  }, [url]);
   const targets: Target[] = data
     ? [
         ...(data.can_baseline
@@ -290,7 +289,7 @@ function AreaControls({
                   e.preventDefault();
                   void run(async () => {
                     await api("area-sync", okSchema, {
-                      area_id: area,
+                      area_id: data.id,
                       synced: sync,
                       reason,
                     });
@@ -496,7 +495,7 @@ function AreaControls({
                             "overwrites",
                             z.object({ id: z.number() }),
                             {
-                              area_id: area,
+                              area_id: data.id,
                               ...(target.kind === "role"
                                 ? { role_id: target.id }
                                 : target.kind === "member"

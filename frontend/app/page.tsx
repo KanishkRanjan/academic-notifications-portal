@@ -38,6 +38,7 @@ import {
 import { Dialog, LoadError } from "../components/interaction";
 import { filterUpdates, UpdateFilters } from "../components/update-filters";
 import { AudiencePicker } from "../components/audience-picker";
+import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import { PostBody } from "../components/post-body";
 import {
   SavePolicyLibrary,
@@ -49,7 +50,6 @@ import {
 } from "../lib/offline-policies";
 import {
   api,
-  areaLabel,
   contentAllowed,
   loadSession,
   sessionSchema,
@@ -135,6 +135,7 @@ export default function Portal() {
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [announcements, setAnnouncements] = useState<Post[]>([]);
+  const [readingTree, setReadingTree] = useState<ReadingNode[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
@@ -193,11 +194,14 @@ export default function Portal() {
   const refresh = useCallback(async () => {
     const current = await loadSession();
     setSession(current);
-    const [currentPosts, notices] = await Promise.all([
+    const [currentPosts, notices, audienceTree] = await Promise.all([
       api("public/posts", z.array(postSchema)),
       api("public/announcements", z.array(postSchema)),
+      // Only the audience filter needs this, so updates still load without it.
+      api("public/audiences", z.array(readingNodeSchema)).catch(() => []),
     ]);
     setPosts(currentPosts);
+    setReadingTree(audienceTree);
     setAnnouncements(notices);
     if (current.user && !current.user.must_change_password) {
       const [i, f, p] = await Promise.all([
@@ -439,7 +443,7 @@ export default function Portal() {
       : view === "general"
         ? announcements
         : posts.filter((post) => post.kind === view);
-  const filtered = filterUpdates(feedPosts, params, view);
+  const filtered = filterUpdates(feedPosts, params, view, readingTree);
   const groupByPostedDay =
     view === "general" &&
     !["oldest", "title"].includes(params.get("sort") ?? "");
@@ -960,7 +964,7 @@ export default function Portal() {
                   <UpdateFilters
                     key={view}
                     posts={feedPosts}
-                    areas={session?.areas ?? []}
+                    tree={readingTree}
                     params={params}
                     kind={view}
                   />
@@ -977,11 +981,8 @@ export default function Portal() {
                             dateLabel(
                               previous.published_at ?? previous.effective_at,
                             ));
-                      const collegeWide = session?.areas.some(
-                        (area) =>
-                          area.id === post.area_id &&
-                          area.scope_path[0] === "College-wide",
-                      );
+                      const collegeWide =
+                        post.audience_keys.includes("college");
                       return (
                         <Fragment key={post.revision_id}>
                           {newDay && (

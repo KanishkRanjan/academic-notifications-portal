@@ -142,7 +142,7 @@ def write_revision(actor, data, item=None):
     else:
         # Internal publishers (document imports, the demo seed) address one fixed area.
         area = data["area"]
-        keys = [audiences.key_for_scope(area.scope)]
+        keys = data.get("audience_keys") or [audiences.key_for_scope(area.scope)]
         label = data.get("audience_label") or audiences.label_for_scope(area.scope)
     require_content(actor, "write", area, kind)
     action_label = data.get("action_label", "")
