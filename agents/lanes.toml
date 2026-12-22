@@ -213,4 +213,5 @@ paths = [
   "frontend/lib/api.ts",
   "frontend/lib/portal-location.ts",
   "docs/ARCHITECTURE.md",
+  "DESIGN.md",
 ]
