@@ -123,11 +123,15 @@ class CheckTests(unittest.TestCase):
         self.git("add", "other/staged.py")
         self.assertIn("other/staged.py", self.check().stdout)
 
-    def test_untracked_migration_reusing_a_base_number_fails(self):
-        (self.repo / "backend/portal/migrations/0001_again.py").write_text("x = 6\n")
+    def test_only_the_regenerated_initial_migration_is_allowed(self):
+        (self.repo / "backend/portal/migrations/0001_initial.py").write_text("x = 7\n")
+        self.assertEqual(self.check().returncode, 0)
+        (self.repo / "backend/portal/migrations/0002_again.py").write_text("x = 6\n")
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("already has migration 0001", result.stdout)
+        self.assertIn(
+            "0002_again.py: only backend/portal/migrations/0001_initial.py is allowed", result.stdout
+        )
 
     def test_lane_files_multi_line_touches_and_shared_paths_pass(self):
         for path in ("forms/a.py", "other/allowed.py", "shared.py"):

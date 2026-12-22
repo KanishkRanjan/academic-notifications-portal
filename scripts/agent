@@ -28,6 +28,8 @@ REMOTE = os.environ.get("AGENT_REMOTE", "origin")
 BASE = os.environ.get("AGENT_BASE", "main")
 WORKTREES = Path(os.environ.get("AGENT_WORKTREE_ROOT", "/Volumes/Shared/academic-portal-worktrees"))
 CLAIM_PREFIX = "claims/"
+MIGRATIONS = "backend/portal/migrations/"
+INITIAL_MIGRATION = MIGRATIONS + "0001_initial.py"
 TASK_RE = re.compile(r"^T-\d{3,}$")
 
 
@@ -386,24 +388,13 @@ def cmd_check(args) -> None:
             f: next((n for n, ln in lanes.items() if matches(f, ln["owns"])), "no lane") for f in outside
         }
         problems += [f"  {f} (owned by {owners[f]})" for f in outside]
-    base_numbers = {
-        n[:4]
-        for n in git("ls-tree", "--name-only", f"{base}:backend/portal/migrations").splitlines()
-        if n[:4].isdigit()
-    }
-    added = git(
-        "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD", "--", "backend/portal/migrations"
-    ).splitlines()
-    added += [
-        f
-        for f in git("ls-files", "--others", "--exclude-standard", "--", "backend/portal/migrations").splitlines()
-        + git("diff", "--name-only", "--cached", "--diff-filter=A", "--", "backend/portal/migrations").splitlines()
-        if f not in added
+    problems += [
+        f"  {f}: only {INITIAL_MIGRATION} is allowed during development; regenerate it instead (AGENTS.md)"
+        for f in changed_files(base)
+        if f.startswith(MIGRATIONS)
+        and f not in {INITIAL_MIGRATION, MIGRATIONS + "__init__.py"}
+        and (ROOT / f).exists()
     ]
-    for name in added:
-        number = Path(name).name[:4]
-        if number in base_numbers:
-            problems.append(f"  {name}: {base} already has migration {number}; rebase and regenerate it")
     if problems:
         print(f"{branch} (lane {lane}) changes files outside its lane:" if outside else f"{branch}:")
         print("\n".join(problems))

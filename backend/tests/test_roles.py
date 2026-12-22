@@ -1,9 +1,7 @@
 """Discord-style roles: permission catalogue, owner-only Administrator, delegated controls and the faster resolver."""
 
 from datetime import timedelta
-from importlib import import_module
 
-from django.apps import apps
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
@@ -358,29 +356,6 @@ class RoleTests(TestCase):
             f"/api/permissions?area={self.area.pk}&user={self.publisher.pk}"
         )
         self.assertEqual(denied.status_code, 403)
-
-    def test_rename_migration_moves_roles_and_overwrites(self):
-        migration = import_module("portal.migrations.0022_role_catalogue")
-        role = Role.objects.create(
-            name="Old names", capabilities=["announcement.topics.manage", "content.write"]
-        )
-        overwrite = Overwrite.objects.create(
-            category=self.area.category, scope=self.college, role=role, denies=["announcement.topics.manage"]
-        )
-
-        class Editor:
-            pass
-
-        editor = Editor()
-        editor.connection = connection
-        migration.rename_capabilities(apps, editor)
-        role.refresh_from_db()
-        overwrite.refresh_from_db()
-        self.assertEqual(role.capabilities, ["categories.manage", "content.write"])
-        self.assertEqual(overwrite.denies, ["categories.manage"])
-        migration.restore_capabilities(apps, editor)
-        role.refresh_from_db()
-        self.assertIn("announcement.topics.manage", role.capabilities)
 
     def test_timed_assignments_use_college_time_and_grant_only_while_active(self):
         from datetime import datetime
