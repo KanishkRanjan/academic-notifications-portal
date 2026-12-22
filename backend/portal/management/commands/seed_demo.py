@@ -28,7 +28,7 @@ from portal.models import (
     StudyYear,
     Subject,
 )
-from portal import academic, audiences, publishing
+from portal import academic, audiences, documents, publishing
 
 
 class Command(BaseCommand):
@@ -60,6 +60,50 @@ class Command(BaseCommand):
             cursor.execute("CREATE SCHEMA public")
         call_command("migrate", interactive=False, verbosity=0)
         self.stdout.write(f"Rebuilt {name} from the current models.")
+
+    def timetable(self, publisher, period, batches):
+        """A typed timetable for two batches, from this week to the end of the academic year."""
+        first = max(documents.monday(documents.today()), period.starts)
+        document = documents.create(
+            publisher,
+            "timetable",
+            "",
+            [],
+            details={
+                "batches": [b.pk for b in batches],
+                "starts_on": first.isoformat(),
+                "ends_on": period.ends.isoformat(),
+                "note": "Labs start in the first week. Bring your laptop.",
+            },
+        )
+        whole = [{"batch_id": b.pk, "lab_id": None} for b in batches]
+        labs = [{"batch_id": g.batch_id, "lab_id": g.pk} for g in batches[0].lab_groups.order_by("name")]
+        for day, start, end, subject, kind, room, groups in [
+            (0, "09:00", "10:30", "Data Structures", "Lecture", "101", whole),
+            (1, "11:00", "13:00", "Systems Lab", "Lab", "Lab 1", labs[:1] or whole[:1]),
+            (1, "14:00", "16:00", "Systems Lab", "Lab", "Lab 1", labs[1:] or whole[1:]),
+            (2, "14:00", "16:00", "Design Project", "Class", "204", whole[:1]),
+            (2, "10:00", "11:30", "Design Project", "Class", "204", whole[1:]),
+            (3, "09:00", "10:30", "Discrete Mathematics", "Lecture", "101", whole),
+            (4, "11:00", "12:00", "Discrete Mathematics", "Tutorial", "102", whole),
+        ]:
+            documents.edit_row(
+                publisher,
+                document,
+                "new",
+                {
+                    "day": day,
+                    "start": start,
+                    "end": end,
+                    "subject": subject,
+                    "kind": kind,
+                    "rooms": [room],
+                    "groups": groups,
+                },
+            )
+        document.refresh_from_db()
+        rights = documents.TimetableRights(publisher)
+        documents.publish(publisher, document, documents.review(document, rights)["fingerprint"])
 
     @transaction.atomic
     def seed(self, **kwargs):
@@ -224,21 +268,11 @@ class Command(BaseCommand):
                 "Exam preparation update",
                 False,
             ),
-            (
-                "timetable",
-                "Timetable",
-                "Your weekly class card",
-                "Monday · Data structures · 09:00–10:30\nTuesday · Systems lab · 11:00–13:00\nWednesday · Design project · 14:00–16:00\nThursday · Mathematics · 09:00–10:30\nFriday · Project studio · 11:00–13:00",
-                "Demonstration class card",
-                False,
-            ),
         ]
         for kind, category, title, body, summary, ack in samples:
             if kind == "subject" and not offerings:
                 continue
-            if kind == "timetable":
-                audience = [f"batch:{batches[3].pk}"]
-            elif kind == "subject":
+            if kind == "subject":
                 audience = [f"offering:{offerings['CS201'].pk}"]
             else:
                 audience = ["college"]
@@ -258,6 +292,7 @@ class Command(BaseCommand):
                 publishing.transition(users["publisher"], rev, "review")
                 publishing.transition(users["owner"], rev, "approve")
             publishing.transition(users["publisher"], rev, "publish")
+        self.timetable(users["publisher"], period, batches[3:5])
         # An older policy demonstrates deliberate historical navigation.
         item = ContentItem.objects.get(kind="policy")
         old = item.revisions.first()

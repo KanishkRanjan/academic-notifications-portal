@@ -106,7 +106,7 @@ class PortalTests(TestCase):
         guest = self.client_for()
         writer = self.client_for(self.publisher)
         exam_area = Area.objects.get(name="Examinations", scope=self.global_scope)
-        # A class card goes to exactly one batch, never college-wide.
+        # Timetables are published from Workspace, never written as a post.
         try_create = {
             "kind": "timetable",
             "audience": audience(exam_area.pk),
@@ -1097,45 +1097,18 @@ class PortalTests(TestCase):
         call_command("queue_reminders", verbosity=0)
         self.assertEqual(Outbox.objects.filter(reason__startswith="reminder:").count(), count)
 
-    def test_class_cards_follow_the_current_batch_and_keep_versions(self):
-        own = ContentItem.objects.get(kind="timetable")
-        old = publishing.operative(own)
-        other_membership = Membership.objects.get(student__user=self.student2)
-        other_area = Area.objects.create(
-            name="Batch B timetable",
-            category=own.area.category,
-            scope=Scope.objects.get(batch=other_membership.batch),
-        )
-        other = self.create_revision(area=other_area, kind="timetable", title="Batch B class card")
-        publishing.transition(self.publisher, other, "publish")
-        new = publishing.write_revision(
-            self.publisher,
-            {
-                "area": own.area,
-                "kind": "timetable",
-                "title": "Updated Batch A card",
-                "body": "Classes at 10 AM.",
-                "summary": "Schedule change",
-                "effective_at": timezone.now(),
-            },
-            own,
-        )
-        publishing.transition(self.publisher, new, "publish")
+    def test_timetable_notices_follow_the_current_batch(self):
+        batches = [Membership.objects.get(student__user=u).batch for u in (self.student, self.student2)]
+        own, other = (ContentItem.objects.get(kind="timetable", area__scope__batch=b) for b in batches)
+        new = publishing.operative(own)
         guest = self.client_for()
         student = self.client_for(self.student)
         student2 = self.client_for(self.student2)
-        self.assertEqual(guest.get("/api/class-cards").status_code, 403)
         self.assertEqual(guest.get(f"/api/public/posts/{own.pk}").status_code, 404)
         self.assertEqual(guest.get("/api/public/posts?kind=timetable").json(), [])
-        self.assertEqual([card["revision_id"] for card in student.get("/api/class-cards").json()], [new.pk])
-        self.assertEqual(
-            [card["revision_id"] for card in student2.get("/api/class-cards").json()], [other.pk]
-        )
-        historical = student.get(f"/api/public/posts/{own.pk}?revision={old.pk}").json()
-        self.assertTrue(historical["historical"])
-        self.assertEqual(historical["current_revision"], new.pk)
-        self.assertEqual(student.get(f"/api/public/posts/{other.item_id}").status_code, 404)
-        self.assertEqual(student2.get(f"/api/public/posts/{own.pk}?revision={old.pk}").status_code, 404)
+        self.assertEqual(student.get(f"/api/public/posts/{own.pk}").status_code, 200)
+        self.assertEqual(student.get(f"/api/public/posts/{other.pk}").status_code, 404)
+        self.assertEqual(student2.get(f"/api/public/posts/{own.pk}?revision={new.pk}").status_code, 404)
         self.assertEqual(self.client_for(self.publisher).get(f"/api/public/posts/{own.pk}").status_code, 200)
         self.assertEqual(
             guest.post(
@@ -1148,10 +1121,9 @@ class PortalTests(TestCase):
         membership = Membership.objects.get(student__user=self.student)
         membership.ends = now
         membership.save(update_fields=["ends"])
-        Membership.objects.create(student=membership.student, batch=other_membership.batch, starts=now)
-        self.assertEqual([card["revision_id"] for card in student.get("/api/class-cards").json()], [other.pk])
+        Membership.objects.create(student=membership.student, batch=batches[1], starts=now)
         self.assertEqual(student.get(f"/api/public/posts/{own.pk}").status_code, 404)
-        self.assertEqual(student.get(f"/api/public/posts/{other.item_id}").status_code, 200)
+        self.assertEqual(student.get(f"/api/public/posts/{other.pk}").status_code, 200)
         self.assertFalse(any(p["kind"] == "timetable" for p in student.get("/api/inbox").json()))
         call_command("deliver_notifications", verbosity=0)
         self.assertEqual(
@@ -1178,15 +1150,15 @@ class PortalTests(TestCase):
             "summary": "Schedule",
             "kind": "timetable",
         }
-        self.assertEqual(c.post("/api/posts", body, content_type="application/json").status_code, 400)
-        body["audience"] = audience(ContentItem.objects.get(kind="timetable").area_id)
-        response = c.post("/api/posts", body, content_type="application/json")
-        self.assertEqual(response.status_code, 201)
-        revision_id = response.json()["revision_id"]
-        self.assertEqual(
-            c.post(f"/api/revisions/{revision_id}/publish", {}, content_type="application/json").status_code,
-            200,
-        )
+        item = ContentItem.objects.filter(kind="timetable").first()
+        for refused in (
+            {**body, "audience": item.audience_keys},
+            {**body, "item_id": item.pk},
+            {**body, "item_id": item.pk, "kind": "general"},
+        ):
+            response = c.post("/api/posts", refused, content_type="application/json")
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(item.revisions.count(), 1)
         self.assertEqual(
             c.post("/api/posts", {**body, "kind": "general"}, content_type="application/json").status_code,
             403,

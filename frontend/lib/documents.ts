@@ -25,6 +25,8 @@ export const issueSchema = z.object({
   row: z.string().nullable().optional(),
   detail: z.string().optional().default(""),
   resolution: resolutionSchema,
+  /** A reason cannot settle this one: publishing needs the answer. */
+  must_fix: z.boolean().optional().default(false),
 });
 export type Issue = z.infer<typeof issueSchema>;
 
@@ -37,6 +39,9 @@ export const groupSchema = z.object({
   batch: z.string(),
   group: z.string(),
   all: z.boolean().optional().default(false),
+  // A typed timetable names batches and lab groups by id; no lab group means the whole batch.
+  batch_id: z.number().optional(),
+  lab_id: z.number().nullable().optional(),
 });
 export type Group = z.infer<typeof groupSchema>;
 
@@ -78,7 +83,14 @@ export const documentSummarySchema = z.object({
   id: z.string(),
   kind: z.enum(["seating", "timetable"]),
   title: z.string(),
-  status: z.enum(["scanning", "review", "failed", "published", "discarded"]),
+  status: z.enum([
+    "scanning",
+    "review",
+    "failed",
+    "published",
+    "discarded",
+    "withdrawn",
+  ]),
   error: z.string(),
   author: z.string(),
   created: z.string(),
@@ -88,7 +100,8 @@ export const documentSummarySchema = z.object({
 });
 export type DocumentSummary = z.infer<typeof documentSummarySchema>;
 
-export const documentDetailSchema = documentSummarySchema.extend({
+/** What a seating plan and a timetable under review share. */
+const reviewShape = {
   files: z.array(
     z.object({
       id: z.string(),
@@ -97,25 +110,19 @@ export const documentDetailSchema = documentSummarySchema.extend({
       detail: z.string(),
     }),
   ),
-  context: z.record(z.string(), z.union([z.string(), z.number()])),
   rows: z.array(rowSchema).optional(),
   issues: z.array(issueSchema).optional(),
-  mapping: z
-    .object({
-      batch: z.record(z.string(), mapEntry),
-      group: z.record(z.string(), mapEntry),
-      subject: z.record(z.string(), mapEntry),
-    })
-    .nullable()
-    .optional(),
   open_blocking: z.number().optional(),
   open_warnings: z.number().optional(),
   fingerprint: z.string().optional(),
-  plan: z.record(z.string(), z.number()).optional(),
   format: z.enum(["pdf", "xlsx"]).nullable().optional(),
   compared_with: z.string().nullable().optional(),
-  pages: z.array(z.unknown()).optional(),
-  source_upload: z.string().nullable().optional(),
+};
+
+export const documentDetailSchema = documentSummarySchema.extend({
+  ...reviewShape,
+  context: z.record(z.string(), z.union([z.string(), z.number()])),
+  plan: z.record(z.string(), z.number()).optional(),
   rooms: z
     .array(
       z.object({
@@ -125,19 +132,80 @@ export const documentDetailSchema = documentSummarySchema.extend({
       }),
     )
     .optional(),
-  slots: z.array(z.object({ start: z.string(), end: z.string() })).optional(),
-  timetable_rows: z
-    .array(z.object({ batch: z.string(), group: z.string() }))
-    .optional(),
-  options: z
-    .object({
-      batches: z.array(option).optional(),
-      groups: z.array(option.extend({ batch_id: z.number() })).optional(),
-      subjects: z.array(option).optional(),
-    })
-    .optional(),
 });
 export type DocumentDetail = z.infer<typeof documentDetailSchema>;
+
+export const timetableSummarySchema = documentSummarySchema.extend({
+  typed: z.boolean(),
+  batches: z.array(z.string()),
+  starts_on: z.string().nullable(),
+  ends_on: z.string().nullable(),
+  state: z.enum(["draft", "now", "later", "past", "replaced", "withdrawn"]),
+  can_write: z.boolean(),
+  can_publish: z.boolean(),
+});
+export type TimetableSummary = z.infer<typeof timetableSummarySchema>;
+
+const periodSchema = z.object({
+  name: z.string(),
+  starts: z.string(),
+  ends: z.string(),
+});
+export type Period = z.infer<typeof periodSchema>;
+
+export const timetableDetailSchema = timetableSummarySchema.extend({
+  ...reviewShape,
+  context: z.object({
+    days_off: z.array(z.string()).default([]),
+    note: z.string().default(""),
+    batches: z.array(z.number()).default([]),
+    left_out: z.array(z.string()).default([]),
+  }),
+  mapping: z
+    .object({
+      batch: z.record(z.string(), mapEntry),
+      group: z.record(z.string(), mapEntry),
+      subject: z.record(z.string(), mapEntry),
+    })
+    .nullable()
+    .optional(),
+  left_out: z
+    .array(z.object({ key: z.string(), label: z.string() }))
+    .default([]),
+  timetable_rows: z.array(groupSchema).default([]),
+  period: periodSchema.nullable().optional(),
+  options: z
+    .object({
+      batches: z.array(option),
+      groups: z.array(option.extend({ batch_id: z.number() })),
+      subjects: z.array(option.extend({ name: z.string() })),
+    })
+    .default({ batches: [], groups: [], subjects: [] }),
+});
+export type TimetableDetail = z.infer<typeof timetableDetailSchema>;
+
+export const timetablePlanSchema = z.object({
+  plan: z.object({
+    classes: z.number(),
+    notify: z.number(),
+    batches: z.array(
+      z.object({
+        id: z.number(),
+        label: z.string(),
+        students: z.number(),
+        changed: z.boolean(),
+      }),
+    ),
+    replaces: z.array(
+      z.object({
+        title: z.string(),
+        starts_on: z.string(),
+        ends_on: z.string(),
+        batches: z.array(z.string()),
+      }),
+    ),
+  }),
+});
 
 export const calendarStatusSchema = z.object({
   configured: z.boolean(),
@@ -158,6 +226,13 @@ const classSchema = z.object({
 });
 export type ClassRow = z.infer<typeof classSchema>;
 
+/** Whether a timetable covers these dates, and what staff told students about it. */
+const weekState = {
+  covered: z.boolean(),
+  note: z.object({ text: z.string(), published_at: z.string() }).nullable(),
+};
+export type WeekNote = z.infer<z.ZodObject<typeof weekState>>["note"];
+
 export const scheduleSchema = z.object({
   seats: z.array(
     z.object({
@@ -171,20 +246,36 @@ export const scheduleSchema = z.object({
   classes: z.object({
     week_start: z.string().nullable(),
     sessions: z.array(classSchema),
+    ...weekState,
   }),
 });
 export type Schedule = z.infer<typeof scheduleSchema>;
 
 export const timetableDirectorySchema = z.object({
-  period: z.string().nullable(),
+  period: periodSchema.nullable(),
   batches: z.array(
-    z.object({ id: z.number(), name: z.string(), year: z.number() }),
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      year: z.number(),
+      can_write: z.boolean(),
+    }),
   ),
 });
 export const batchWeekSchema = z.object({
   batch: z.object({ id: z.number(), label: z.string() }),
   week_start: z.string(),
   sessions: z.array(classSchema.extend({ labs: z.array(z.string()) })),
+  ...weekState,
+  timetable: z
+    .object({
+      id: z.string(),
+      title: z.string(),
+      starts_on: z.string(),
+      ends_on: z.string(),
+    })
+    .nullable(),
+  can_write: z.boolean(),
 });
 export const collegeDaySchema = z.object({
   date: z.string(),
@@ -201,7 +292,15 @@ export const collegeDaySchema = z.object({
 });
 export type CollegeDay = z.infer<typeof collegeDaySchema>;
 
-export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const WEEKDAYS = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
 export const ZONE = "Asia/Kolkata";
 
 /** Calendar dates in the college's time zone, as YYYY-MM-DD. */
@@ -250,6 +349,12 @@ export function dayLabel(value: string) {
     month: "short",
     timeZone: ZONE,
   });
+}
+/** “Data Structures Lecture”, but “Systems Lab” rather than “Systems Lab Lab”. */
+export function classTitle(subject = "", kind = "") {
+  return ` ${subject}`.toLowerCase().endsWith(` ${kind}`.toLowerCase())
+    ? subject
+    : `${subject} ${kind}`.trim();
 }
 export function groupLabel(g: Group) {
   return g.group ? `${g.batch} · ${g.group}` : g.batch;

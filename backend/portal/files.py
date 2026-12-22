@@ -8,7 +8,7 @@ from django.db import transaction
 from PIL import Image
 from django.utils import timezone
 from . import upload_storage
-from .access import require, content_allowed, can_read_class_card, lock_portal, audit
+from .access import require, content_allowed, lock_portal, audit
 from .models import Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
@@ -230,7 +230,7 @@ def remove(user, upload):
 
 def publish_files(revision):
     # Files stay outside web roots; the download endpoint enforces publication.
-    revision.attachments.filter(scan__in=RELEASABLE_SCANS).update(public=revision.item.kind != "timetable")
+    revision.attachments.filter(scan__in=RELEASABLE_SCANS).update(public=True)
 
 
 def download(user, upload):
@@ -245,17 +245,14 @@ def download(user, upload):
         and upload.revision.effective_at <= timezone.now()
         and not upload.revision.item.withdrawn
     )
-    class_card = upload.revision_id and upload.revision.item.kind == "timetable"
     if (
-        (not published or class_card)
+        not published
         and user.is_authenticated
         and AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
     ):
         raise PermissionDenied("Change your initial password before accessing private files.")
     if upload.revision_id:
         rev = upload.revision
-        if published and class_card and not can_read_class_card(user, rev.item.area):
-            raise PermissionDenied("This class card belongs to another batch.")
         if not published:
             if not any(
                 content_allowed(user, action, rev.item.area, rev.item.kind)

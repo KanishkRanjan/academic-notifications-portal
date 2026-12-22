@@ -71,8 +71,8 @@ CATALOGUE = (
     _entry(
         "documents.import",
         "Content",
-        "Import seating plans and timetables",
-        "Upload exam seating plans and weekly timetables, check what was read and correct it. "
+        "Import seating plans",
+        "Upload exam seating plans, check what was read and correct it. "
         "Publishing still needs the publish permission for each audience.",
         global_only=True,
     ),

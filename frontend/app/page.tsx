@@ -80,7 +80,6 @@ import { AcademicAdmin } from "../components/academic";
 import { StaffClassCards } from "../components/class-cards";
 import { MySchedule } from "../components/my-schedule";
 import { PasswordDialog } from "../components/password";
-import type { WorkspaceStart } from "../lib/academic";
 import {
   portalPaths,
   portalView,
@@ -167,12 +166,6 @@ export default function Portal() {
   const mustChangePassword = session?.user?.must_change_password ?? false;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [classCards, setClassCards] = useState<
-    | { kind: "loading" }
-    | { kind: "ready"; posts: Post[] }
-    | { kind: "error"; message: string }
-  >({ kind: "loading" });
-  const [classCardRetry, setClassCardRetry] = useState(0);
   const [mobile, setMobile] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -235,34 +228,6 @@ export default function Portal() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  useEffect(() => {
-    if (
-      view !== "timetable" ||
-      session?.user?.category !== "student" ||
-      session.user.must_change_password
-    )
-      return;
-    let active = true;
-    setClassCards({ kind: "loading" });
-    void api("class-cards", z.array(postSchema)).then(
-      (posts) => {
-        if (active) setClassCards({ kind: "ready", posts });
-      },
-      (err: unknown) => {
-        if (active)
-          setClassCards({
-            kind: "error",
-            message:
-              err instanceof Error
-                ? err.message
-                : "Could not load your class card.",
-          });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [view, session?.user, classCardRetry]);
   const guestViewsRecorded = useRef(new Set<number>());
   const postRequest = useRef(0);
   const readPost = useCallback(
@@ -410,17 +375,10 @@ export default function Portal() {
     go(portalPaths[next]);
   }
 
-  function compose(start: WorkspaceStart) {
-    if (start.type === "revision") {
-      const kind = start.post.kind;
-      const category =
-        workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
-      go(`${workspacePath(category, "published")}?edit=${start.post.id}`);
-    } else if (start.type === "targeted") {
-      go(
-        `${workspacePath(start.kind, "drafts")}?compose=targeted&audience=${encodeURIComponent(start.audience)}`,
-      );
-    }
+  function revise(post: Detail) {
+    const category =
+      workspaceTypes.find((item) => item.id === post.kind)?.id ?? "general";
+    go(`${workspacePath(category, "published")}?edit=${post.id}`);
   }
 
   const pending = inbox.filter((p) => p.acknowledgement && !p.acknowledged);
@@ -792,10 +750,10 @@ export default function Portal() {
                 session?.areas.some(
                   (a) =>
                     a.id === detail.area_id &&
-                    (detail.kind !== "timetable" || a.batch_id !== null) &&
+                    detail.kind !== "timetable" &&
                     contentAllowed(a, "write", detail.kind),
                 )
-                  ? () => compose({ type: "revision", post: detail })
+                  ? () => revise(detail)
                   : undefined
               }
               login={() => setLoginOpen(true)}
@@ -1093,17 +1051,7 @@ export default function Portal() {
               )}
               {view === "timetable" &&
                 session?.user?.category === "management" && (
-                  <StaffClassCards
-                    areas={session.areas}
-                    navigate={followNavigation}
-                    card={(post) => (
-                      <PostCard
-                        key={post.id}
-                        post={post}
-                        open={() => void openPost(post.id)}
-                      />
-                    )}
-                  />
+                  <StaffClassCards navigate={followNavigation} />
                 )}
               {view === "timetable" &&
                 session?.user?.category === "student" && (
@@ -1111,32 +1059,10 @@ export default function Portal() {
                     <div className="page-heading">
                       <div>
                         <h1 id="class-card-heading">Your class card</h1>
-                        <p>Published timetables for your current batch.</p>
+                        <p>The timetable for your current batch.</p>
                       </div>
                     </div>
                     <MySchedule />
-                    {classCards.kind === "loading" ? (
-                      <p role="status">Loading your class card…</p>
-                    ) : classCards.kind === "error" ? (
-                      <LoadError
-                        message={classCards.message}
-                        retry={() => setClassCardRetry((count) => count + 1)}
-                      />
-                    ) : classCards.posts.length ? (
-                      <div className="feed-list">
-                        {classCards.posts.map((post) => (
-                          <PostCard
-                            key={post.id}
-                            post={post}
-                            open={() => void openPost(post.id)}
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="empty">
-                        No class card has been published for your current batch.
-                      </p>
-                    )}
                   </section>
                 )}
               {view === "forms" &&
@@ -1267,11 +1193,7 @@ export default function Portal() {
               )}
               {view === "access" && session && <RolesManager />}
               {view === "roster" && session && (
-                <AcademicAdmin
-                  session={session}
-                  changed={refresh}
-                  compose={compose}
-                />
+                <AcademicAdmin session={session} changed={refresh} />
               )}
               {view === "preferences" && session && (
                 <Preferences
@@ -1736,12 +1658,18 @@ function PostDetail({
             <strong>You’re reading a previous version.</strong>
             <p>
               {post.kind === "timetable"
-                ? "This class card has been superseded. Check the current timetable."
+                ? "A newer timetable was published. Check your class card."
                 : "Check the current version before acting on these details."}
             </p>
-            <a href={`/?post=${post.id}`}>
+            <a
+              href={
+                post.kind === "timetable"
+                  ? portalPaths.timetable
+                  : `/?post=${post.id}`
+              }
+            >
               {post.kind === "timetable"
-                ? "Open the current class card"
+                ? "Open your class card"
                 : "Open the current version"}
             </a>
           </div>

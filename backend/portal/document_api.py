@@ -1,16 +1,17 @@
-"""HTTP routes for importing seating plans and timetables. Permissions live in documents.py."""
+"""HTTP routes for seating plans and class timetables. Permissions live in documents.py."""
 
 import datetime
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Max, Prefetch
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.response import Response
 
-from . import documents, files, google_calendar
+from . import documents, files, google_calendar, timetables
 from .access import require_global
-from .models import DocumentImport, LabGroup
+from .models import DocumentImport, LabGroup, TimetableCoverage
 
 
 class Strict(serializers.Serializer):
@@ -23,12 +24,12 @@ class Strict(serializers.Serializer):
 class RowInput(Strict):
     key = serializers.CharField(max_length=20)
     values = serializers.DictField()
-    reason = serializers.CharField(max_length=500)
+    reason = serializers.CharField(max_length=500, allow_blank=True, default="")
 
 
 class ExcludeInput(Strict):
     key = serializers.CharField(max_length=20)
-    reason = serializers.CharField(max_length=500, allow_null=True)
+    reason = serializers.CharField(max_length=500, allow_null=True, allow_blank=True)
 
 
 class ResolveInput(Strict):
@@ -47,7 +48,7 @@ class PublishInput(Strict):
 
 
 class DiscardInput(Strict):
-    reason = serializers.CharField(max_length=500)
+    reason = serializers.CharField(max_length=500, allow_blank=True)
 
 
 def parsed(schema, data):
@@ -67,12 +68,74 @@ def summary(document):
         "created": document.created.isoformat(),
         "published_at": document.published_at.isoformat() if document.published_at else None,
         "replaces": str(document.replaces_id) if document.replaces_id else None,
-        "replaced": document.replacements.filter(status="published").exists(),
+        "replaced": document.kind == "seating" and document.replacements.filter(status="published").exists(),
     }
 
 
+def timetable_summary(document, rights, live=None):
+    """A timetable for the lists: its batches, its dates and what this person can do with it."""
+    if document.status in {"published", "withdrawn"}:
+        batches = [c.batch for c in document.coverages.all()]
+        ids = {b.pk for b in batches}
+    else:
+        ids = documents.batch_ids(document)
+        batches = [rights.areas[pk].scope.batch for pk in ids if pk in rights.areas]
+    dates = documents.span(document)
+    if document.status == "withdrawn":
+        state = "withdrawn"
+    elif document.status != "published" or not dates:
+        state = "draft"
+    elif dates[1] < documents.today():
+        state = "past"
+    elif live is not None and document.pk not in live:
+        state = "replaced"
+    else:
+        state = "later" if dates[0] > documents.today() else "now"
+    return {
+        **summary(document),
+        "typed": documents.is_typed(document),
+        "batches": [
+            documents.batch_name(b) for b in sorted(batches, key=lambda b: (b.year.number, b.name, b.pk))
+        ],
+        "starts_on": dates and dates[0].isoformat(),
+        "ends_on": dates and dates[1].isoformat(),
+        "state": state,
+        "can_write": any(rights.may("write", pk) for pk in ids) or (not ids and rights.any("write")),
+        "can_publish": bool(ids) and rights.all("publish", ids),
+    }
+
+
+def live_timetables():
+    """Published timetables that some batch still follows on a date from today."""
+    today = documents.today()
+    last = TimetableCoverage.objects.filter(document__status="published").aggregate(last=Max("ends"))["last"]
+    if last is None or last < today:
+        return set()
+    shown = documents.Shown(today, last)
+    return {c.document_id for batch_id in shown.by_batch for c in shown.all(batch_id)}
+
+
+def timetable_list(user):
+    rights = documents.TimetableRights(user)
+    if not (rights.any("write") or rights.any("publish")):
+        raise PermissionDenied("You cannot manage timetables.")
+    found = DocumentImport.objects.filter(kind="timetable").select_related("author").order_by("-created")
+    drafts = [documents.refresh(d) for d in found.filter(status__in=["scanning", "review", "failed"])[:200]]
+    published = (
+        found.filter(status__in=["published", "withdrawn"])
+        .order_by("-published_at")
+        .prefetch_related(
+            Prefetch("coverages", queryset=TimetableCoverage.objects.select_related("batch__year"))
+        )[:200]
+    )
+    live = live_timetables()
+    return [timetable_summary(d, rights, live) for d in [*drafts, *published] if rights.open(d)]
+
+
 def detail(document, user):
-    result = summary(document)
+    timetable = document.kind == "timetable"
+    rights = documents.TimetableRights(user) if timetable else None
+    result = timetable_summary(document, rights) if timetable else summary(document)
     result["files"] = [
         {
             "id": str(f.upload_id),
@@ -83,43 +146,58 @@ def detail(document, user):
         for f in document.files.select_related("upload")
     ]
     result["context"] = document.context
-    if document.status in {"review", "published"}:
-        state = documents.review(document)
+    if document.status in {"review", "published", "withdrawn"}:
+        state = documents.review(document, rights if document.status == "review" else None)
         result.update(state)
-        result["plan"] = documents.plan(document, state)
         result["format"] = document.result.get("format")
         result["compared_with"] = document.result.get("compared_with")
         result["pages"] = document.result.get("pages", [])
         result["source_upload"] = document.result.get("upload")
-        if document.kind == "seating":
+        if not timetable:
+            result["plan"] = documents.plan(document, state)
             result["rooms"] = document.result.get("rooms", [])
         else:
-            result["slots"] = document.result.get("slots", [])
-            result["timetable_rows"] = document.result.get("rows", [])
+            left_out = document.context.get("left_out", [])
+            result["left_out"] = [
+                {"key": key, "label": label}
+                for key, label in {
+                    documents.normal(r["batch"]): r["batch"] for r in document.result.get("rows", [])
+                }.items()
+                if key in left_out
+            ]
+            result["timetable_rows"] = documents.class_groups(document)
             candidates = documents.candidate_batches(document)
+            period = candidates[0].period if candidates else None
+            result["period"] = period and timetables.period_dates(period)
+            candidates = [b for b in candidates if rights.may("write", b.pk)]
             result["options"] = {
-                "batches": [
-                    {"id": b.pk, "label": f"Year {b.year.number} · {b.name} · {b.period.name}"}
-                    for b in candidates
-                ],
+                "batches": [{"id": b.pk, "label": documents.batch_name(b)} for b in candidates],
                 "groups": [
                     {"id": g.pk, "batch_id": g.batch_id, "label": g.name}
                     for g in LabGroup.objects.open().filter(batch__in=candidates).order_by("name")
                 ],
                 "subjects": [
-                    {"id": s.pk, "label": f"{s.code} · {s.name}"}
+                    {"id": s.pk, "label": f"{s.code} · {s.name}", "name": s.name}
                     for s in documents.offered_subjects(document)
                 ],
             }
     return result
 
 
+def timetable_details(data):
+    """The dates and batches sent with a new timetable. A form upload sends them as text."""
+    fields = ["starts_on", "ends_on", "days_off", "batches"]
+    return {f: data.get(f) for f in fields if data.get(f)}
+
+
 def handle(request, route, parts, method, data):
     user = request.user
     if route == "documents" and method == "GET":
-        documents.require_import(user)
-        found = DocumentImport.objects.select_related("author").order_by("-created")[:200]
-        return Response([summary(documents.refresh(d)) for d in found])
+        if request.query_params.get("kind") == "timetable":
+            return Response(timetable_list(user))
+        require_global(user, "documents.import")
+        found = DocumentImport.objects.filter(kind="seating").select_related("author").order_by("-created")
+        return Response([summary(documents.refresh(d)) for d in found[:200]])
     if route == "documents" and method == "POST":
         replaces = data.get("replaces") or None
         document = documents.create(
@@ -128,6 +206,7 @@ def handle(request, route, parts, method, data):
             data.get("title", ""),
             request.FILES.getlist("files"),
             get_object_or_404(DocumentImport, pk=replaces) if replaces else None,
+            timetable_details(data) if data.get("kind") == "timetable" else None,
         )
         return Response(summary(document), status=201)
     if route == "my-schedule" and method == "GET":
@@ -145,7 +224,7 @@ def handle(request, route, parts, method, data):
     if len(parts) < 2 or parts[0] != "documents":
         return None
     document = get_object_or_404(DocumentImport, pk=parts[1])
-    documents.require_import(user)
+    documents.require_open(user, document)
     action = parts[2] if len(parts) == 3 else None
     if len(parts) == 4 and parts[2] == "source" and method == "GET":
         link = get_object_or_404(document.files.select_related("upload"), upload_id=parts[3])
@@ -158,6 +237,8 @@ def handle(request, route, parts, method, data):
         return response
     if action is None and method == "GET":
         return Response(detail(documents.refresh(document), user))
+    if action == "plan" and method == "GET" and document.status == "review":
+        return Response({"plan": documents.plan(document)})
     if method != "POST":
         return None
     if action == "rows":
@@ -176,6 +257,10 @@ def handle(request, route, parts, method, data):
         document = documents.map_label(user, document, values["kind"], values["label"], values["target"])
     elif action == "publish":
         document = documents.publish(user, document, parsed(PublishInput, data)["fingerprint"])
+    elif action == "copy":
+        document = documents.copy(user, document)
+    elif action == "withdraw":
+        document = documents.withdraw(user, document, parsed(DiscardInput, data)["reason"])
     elif action == "discard":
         document = documents.discard(user, document, parsed(DiscardInput, data)["reason"])
     else:

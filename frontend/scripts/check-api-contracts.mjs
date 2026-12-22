@@ -189,7 +189,6 @@ for (const kind of [
   "exam",
   "policy",
   "subject",
-  "timetable",
   "form",
   "poll",
   "meeting",
@@ -210,11 +209,32 @@ for (const kind of [
 await request("forms", client.formSchema.array());
 await request("polls", client.pollSchema.array());
 const imports = await request(
-  "documents",
+  "documents?kind=seating",
   documents.documentSummarySchema.array(),
 );
 for (const entry of imports)
   await request("documents/" + entry.id, documents.documentDetailSchema);
+const classTimetables = await request(
+  "documents?kind=timetable",
+  documents.timetableSummarySchema.array(),
+);
+for (const entry of classTimetables)
+  await request("documents/" + entry.id, documents.timetableDetailSchema);
+const published = classTimetables.find((entry) => entry.state === "now");
+if (published) {
+  // A copy of a published timetable is a draft nobody else sees; it is discarded again.
+  const copy = await request(
+    `documents/${published.id}/copy`,
+    documents.timetableDetailSchema,
+    {},
+  );
+  await request(`documents/${copy.id}/plan`, documents.timetablePlanSchema);
+  await request(
+    `documents/${copy.id}/discard`,
+    documents.timetableDetailSchema,
+    { reason: "Contract check" },
+  );
+}
 await request("calendar/status", documents.calendarStatusSchema);
 await request("my-schedule", documents.scheduleSchema);
 const timetables = await request(
@@ -222,12 +242,9 @@ const timetables = await request(
   documents.timetableDirectorySchema,
 );
 for (const { id } of timetables.batches.slice(0, 1))
-  await request(
-    `timetables/batch/${id}`,
-    documents.batchWeekSchema.extend({ cards: client.postSchema.array() }),
-  );
+  await request(`timetables/batch/${id}`, documents.batchWeekSchema);
 await request("timetables/day", documents.collegeDaySchema);
 await request("logout", client.okSchema, {});
 console.log(
-  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, document imports, staff timetables and calendar status.",
+  "Live HTTP contracts passed: session, categories, current posts, policy histories, workspace, academics, batches, move checks, recent moves, year change, management controls/reports, roles/audit/permission checker, onboarding, meetings, Google configuration, audience trees and counts, forms, polls, seating plans, timetables, staff class cards and calendar status.",
 );

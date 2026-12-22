@@ -73,9 +73,6 @@ export const academicSchema = z.object({
   ),
 });
 export type AcademicData = z.infer<typeof academicSchema>;
-export type WorkspaceStart =
-  | { type: "targeted"; kind: "subject" | "timetable"; audience: string }
-  | { type: "revision"; post: Detail };
 export function collegeDate(date: Date, timeZone: string) {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone,

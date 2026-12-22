@@ -47,7 +47,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 ## What works
 
-- Public, searchable general, subject and exam announcements and policies. The Class card page shows published timetables for the signed-in student’s current batch. Staff can view any batch's week, or one day across the whole college by time or by room.
+- Public, searchable general, subject and exam announcements and policies. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
 - Illustrated policy categories. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
 - Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, authenticated-open and acknowledgement reports. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
@@ -122,9 +122,15 @@ Authorized staff use **Reports & controls** for version-specific recipient histo
 
 Use **Refresh reports** after a delivery worker runs. A retry queues a delivery; transport acceptance does not prove inbox arrival or reading. The worker skips obsolete reminder obligations. These management screens complete the management phase in [STATUS.md](docs/STATUS.md).
 
-## Seating plans and timetables
+## Timetables
 
-Under **Academic administration → Seating plans & timetables**, a user with `documents.import` uploads an exam seating plan or weekly timetable as the sheet's PDF export, the original .xlsx, or both. Scanned pages are refused. The review screen shows every seat or session beside the source PDF with its cell outlined, the checks to settle, and the batch and sub-batch names to map. After the exam details or week are entered and every check is settled, **Publish and notify** sends each matched student their own room and seat, or updates the class cards of the batches concerned. Students see their seat and the week's classes on **Your class card**. Roll numbers not in the portal are never notified; add them through roster import. Uploading a corrected file as a replacement notifies only what changed. Optional Google Calendar sync is described in [Calendar sync](docs/CALENDAR.md); run `./scripts/manage process_calendar_jobs` when it is configured. It was tested against a fake Calendar API, not a real Google account.
+Under **Workspace → Timetables**, or from a batch on the **Class card** page, staff who may write timetables add one for their batches with **Add timetable**. They type the classes in, or upload the sheet's PDF export, the original .xlsx, or both. A timetable runs between two dates, repeats every week and can list days off. The draft is saved and can be reopened. The last step shows which batches and students are affected and what it replaces; **Publish and notify** tells only the batches whose classes changed, with an optional short note.
+
+For each batch and date, the most recently published timetable that covers it is shown. To change one week, publish a timetable for that week. **Change** opens a copy as a draft, and **Take down** shows the earlier timetable again.
+
+## Seating plans
+
+Under **Academic administration → Seating plans**, a user with `documents.import` uploads an exam seating plan as the sheet's PDF export, the original .xlsx, or both. Scanned pages are refused. The review screen shows every seat beside the source PDF with its cell outlined, and the checks to settle. After the exam details are entered and every check is settled, **Publish and notify** sends each matched student their own room and seat, also shown on **Your class card**. Roll numbers not in the portal are never notified; add them through roster import. Uploading a corrected file as a replacement notifies only what changed. Optional Google Calendar sync is described in [Calendar sync](docs/CALENDAR.md); run `./scripts/manage process_calendar_jobs` when it is configured. It was tested against a fake Calendar API, not a real Google account.
 
 ## Email, uploads and meetings
 

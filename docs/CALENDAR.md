@@ -1,14 +1,14 @@
 # Google Calendar sync
 
-Published seating plans and timetables can be pushed to students' Google Calendars. Sync is **off** until it is configured. The portal works fully without it: students see their seat and classes on their class card and in the notice, and staff see "Calendar sync is off" in **Academic administration → Seating plans & timetables**.
+Published seating plans and timetables can be pushed to students' Google Calendars. Sync is **off** until it is configured. The portal works fully without it: students see their seat and classes on their class card and in the notice, and staff see "Calendar sync is off" in **Academic administration → Seating plans**.
 
 The connector has been tested with PostgreSQL against a fake Calendar API served through an in-process HTTP transport. A real Google Workspace, service account and Calendar API access have **not** been verified. Keep that distinction when demonstrating or deploying it.
 
 ## What it does
 
-- **Classes.** Each lab group (sub-batch) gets one calendar owned by a Workspace account the college chooses. It is shared read-only with the group's current members and added to their calendar list. One event per session goes into that calendar, so a week costs one event per session and group, not one per student. When membership changes, the next sync of that calendar adds and removes readers.
+- **Classes.** Each lab group (sub-batch) gets one calendar owned by a Workspace account the college chooses. It is shared read-only with the group's current members and added to their calendar list. One event per class and date goes into that calendar, not one per student. When membership changes, the next sync of that calendar adds and removes readers.
 - **Exams.** Each matched student gets one event in their own primary calendar, with the room as the location, the seat in the description and a 60-minute reminder.
-- **New versions.** Publishing a replacement deletes the previous version's events and creates the new ones.
+- **Changes.** Publishing or taking down a timetable queues only the difference, from today on: classes that stay the same keep their events, and past ones are left alone. A replaced seating plan deletes the previous version's events and creates the new ones.
 - **Idempotency.** Every event carries the portal's id in `extendedProperties.private.portal`. Before creating an event, the connector looks for one with that id, so a create whose answer was lost is found on retry instead of repeated. Unchanged events are not rewritten.
 - **Retries.** Rate limits and 5xx answers are retried with exponential backoff (30 s, 60 s, 120 s …) up to six attempts; other errors fail the job. **Retry failed** in the status panel requeues failed work.
 - Students whose email is outside `GOOGLE_CALENDAR_DOMAIN` are skipped and counted as such.

@@ -216,7 +216,7 @@ def write_revision(actor, data, item=None):
             raise ValidationError("Choose categories available for this type of post.")
         topics = known
     if kind == "timetable" and not area.scope.batch_id:
-        raise ValidationError("Choose a batch audience for this class card.")
+        raise ValidationError("A timetable notice goes to one batch.")
     if item:
         item = ContentItem.objects.select_for_update().get(pk=item.pk)
         if data.get("kind", item.kind) != item.kind or (data.get("area") and data["area"].pk != item.area_id):
@@ -288,8 +288,6 @@ def transition(actor, revision, action, targets=None):
     else:
         from .files import publish_files, RELEASABLE_SCANS
 
-        if revision.item.kind == "timetable" and not revision.item.area.scope.batch_id:
-            raise ValidationError("Create a class card for a batch before publishing.")
         if revision.item.kind == "policy" and (
             revision.state != "approved"
             or not revision.approval_set.filter(fingerprint=fingerprint(revision)).exists()

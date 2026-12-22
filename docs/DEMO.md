@@ -15,7 +15,7 @@ Start the database and `scripts/dev`. Open http://127.0.0.1:3100. Use generated 
 11. Choose **Undo year change** and enter a reason. Everyone keeps their current batch, and students whose plan was changed separately are named. Verify the cancelled plan and its reason in Students & accounts.
 12. Test attachments with a real configured scanner. Without one, verify quarantine and publication/submission rejection. Do not describe this as a successful clean upload test.
 13. Link a Google Meet URL as staff. A targeted student can open it through an authenticated join action. There is no hosted video or attendance claim.
-14. As `publisher`, open **Class card**. Choose a year and batch, step through the weeks and open a published class card. Open **Whole college** and switch between By time and By room. The demo data has no imported timetable, so publish one first under **Seating plans & timetables** to see classes. A student sees only their own batch.
+14. As `publisher`, open **Class card** and choose Year 2, Batch A: the demo timetable and its staff note are shown. Choose a batch without one and press **Add timetable**. Pick **Type it in**, set the dates, add classes with **Save and add another**, then continue to **Publish and notify**. Under **Workspace → Timetables**, change one week, take it down again, and leave and reopen a draft. On **Class card**, open **Whole college** and switch between By time and By room. A student sees only their own classes and the note.
 
 Repeat the principal views at mobile width and with keyboard navigation. A build pass does not validate those interactions. Actual execution evidence and unfinished checks belong in STATUS.md.
 

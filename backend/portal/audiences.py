@@ -47,7 +47,6 @@ FAMILIES = {
     "exam": COLLEGE_FAMILY,
     "policy": COLLEGE_FAMILY,
     "subject": SUBJECT_FAMILY,
-    "timetable": {"batch"},
     "form": COLLEGE_FAMILY | SUBJECT_FAMILY,
     "poll": COLLEGE_FAMILY | SUBJECT_FAMILY,
     "meeting": COLLEGE_FAMILY | SUBJECT_FAMILY,
@@ -305,13 +304,10 @@ def tree(user, kind):
     areas = _areas(usable, kind) if usable else {}
     allowed = {t.key for t in usable if _allowed(resolver, kind, areas[t.scope.pk])}
     counts = _counts(catalogue)
-    single = kind == "timetable"
 
     def node(key):
         t = catalogue.targets[key]
         kids = [n for k in catalogue.children.get(key, []) if (n := node(k))]
-        if single and t.family == "batch":
-            kids = []
         selectable = key in allowed
         if not selectable and not kids:
             return None
@@ -485,8 +481,6 @@ def parse(catalogue, kind, keys):
         for t in targets
         if not (set(catalogue.ancestors(t.key)) & chosen) and not (t.key != "college" and "college" in chosen)
     ]
-    if kind == "timetable" and len(targets) != 1:
-        raise ValidationError({"audience": "Choose one batch for this class card."})
     return targets
 
 

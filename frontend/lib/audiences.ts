@@ -2,14 +2,7 @@ import { z } from "zod";
 
 /** The kinds Django builds an audience tree for. The category follows the kind. */
 export type AudienceKind =
-  | "general"
-  | "exam"
-  | "policy"
-  | "subject"
-  | "timetable"
-  | "form"
-  | "poll"
-  | "meeting";
+  "general" | "exam" | "policy" | "subject" | "form" | "poll" | "meeting";
 
 export type AudienceNode = {
   key: string | null;

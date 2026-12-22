@@ -7,6 +7,7 @@ are never used as fixtures.
 import datetime
 import io
 import json
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core import mail
@@ -540,6 +541,10 @@ class DocumentFlowTests(TestCase):
         state = self.settle(document)
         documents.publish(self.owner, document, state["fingerprint"])
         self.assertEqual(ClassSession.objects.filter(document=document).count(), 9)
+        self.assertEqual(
+            set(document.coverages.values_list("starts", "ends")),
+            {(datetime.date(2026, 11, 2), datetime.date(2026, 11, 8))},  # the week the sheet names
+        )
         self.assertEqual(document.revisions.count(), 2)
         self.assertEqual(
             set(document.revisions.values_list("item__area__category__name", flat=True)), {"Timetable"}
@@ -555,7 +560,7 @@ class DocumentFlowTests(TestCase):
         local = lambda v: datetime.datetime.fromisoformat(v).astimezone(documents.zone()).strftime("%a %H:%M")  # noqa: E731
         nt = next(s for s in theirs if s["subject"] == "Number Theory" and s["kind"] == "Tutorial")
         self.assertEqual((local(nt["starts"]), local(nt["ends"])), ("Mon 12:00", "Mon 14:00"))
-        staff = timetables.week(self.batches["Gauss"][0].pk, "2026-11-02")["sessions"]
+        staff = timetables.week(self.owner, self.batches["Gauss"][0].pk, "2026-11-02")["sessions"]
         self.assertEqual(
             [(s["subject"], s["labs"]) for s in staff if s["kind"] in {"Lab", "Tutorial"}],
             [("Stats", ["Prime"]), ("Number Theory", ["Square"])],
@@ -575,12 +580,12 @@ class DocumentFlowTests(TestCase):
         for block in changed.blocks:
             if block.text.startswith("GEO Lab"):
                 block.text = "GEO Lab\n(Ring = 607)"  # a room change for Noether only
-        document.refresh_from_db()
-        newer = self.upload(
-            "timetable", [("tt.xlsx", changed.xlsx())], title="Sem 3 timetable", replaces=document
-        )
+        newer = self.upload("timetable", [("tt.xlsx", changed.xlsx())], title="Room change")
         newer.refresh_from_db()
-        self.assertEqual(documents.plan(newer)["notify_batches"], 1)
+        planned = documents.plan(newer)
+        self.assertEqual([b["label"] for b in planned["batches"] if b["changed"]], ["Year 2 · Batch Noether"])
+        self.assertEqual(planned["replaces"][0]["title"], "Sem 3 timetable")
+        self.assertEqual(planned["notify"], 0)  # only Gauss has a student
         documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
         self.assertEqual(
             list(newer.revisions.values_list("item__area__scope__batch__name", flat=True)), ["Noether"]
@@ -589,16 +594,20 @@ class DocumentFlowTests(TestCase):
     def test_changing_the_documents_week_needs_acknowledging(self):
         document = self.timetable_ready()
         self.assertNotIn("week_changed", codes(documents.review(document)))
-        documents.set_context(self.owner, document, {"week_start": "2026-12-21"})
+        dates = lambda first, last: {"starts_on": first, "ends_on": last}  # noqa: E731
+        documents.set_context(self.owner, document, dates("2026-10-26", "2026-12-20"))
+        document.refresh_from_db()
+        self.assertNotIn("week_changed", codes(documents.review(document)))  # still includes that week
+        documents.set_context(self.owner, document, dates("2026-12-21", "2026-12-27"))
         document.refresh_from_db()
         first = next(i for i in documents.review(document)["issues"] if i["code"] == "week_changed")
         self.assertEqual(first["level"], "warning")
-        self.assertIn("2026-11-02", first["message"])
+        self.assertIn("2 Nov 2026", first["message"])
         documents.resolve_issue(self.owner, document, first["id"], "")
-        documents.set_context(self.owner, document, {"week_start": "2026-12-28"})
+        documents.set_context(self.owner, document, dates("2026-12-28", "2027-01-03"))
         document.refresh_from_db()
         again = next(i for i in documents.review(document)["issues"] if i["code"] == "week_changed")
-        self.assertIsNone(again["resolution"])  # a different week must be acknowledged again
+        self.assertIsNone(again["resolution"])  # different dates must be acknowledged again
 
     def test_edits_that_double_book_a_group_block(self):
         document = self.timetable_ready()
@@ -629,6 +638,7 @@ class FakeCalendar:
             [],
         )
         self.lose_next_create = False
+        self.made = 0
 
     def __call__(self, request):
         import base64
@@ -671,7 +681,8 @@ class FakeCalendar:
             ]
             return httpx.Response(200, json={"items": items})
         if len(parts) == 3:
-            eid = f"ev{len(self.events) + 1}"
+            self.made += 1
+            eid = f"ev{self.made}"
             self.events[(calendar, eid)] = body
             if self.lose_next_create:  # Google made it but the answer never arrived
                 self.lose_next_create = False
@@ -751,6 +762,7 @@ class CalendarSyncTests(DocumentFlowTests):
         outsider.email = "other@example.invalid"
         outsider.save()
         document = self.timetable_ready()
+        today = self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
         documents.publish(self.owner, document, self.settle(document)["fingerprint"])
         groups = LabGroup.objects.filter(batch__in=[b for b, _ in self.batches.values()])
         self.assertEqual(CalendarShare.objects.count(), groups.count())
@@ -784,7 +796,27 @@ class CalendarSyncTests(DocumentFlowTests):
         calls = len(self.google.calls)
         CalendarEvent.objects.update(status="queued", next_attempt=timezone.now())
         self.drain()
-        self.assertFalse([c for c in self.google.calls[calls:] if c[0] in {"POST", "PUT", "DELETE"}])
+        writes = lambda: [c[0] for c in self.google.calls[calls:] if c[0] in {"POST", "PUT", "DELETE"}]  # noqa: E731
+        self.assertEqual(writes(), [])
+
+        # Moving one class later in the week replaces its events only, and taking it down puts them back.
+        today.return_value = datetime.date(2026, 11, 3)
+        monday = {k for k, e in self.google.events.items() if e["start"]["dateTime"] < "2026-11-02T18"}
+        copy = documents.copy(self.owner, document)
+        geo = next(r for r in documents.rows(copy) if r["subject"] == "GEO" and r["day"] == 1)
+        documents.edit_row(self.owner, copy, geo["key"], {"rooms": ["607"]})
+        copy.refresh_from_db()
+        documents.publish(self.owner, copy, self.settle(copy)["fingerprint"])
+        self.drain()
+        self.assertEqual(sorted(set(writes())), ["DELETE", "POST"])
+        self.assertEqual(writes().count("POST"), 2)  # one for each of Noether's lab groups
+        rooms = lambda: {e["location"] for e in self.google.events.values() if e["summary"] == "GEO Lecture"}  # noqa: E731
+        self.assertEqual(rooms(), {"Room 607"})
+        self.assertLessEqual(monday, set(self.google.events))  # past days stay as they were
+        documents.withdraw(self.owner, copy, "Wrong room")
+        self.drain()
+        self.assertEqual(rooms(), {"Room 602"})
+        self.assertEqual(len(self.google.events), expected_events)
 
     def test_exam_events_follow_new_versions_and_failures_are_reported(self):
         document, expected, users = self.seating_ready()

@@ -22,6 +22,7 @@ import { AudiencePicker } from "./audience-picker";
 import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
+import { addTimetablePath, Timetables } from "./timetables";
 import { UploadStatus } from "./uploads";
 import {
   routeId,
@@ -93,13 +94,16 @@ export function Workspace({
   const { pathname, params } = usePortalLocation();
   const selection = workspaceLocation(pathname);
   const category =
-    selection?.category ?? workspaceType(availableKinds[0] ?? "general");
+    selection?.category ??
+    workspaceType(
+      availableKinds[0] ??
+        (areasFor("timetable").length ? "timetable" : "general"),
+    );
   const publication = selection?.publication ?? "drafts";
   const composeMode = params.get("compose");
   const editId = routeId(params, "edit");
   const reminderId =
     category === "general" ? routeId(params, "reminder") : null;
-  const requestedAudience = params.get("audience");
   const draftId = routeId(params, "draft");
   const editingPost = editId
     ? workspace.published.find(
@@ -240,15 +244,16 @@ export function Workspace({
     policy: "policy",
     subject: "subject update",
     forms: "form",
-    timetable: "class card",
+    timetable: "timetable",
   }[category];
+  const canAddTimetable =
+    category === "timetable" &&
+    areasFor("timetable").length > 0 &&
+    !params.has("timetable");
   const editorAllowed = Boolean(
     editId
       ? editingPost && allowed(editingPost, "write")
-      : composeMode === "targeted"
-        ? (category === "subject" || category === "timetable") &&
-          areasFor(category).length > 0
-        : composeMode === "new" && canWrite && (!reminderId || reminder),
+      : composeMode === "new" && canWrite && (!reminderId || reminder),
   );
 
   useEffect(() => {
@@ -258,10 +263,7 @@ export function Workspace({
     }
     if (!editorAllowed || editorKey === loadedEditor) return;
     // Nothing is chosen for the writer: an untouched draft must not reach the whole college.
-    setAudience(
-      reminder?.audience_keys ??
-        (requestedAudience ? requestedAudience.split(",") : []),
-    );
+    setAudience(reminder?.audience_keys ?? []);
     setTitle(
       editingPost?.title ??
         (reminder ? `Reminder: ${reminder.title}`.slice(0, 200) : ""),
@@ -282,14 +284,7 @@ export function Workspace({
     setDraftError("");
     setMessage("");
     setLoadedEditor(editorKey);
-  }, [
-    editorAllowed,
-    requestedAudience,
-    editingPost,
-    editorKey,
-    loadedEditor,
-    reminder,
-  ]);
+  }, [editorAllowed, editingPost, editorKey, loadedEditor, reminder]);
 
   function beginRevision(post: Detail) {
     updatePortalLocation(
@@ -361,6 +356,15 @@ export function Workspace({
           </p>
         </div>
         <div className="workspace-heading-actions">
+          {canAddTimetable && (
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => updatePortalLocation(addTimetablePath())}
+            >
+              <Plus size={17} aria-hidden="true" /> Add timetable
+            </button>
+          )}
           {(canWrite || open || category === "forms") && (
             <button
               ref={editorToggle}
@@ -373,7 +377,6 @@ export function Workspace({
                       compose: null,
                       edit: null,
                       type: null,
-                      audience: null,
                       reminder: null,
                     },
                     true,
@@ -384,7 +387,6 @@ export function Workspace({
                     compose: "new",
                     draft: null,
                     type: null,
-                    audience: null,
                     reminder: null,
                   });
               }}
@@ -909,372 +911,380 @@ export function Workspace({
           setMessage("");
         }}
       >
-        {category === "timetable" && (
-          <p className="muted">
-            To start a class card, choose a batch in Academic administration.
-          </p>
-        )}
-        <SectionTabs
-          label="Publication status"
-          items={[...publicationTabs]}
-          selected={publication}
-          onSelect={(next) => showWorkspace(category, next)}
-        >
-          {category !== "forms" && publication === "published" && (
-            <div className="workspace-list">
-              {!published.length && (
-                <p className="empty">Nothing published in this category yet.</p>
-              )}
-              {published.map((post) => (
-                <article className="draft-row" key={post.revision_id}>
-                  <div>
-                    <span className="badge green">
-                      {post.upcoming ? "Upcoming" : "Current"} · Version{" "}
-                      {post.number}
-                    </span>
-                    <h3>{post.title}</h3>
-                    <p className="muted small">
-                      {[
-                        post.audience,
-                        ...post.topics.map((topic) => topic.label),
-                      ].join(" · ")}
-                    </p>
-                  </div>
-                  <div className="draft-actions">
-                    {!post.upcoming && (
-                      <a className="button" href={`/?post=${post.id}`}>
-                        Read current version
-                      </a>
-                    )}
-                    {post.announcement_notice && (
-                      <a
-                        className="button"
-                        href={`/announcements?notice=${post.revision_id}`}
-                      >
-                        Find in Announcements
-                      </a>
-                    )}
-                    {post.kind === "general" && allowed(post, "write") && (
-                      <button
-                        type="button"
-                        className="button"
-                        onClick={() => {
-                          updatePortalLocation(
-                            `${workspacePath("general", "drafts")}?compose=new&reminder=${post.id}`,
-                          );
-                          window.scrollTo({ top: 0, behavior: "smooth" });
-                        }}
-                      >
-                        Create reminder
-                      </button>
-                    )}
-                    {allowed(post, "write") && (
-                      <button
-                        className="button"
-                        aria-label={`Create new version of ${post.title}`}
-                        onClick={() => beginRevision(post)}
-                      >
-                        Create new version
-                      </button>
-                    )}
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-          {category !== "forms" && publication === "drafts" && (
-            <div className="workspace-list">
-              {revisions.map((r) => {
-                const canPublish = allowed(r, "publish");
-                const canApprove =
-                  allowed(r, "approve") && r.author_id !== session.user?.id;
-                const draftUpload = draftUploads[r.revision_id];
-                const uploading = draftUpload?.state === "uploading";
-                const attachmentMessage =
-                  draftUpload?.state === "added" &&
-                  !r.attachments.some((file) => file.id === draftUpload.id)
-                    ? undefined
-                    : draftUpload?.message;
-                const blockedByFiles = r.attachments.some(
-                  (file) =>
-                    file.scan !== "clean" &&
-                    !(r.kind === "general" && file.scan === "bypassed"),
-                );
-                const canBypass =
-                  r.kind === "general" &&
-                  r.state === "draft" &&
-                  allowed(r, "write") &&
-                  session.areas.some(
-                    (entry) =>
-                      entry.id === r.area_id &&
-                      entry.permissions.includes("files.scan.skip"),
-                  );
-                const scanHelp = `draft-scan-${r.revision_id}`;
-                return (
-                  <div
-                    className="draft-row revision-row"
-                    key={r.revision_id}
-                    id={`workspace-draft-${r.revision_id}`}
-                  >
+        {category === "timetable" ? (
+          <Timetables publication={publication} changed={changed} />
+        ) : (
+          <SectionTabs
+            label="Publication status"
+            items={[...publicationTabs]}
+            selected={publication}
+            onSelect={(next) => showWorkspace(category, next)}
+          >
+            {category !== "forms" && publication === "published" && (
+              <div className="workspace-list">
+                {!published.length && (
+                  <p className="empty">
+                    Nothing published in this category yet.
+                  </p>
+                )}
+                {published.map((post) => (
+                  <article className="draft-row" key={post.revision_id}>
                     <div>
-                      <span className="badge purple">{r.state}</span>
-                      <h3>{r.title}</h3>
+                      <span className="badge green">
+                        {post.upcoming ? "Upcoming" : "Current"} · Version{" "}
+                        {post.number}
+                      </span>
+                      <h3>{post.title}</h3>
                       <p className="muted small">
-                        Post {r.id} · Version {r.number} · {r.audience} ·{" "}
-                        {r.author}
+                        {[
+                          post.audience,
+                          ...post.topics.map((topic) => topic.label),
+                        ].join(" · ")}
                       </p>
                     </div>
                     <div className="draft-actions">
-                      {r.state === "draft" && r.kind === "policy" && (
-                        <button
-                          type="button"
+                      {!post.upcoming && (
+                        <a className="button" href={`/?post=${post.id}`}>
+                          Read current version
+                        </a>
+                      )}
+                      {post.announcement_notice && (
+                        <a
                           className="button"
-                          onClick={() => requestDraftAction(r, "review")}
+                          href={`/announcements?notice=${post.revision_id}`}
                         >
-                          Send for review
-                        </button>
+                          Find in Announcements
+                        </a>
                       )}
-                      {r.state === "review" && (
-                        <button
-                          type="button"
-                          className="button"
-                          disabled={canApprove && blockedByFiles}
-                          aria-describedby={
-                            canApprove && blockedByFiles ? scanHelp : undefined
-                          }
-                          onClick={() => requestDraftAction(r, "approve")}
-                        >
-                          Approve exact revision
-                        </button>
-                      )}
-                      {(r.state === "approved" || r.kind !== "policy") && (
-                        <button
-                          type="button"
-                          className={canPublish ? "button primary" : "button"}
-                          disabled={canPublish && (blockedByFiles || uploading)}
-                          aria-describedby={
-                            canPublish && blockedByFiles ? scanHelp : undefined
-                          }
-                          onClick={() => requestDraftAction(r, "publish")}
-                        >
-                          <Send size={16} />
-                          Publish
-                        </button>
-                      )}
-                      {r.state === "draft" && allowed(r, "write") && (
-                        <div className="draft-attachment-control">
-                          <label className="button file-button">
-                            {uploading ? "Uploading…" : "Attach file"}
-                            <input
-                              type="file"
-                              aria-label="Attach file"
-                              accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                              disabled={uploading}
-                              onChange={async (event) => {
-                                const input = event.currentTarget;
-                                const file = input.files?.[0];
-                                if (!file) return;
-                                input.value = "";
-                                setDraftUploads((current) => ({
-                                  ...current,
-                                  [r.revision_id]: {
-                                    state: "uploading",
-                                    message: `Uploading ${file.name}…`,
-                                  },
-                                }));
-                                let uploaded;
-                                try {
-                                  uploaded = await upload(
-                                    `revisions/${r.revision_id}/upload`,
-                                    file,
-                                  );
-                                } catch (error) {
-                                  setDraftUploads((current) => ({
-                                    ...current,
-                                    [r.revision_id]: {
-                                      state: "error",
-                                      message: `${file.name} could not be attached. ${errorText(error)}`,
-                                    },
-                                  }));
-                                  return;
-                                }
-                                await reload();
-                                setDraftUploads((current) => ({
-                                  ...current,
-                                  [r.revision_id]: {
-                                    state: "added",
-                                    id: uploaded.id,
-                                    message: `${file.name} attached. See the revision for its scan status.`,
-                                  },
-                                }));
-                              }}
-                            />
-                          </label>
-                          <span className="attachment-feedback" role="status">
-                            {attachmentMessage ??
-                              (r.attachments.length === 1
-                                ? "1 file attached"
-                                : `${r.attachments.length} files attached`)}
-                          </span>
-                        </div>
-                      )}
-                      {canBypass && (
+                      {post.kind === "general" && allowed(post, "write") && (
                         <button
                           type="button"
                           className="button"
                           onClick={() => {
-                            setOverrideError("");
-                            setOverrideDraft(r);
+                            updatePortalLocation(
+                              `${workspacePath("general", "drafts")}?compose=new&reminder=${post.id}`,
+                            );
+                            window.scrollTo({ top: 0, behavior: "smooth" });
                           }}
                         >
-                          Attach without scan
+                          Create reminder
+                        </button>
+                      )}
+                      {allowed(post, "write") && (
+                        <button
+                          className="button"
+                          aria-label={`Create new version of ${post.title}`}
+                          onClick={() => beginRevision(post)}
+                        >
+                          Create new version
                         </button>
                       )}
                     </div>
-                    <p
-                      className="revision-scan-note draft-action-hint muted small"
-                      role="status"
+                  </article>
+                ))}
+              </div>
+            )}
+            {category !== "forms" && publication === "drafts" && (
+              <div className="workspace-list">
+                {revisions.map((r) => {
+                  const canPublish = allowed(r, "publish");
+                  const canApprove =
+                    allowed(r, "approve") && r.author_id !== session.user?.id;
+                  const draftUpload = draftUploads[r.revision_id];
+                  const uploading = draftUpload?.state === "uploading";
+                  const attachmentMessage =
+                    draftUpload?.state === "added" &&
+                    !r.attachments.some((file) => file.id === draftUpload.id)
+                      ? undefined
+                      : draftUpload?.message;
+                  const blockedByFiles = r.attachments.some(
+                    (file) =>
+                      file.scan !== "clean" &&
+                      !(r.kind === "general" && file.scan === "bypassed"),
+                  );
+                  const canBypass =
+                    r.kind === "general" &&
+                    r.state === "draft" &&
+                    allowed(r, "write") &&
+                    session.areas.some(
+                      (entry) =>
+                        entry.id === r.area_id &&
+                        entry.permissions.includes("files.scan.skip"),
+                    );
+                  const scanHelp = `draft-scan-${r.revision_id}`;
+                  return (
+                    <div
+                      className="draft-row revision-row"
+                      key={r.revision_id}
+                      id={`workspace-draft-${r.revision_id}`}
                     >
-                      {draftActionHints[r.revision_id]}
-                    </p>
-                    <div className="revision-preview">
-                      <button
-                        type="button"
-                        className="text-button"
-                        aria-expanded={draftId === r.revision_id}
-                        onClick={() =>
-                          updatePortalParams({
-                            draft:
-                              draftId === r.revision_id
-                                ? null
-                                : String(r.revision_id),
-                          })
-                        }
+                      <div>
+                        <span className="badge purple">{r.state}</span>
+                        <h3>{r.title}</h3>
+                        <p className="muted small">
+                          Post {r.id} · Version {r.number} · {r.audience} ·{" "}
+                          {r.author}
+                        </p>
+                      </div>
+                      <div className="draft-actions">
+                        {r.state === "draft" && r.kind === "policy" && (
+                          <button
+                            type="button"
+                            className="button"
+                            onClick={() => requestDraftAction(r, "review")}
+                          >
+                            Send for review
+                          </button>
+                        )}
+                        {r.state === "review" && (
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={canApprove && blockedByFiles}
+                            aria-describedby={
+                              canApprove && blockedByFiles
+                                ? scanHelp
+                                : undefined
+                            }
+                            onClick={() => requestDraftAction(r, "approve")}
+                          >
+                            Approve exact revision
+                          </button>
+                        )}
+                        {(r.state === "approved" || r.kind !== "policy") && (
+                          <button
+                            type="button"
+                            className={canPublish ? "button primary" : "button"}
+                            disabled={
+                              canPublish && (blockedByFiles || uploading)
+                            }
+                            aria-describedby={
+                              canPublish && blockedByFiles
+                                ? scanHelp
+                                : undefined
+                            }
+                            onClick={() => requestDraftAction(r, "publish")}
+                          >
+                            <Send size={16} />
+                            Publish
+                          </button>
+                        )}
+                        {r.state === "draft" && allowed(r, "write") && (
+                          <div className="draft-attachment-control">
+                            <label className="button file-button">
+                              {uploading ? "Uploading…" : "Attach file"}
+                              <input
+                                type="file"
+                                aria-label="Attach file"
+                                accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                                disabled={uploading}
+                                onChange={async (event) => {
+                                  const input = event.currentTarget;
+                                  const file = input.files?.[0];
+                                  if (!file) return;
+                                  input.value = "";
+                                  setDraftUploads((current) => ({
+                                    ...current,
+                                    [r.revision_id]: {
+                                      state: "uploading",
+                                      message: `Uploading ${file.name}…`,
+                                    },
+                                  }));
+                                  let uploaded;
+                                  try {
+                                    uploaded = await upload(
+                                      `revisions/${r.revision_id}/upload`,
+                                      file,
+                                    );
+                                  } catch (error) {
+                                    setDraftUploads((current) => ({
+                                      ...current,
+                                      [r.revision_id]: {
+                                        state: "error",
+                                        message: `${file.name} could not be attached. ${errorText(error)}`,
+                                      },
+                                    }));
+                                    return;
+                                  }
+                                  await reload();
+                                  setDraftUploads((current) => ({
+                                    ...current,
+                                    [r.revision_id]: {
+                                      state: "added",
+                                      id: uploaded.id,
+                                      message: `${file.name} attached. See the revision for its scan status.`,
+                                    },
+                                  }));
+                                }}
+                              />
+                            </label>
+                            <span className="attachment-feedback" role="status">
+                              {attachmentMessage ??
+                                (r.attachments.length === 1
+                                  ? "1 file attached"
+                                  : `${r.attachments.length} files attached`)}
+                            </span>
+                          </div>
+                        )}
+                        {canBypass && (
+                          <button
+                            type="button"
+                            className="button"
+                            onClick={() => {
+                              setOverrideError("");
+                              setOverrideDraft(r);
+                            }}
+                          >
+                            Attach without scan
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        className="revision-scan-note draft-action-hint muted small"
+                        role="status"
                       >
-                        {draftId === r.revision_id
-                          ? "Hide revision"
-                          : "Read this revision"}
-                      </button>
-                      {draftId === r.revision_id && (
-                        <div>
-                          <p className="muted small">
-                            {r.kind === "general"
-                              ? "Summary"
-                              : "Change summary"}
-                            : {r.summary}
-                          </p>
-                          <PostBody text={r.body} />
-                          {r.action_url && (
-                            <a href={r.action_url}>{r.action_label}</a>
-                          )}
-                          {r.links.map((link) => (
-                            <a
-                              className="attachment"
-                              href={link}
-                              target="_blank"
-                              rel="noreferrer"
-                              key={link}
-                            >
-                              {link}
-                            </a>
-                          ))}
-                          {r.attachments.map((file) => (
-                            <UploadStatus
-                              key={file.id}
-                              id={file.id}
-                              removable={
-                                r.state === "draft" && allowed(r, "write")
-                              }
-                              changed={refresh}
-                            />
-                          ))}
-                        </div>
+                        {draftActionHints[r.revision_id]}
+                      </p>
+                      <div className="revision-preview">
+                        <button
+                          type="button"
+                          className="text-button"
+                          aria-expanded={draftId === r.revision_id}
+                          onClick={() =>
+                            updatePortalParams({
+                              draft:
+                                draftId === r.revision_id
+                                  ? null
+                                  : String(r.revision_id),
+                            })
+                          }
+                        >
+                          {draftId === r.revision_id
+                            ? "Hide revision"
+                            : "Read this revision"}
+                        </button>
+                        {draftId === r.revision_id && (
+                          <div>
+                            <p className="muted small">
+                              {r.kind === "general"
+                                ? "Summary"
+                                : "Change summary"}
+                              : {r.summary}
+                            </p>
+                            <PostBody text={r.body} />
+                            {r.action_url && (
+                              <a href={r.action_url}>{r.action_label}</a>
+                            )}
+                            {r.links.map((link) => (
+                              <a
+                                className="attachment"
+                                href={link}
+                                target="_blank"
+                                rel="noreferrer"
+                                key={link}
+                              >
+                                {link}
+                              </a>
+                            ))}
+                            {r.attachments.map((file) => (
+                              <UploadStatus
+                                key={file.id}
+                                id={file.id}
+                                removable={
+                                  r.state === "draft" && allowed(r, "write")
+                                }
+                                changed={refresh}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {blockedByFiles && (
+                        <p
+                          id={scanHelp}
+                          className="revision-scan-note muted small"
+                        >
+                          Attachments need a passed scan before this draft can
+                          be published.
+                        </p>
                       )}
                     </div>
-                    {blockedByFiles && (
-                      <p
-                        id={scanHelp}
-                        className="revision-scan-note muted small"
-                      >
-                        Attachments need a passed scan before this draft can be
-                        published.
+                  );
+                })}
+                {!revisions.length && (
+                  <div className="empty">
+                    <Check />
+                    <h3>No drafts waiting</h3>
+                  </div>
+                )}
+              </div>
+            )}
+            {category === "forms" && (
+              <div className="workspace-list">
+                {!forms.length && (
+                  <p className="empty">
+                    No{" "}
+                    {publication === "published" ? "published" : "unpublished"}{" "}
+                    forms yet.
+                  </p>
+                )}
+                {forms.map((f) => (
+                  <div
+                    className="draft-row"
+                    key={f.version_id}
+                    id={`workspace-draft-${f.version_id}`}
+                  >
+                    <div>
+                      <span className="badge purple">
+                        {f.published ? "Published" : "Draft"}
+                      </span>
+                      <h3>{f.title}</h3>
+                      <p className="muted small">
+                        Version {f.number} · {f.audience} · Closes{" "}
+                        {dateLabel(f.deadline)}
                       </p>
-                    )}
-                  </div>
-                );
-              })}
-              {!revisions.length && (
-                <div className="empty">
-                  <Check />
-                  <h3>No drafts waiting</h3>
-                </div>
-              )}
-            </div>
-          )}
-          {category === "forms" && (
-            <div className="workspace-list">
-              {!forms.length && (
-                <p className="empty">
-                  No {publication === "published" ? "published" : "unpublished"}{" "}
-                  forms yet.
-                </p>
-              )}
-              {forms.map((f) => (
-                <div
-                  className="draft-row"
-                  key={f.version_id}
-                  id={`workspace-draft-${f.version_id}`}
-                >
-                  <div>
-                    <span className="badge purple">
-                      {f.published ? "Published" : "Draft"}
-                    </span>
-                    <h3>{f.title}</h3>
-                    <p className="muted small">
-                      Version {f.number} · {f.audience} · Closes{" "}
-                      {dateLabel(f.deadline)}
-                    </p>
-                  </div>
-                  <div className="draft-actions">
-                    <button className="button" onClick={() => build(f)}>
-                      Create next version
-                    </button>
-                    {!f.published && (
-                      <button
-                        className="button primary"
-                        onClick={async () => {
-                          try {
-                            await api(
-                              `forms/${f.version_id}/publish`,
-                              okSchema,
-                              {},
-                            );
-                            await refresh();
-                            changed();
-                            setMessage("Form published.");
-                          } catch (e) {
-                            setMessage(errorText(e));
-                          }
-                        }}
-                      >
-                        Publish
+                    </div>
+                    <div className="draft-actions">
+                      <button className="button" onClick={() => build(f)}>
+                        Create next version
                       </button>
-                    )}
-                    {f.published && (
-                      <a
-                        className="button"
-                        href={`/api/export/form/${f.version_id}`}
-                      >
-                        <Download size={16} />
-                        Responses
-                      </a>
-                    )}
+                      {!f.published && (
+                        <button
+                          className="button primary"
+                          onClick={async () => {
+                            try {
+                              await api(
+                                `forms/${f.version_id}/publish`,
+                                okSchema,
+                                {},
+                              );
+                              await refresh();
+                              changed();
+                              setMessage("Form published.");
+                            } catch (e) {
+                              setMessage(errorText(e));
+                            }
+                          }}
+                        >
+                          Publish
+                        </button>
+                      )}
+                      {f.published && (
+                        <a
+                          className="button"
+                          href={`/api/export/form/${f.version_id}`}
+                        >
+                          <Download size={16} />
+                          Responses
+                        </a>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </SectionTabs>
+                ))}
+              </div>
+            )}
+          </SectionTabs>
+        )}
       </SectionTabs>
     </section>
   );

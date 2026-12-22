@@ -111,12 +111,6 @@ def current_items():
     return ContentItem.objects.filter(withdrawn=False).select_related("area__scope", "area__category")
 
 
-def class_cards(request, batch_id):
-    items = current_items().filter(kind="timetable", area__scope__batch_id=batch_id)
-    cards = revision_rows(publishing.operative_revisions(items).values(), request)
-    return sorted(cards, key=lambda card: card["effective_at"], reverse=True)
-
-
 def announcement_topics(request):
     if not hasattr(request, "_announcement_topics"):
         request._announcement_topics = {topic.slug: topic for topic in AnnouncementTopic.objects.all()}
@@ -679,7 +673,8 @@ def handle(request, route):
             state="published",
             effective_at__gt=timezone.now(),
         ).select_related(*REVISION_FIELDS)
-        published = [*publishing.operative_revisions(current_items()).values(), *upcoming.order_by("pk")]
+        posts = current_items().exclude(kind="timetable")  # Workspace lists the timetables themselves.
+        published = [*publishing.operative_revisions(posts).values(), *upcoming.order_by("pk")]
         published = [r for r in published if resolver.content_allowed("write", r.item.area, r.item.kind)]
         published.sort(key=lambda r: r.item_id)
         return Response(
@@ -689,18 +684,14 @@ def handle(request, route):
                 "published": revision_rows(published, request, True),
             }
         )
-    if route == "class-cards" and method == "GET":
-        batch_id = access.class_card_batch_id(request.user)
-        return Response(class_cards(request, batch_id) if batch_id is not None else [])
     if parts[0] == "timetables" and method == "GET":
         access.require_staff(request.user)
         if len(parts) == 1:
-            return Response(timetables.directory())
+            return Response(timetables.directory(request.user))
         if parts[1:] == ["day"]:
             return Response(timetables.day(request.query_params.get("date")))
         if len(parts) == 3 and parts[1] == "batch" and parts[2].isdecimal():
-            found = timetables.week(int(parts[2]), request.query_params.get("week"))
-            return Response({**found, "cards": class_cards(request, found["batch"]["id"])})
+            return Response(timetables.week(request.user, int(parts[2]), request.query_params.get("week")))
         raise Http404
     if route == "inbox" and method == "GET":
         batch_id = access.class_card_batch_id(request.user)
@@ -765,12 +756,14 @@ def handle(request, route):
             if data.get("reminder_of") is not None
             else None,
         }
-        if values.get("kind") not in {"general", "subject", "exam", "policy", "timetable"}:
+        if values.get("kind") not in {"general", "subject", "exam", "policy"}:
             raise ValidationError("Invalid content type.")
         for field in ["acknowledgement", "mandatory"]:
             if type(values.get(field, False)) is not bool:
                 raise ValidationError("Flags must be boolean.")
         item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
+        if item and item.kind == "timetable":
+            raise ValidationError("Change the timetable in Workspace instead.")
         if not item:
             values["audience"] = data.get("audience")
         rev = publishing.write_revision(request.user, values, item)

@@ -3,13 +3,16 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import {
   addDays,
+  classTitle,
   clockLabel,
   collegeToday,
   dayLabel,
   mondayOf,
   scheduleSchema,
+  ZONE,
   type ClassRow,
   type Schedule,
+  type WeekNote,
 } from "../lib/documents";
 import { LoadError } from "./interaction";
 
@@ -50,9 +53,7 @@ export function ClassItem({
       <span className="my-time">
         {clockLabel(session.starts)}–{clockLabel(session.ends)}
       </span>
-      <strong>
-        {session.subject} {session.kind}
-      </strong>
+      <strong>{classTitle(session.subject, session.kind)}</strong>
       <span>
         {session.rooms.length
           ? `Room ${session.rooms.join(", ")}`
@@ -60,6 +61,24 @@ export function ClassItem({
       </span>
       {note}
     </li>
+  );
+}
+
+/** What staff told students about the newest timetable for these dates. */
+export function StaffNote({ note }: { note: WeekNote }) {
+  if (!note) return null;
+  return (
+    <div className="staff-note">
+      <strong>
+        Note from staff ·{" "}
+        {new Date(note.published_at).toLocaleDateString("en-IN", {
+          day: "numeric",
+          month: "short",
+          timeZone: ZONE,
+        })}
+      </strong>
+      <p>{note.text}</p>
+    </div>
   );
 }
 
@@ -131,8 +150,13 @@ export function MySchedule() {
             </button>
           </div>
         </div>
+        <StaffNote note={data.classes.note} />
         {!data.classes.sessions.length ? (
-          <p className="empty">No classes published for this week.</p>
+          <p className="empty">
+            {data.classes.covered
+              ? "You have no classes in this week."
+              : "No timetable has been published for this week yet."}
+          </p>
         ) : (
           <ClassDays sessions={data.classes.sessions} />
         )}

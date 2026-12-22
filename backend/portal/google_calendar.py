@@ -23,7 +23,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import CalendarEvent, CalendarShare, ClassSession, LabGroup, Membership, Seat
+from . import documents
+from .models import CalendarEvent, CalendarShare, LabGroup, Membership, Seat
 
 SCOPE = "https://www.googleapis.com/auth/calendar"
 API = "https://www.googleapis.com/calendar/v3"
@@ -81,38 +82,85 @@ def status():
 
 
 def queue_document(document):
-    """Queue calendar changes for a newly published document and remove the replaced version's events."""
+    """Queue calendar changes after a document is published, or a timetable is taken down."""
     if not configured():
         return 0
-    now = timezone.now()
+    if document.kind == "timetable":
+        return _queue_classes(document)
     queued = 0
     if document.replaces_id:
-        queued += CalendarEvent.objects.filter(
-            Q(seat__document_id=document.replaces_id) | Q(session__document_id=document.replaces_id),
-            deleted=False,
-        ).update(deleted=True, status="queued", attempts=0, next_attempt=now, error="")
-    if document.kind == "seating":
-        events = [
-            CalendarEvent(owner=seat.student.user, calendar="primary", seat=seat)
-            for seat in Seat.objects.filter(document=document).select_related("student__user")
-        ]
-    else:
-        events = []
-        for session in ClassSession.objects.filter(document=document).prefetch_related(
-            "batches", "lab_groups"
-        ):
-            groups = set(session.lab_groups.all()) | set(
-                LabGroup.objects.filter(batch__in=session.batches.all())
-            )
-            for group in sorted(groups, key=lambda g: g.pk):
-                share, made = CalendarShare.objects.get_or_create(lab_group=group)
-                if not made and share.status == "synced":
-                    CalendarShare.objects.filter(pk=share.pk).update(
-                        status="queued", attempts=0, next_attempt=now
-                    )
-                events.append(CalendarEvent(calendar=f"group:{group.pk}", lab_group=group, session=session))
-    CalendarEvent.objects.bulk_create(events)
+        queued += _remove(CalendarEvent.objects.filter(seat__document_id=document.replaces_id, deleted=False))
+    events = CalendarEvent.objects.bulk_create(
+        CalendarEvent(owner=seat.student.user, calendar="primary", seat=seat)
+        for seat in Seat.objects.filter(document=document).select_related("student__user")
+    )
     return queued + len(events)
+
+
+def _remove(events):
+    return events.update(deleted=True, status="queued", attempts=0, next_attempt=timezone.now(), error="")
+
+
+def _queue_classes(document):
+    """Bring the class calendars in line with what students see, from today to the timetable's end.
+
+    An event for a class that did not change moves to the new timetable's record without a call to
+    Google, so changing one class of a long timetable changes only that class's events.
+    """
+    batches = documents.batch_ids(document)
+    first, last = documents.span(document)
+    first = max(first, documents.today())
+    if last < first:
+        return 0
+    labs = {}
+    for lab in LabGroup.objects.open().filter(batch__in=batches):
+        labs.setdefault(lab.batch_id, []).append(lab.pk)
+    every = [pk for found in labs.values() for pk in found]
+    wanted = {}
+    for session in documents.classes(first, (last - first).days + 1, batches, every):
+        groups = {pk for b in session.for_batches for pk in labs.get(b.pk, [])}
+        for pk in groups | {g.pk for g in session.for_labs}:
+            wanted[_class_key(pk, session)] = (pk, session)
+    moved, stale = [], []
+    for event in CalendarEvent.objects.filter(
+        lab_group__batch__in=batches,
+        deleted=False,
+        session__starts__gte=documents.at(first, "00:00"),
+        session__starts__lt=documents.at(last + timedelta(days=1), "00:00"),
+    ).select_related("session"):
+        current = wanted.pop(_class_key(event.lab_group_id, event.session), None)
+        if current is None:
+            stale.append(event.pk)
+        elif event.session_id != current[1].pk:
+            event.session = current[1]
+            moved.append(event)
+    CalendarEvent.objects.bulk_update(moved, ["session"], batch_size=1000)
+    groups = {pk for pk, _ in wanted.values()}
+    CalendarShare.objects.filter(lab_group__in=groups, status="synced").update(
+        status="queued", attempts=0, next_attempt=timezone.now()
+    )
+    CalendarShare.objects.bulk_create(
+        (CalendarShare(lab_group_id=pk) for pk in sorted(groups)), ignore_conflicts=True
+    )
+    CalendarEvent.objects.bulk_create(
+        (
+            CalendarEvent(calendar=f"group:{pk}", lab_group_id=pk, session=session)
+            for pk, session in wanted.values()
+        ),
+        batch_size=1000,
+    )
+    return _remove(CalendarEvent.objects.filter(pk__in=stale)) + len(wanted)
+
+
+def _class_key(lab_id, session):
+    return (
+        lab_id,
+        session.starts,
+        session.ends,
+        session.subject_label,
+        session.kind,
+        tuple(session.rooms),
+    )
 
 
 def retry_failed():
@@ -221,9 +269,9 @@ def body_for(event):
     session = event.session
     rooms = ", ".join(session.rooms)
     return {
-        "summary": f"{session.subject_label} {session.kind}".strip(),
+        "summary": documents.class_title(session.subject_label, session.kind),
         "location": f"Room {rooms}" if rooms else "",
-        "description": "From the published weekly timetable.",
+        "description": "From the published timetable.",
         "start": {"dateTime": session.starts.isoformat(), "timeZone": zone},
         "end": {"dateTime": session.ends.isoformat(), "timeZone": zone},
         "extendedProperties": private,

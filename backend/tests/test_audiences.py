@@ -4,6 +4,7 @@ import uuid
 from datetime import date, timedelta
 
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
@@ -111,9 +112,8 @@ class AudienceTests(TestCase):
         self.assertIn("college", form)
         self.assertIn(f"offering:{self.lab_offering.pk}", form)
 
-        timetable = audiences.tree(self.owner, "timetable")
-        self.assertEqual({k.split(":")[0] for k in keys(timetable)}, {"batch"})
-        self.assertIsNone(timetable[0]["key"])  # College-wide only groups the batches.
+        with self.assertRaisesMessage(ValidationError, "Unknown audience kind"):
+            audiences.tree(self.owner, "timetable")  # Timetables name their own batches.
 
         self.assertEqual(audiences.tree(self.student, "general"), [])
 
@@ -217,11 +217,6 @@ class AudienceTests(TestCase):
                 self.assertEqual(response.status_code, 400)
         subject = {**self.news(audience=["college"]), "kind": "subject"}
         self.assertEqual(self.post(self.publisher, "posts", subject).status_code, 400)
-        two = {
-            **self.news(audience=[f"batch:{self.batch_a.pk}", f"batch:{self.batch_b.pk}"]),
-            "kind": "timetable",
-        }
-        self.assertEqual(self.post(self.publisher, "posts", two).status_code, 400)
         self.assertFalse(ContentItem.objects.filter(title="Audience test").exists())
 
     def test_children_of_a_chosen_parent_are_collapsed(self):

@@ -128,14 +128,12 @@ export function AudiencePicker({
         nodes={nodes}
         selected={value}
         onChange={onChange}
-        multiple={kind !== "timetable"}
+        multiple
         disabled={!nodes.length}
         placeholder={
-          kind === "timetable"
-            ? "Choose a batch"
-            : kind === "subject"
-              ? "Choose a subject, batch or lab group"
-              : "Choose who receives this"
+          kind === "subject"
+            ? "Choose a subject, batch or lab group"
+            : "Choose who receives this"
         }
         invalid={!!message}
         describedBy={noteId}

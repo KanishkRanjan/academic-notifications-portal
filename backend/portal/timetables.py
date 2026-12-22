@@ -1,20 +1,20 @@
 """Class timetables for staff: one batch's week, or one day across the whole college.
 
-Classes come from published timetable imports, which cover one week each. A batch without an import
-for a week has nothing to show, so the day view names those batches rather than calling rooms free.
+Classes come from published timetables, the newest one for each batch and date (see documents.py). A
+batch without a timetable on a day has nothing to show, so the day view names those batches rather
+than calling rooms free.
 """
 
 import datetime
 import re
 
 from django.core.exceptions import ValidationError
-from django.db.models import Prefetch, Q
 from django.http import Http404
 from django.utils import timezone
 
 
 from . import documents, roster
-from .models import Batch, ClassSession, LabGroup, with_labs
+from .models import Batch, with_labs
 
 
 def _date(value, default):
@@ -26,14 +26,6 @@ def _date(value, default):
         raise ValidationError("Choose a date.") from None
 
 
-def _today():
-    return timezone.localdate(timezone=documents.zone())
-
-
-def _monday(day):
-    return day - datetime.timedelta(days=day.weekday())
-
-
 def _batches():
     """This academic year's batches, without removed ones."""
     period = roster.current_period(timezone.now())
@@ -41,45 +33,65 @@ def _batches():
     return period, found.select_related("year").order_by("year__number", "name")
 
 
-def _batch_label(batch):
-    return f"Year {batch.year.number} · Batch {batch.name}"
-
-
-def directory():
+def directory(user):
+    """This academic year's batches, and which of them this person may add a timetable for."""
     period, batches = _batches()
+    rights = documents.TimetableRights(user)
     return {
-        "period": period.name if period else None,
-        "batches": [{"id": batch.pk, "name": batch.name, "year": batch.year.number} for batch in batches],
+        "period": period and period_dates(period),
+        "batches": [
+            {
+                "id": batch.pk,
+                "name": batch.name,
+                "year": batch.year.number,
+                "can_write": rights.may("write", batch.pk),
+            }
+            for batch in batches
+        ],
     }
+
+
+def period_dates(period):
+    return {"name": period.name, "starts": period.starts.isoformat(), "ends": period.ends.isoformat()}
 
 
 def _only(session, batch, labs):
     """The lab groups a class is for, or none when it is for the whole batch, however it was listed."""
-    if any(b.pk == batch.pk for b in session.batches.all()):
+    if any(b.pk == batch.pk for b in session.for_batches):
         return []
-    found = {g.pk for g in session.lab_groups.all()} & set(labs)
+    found = {g.pk for g in session.for_labs} & set(labs)
     return [] if found == set(labs) else sorted(labs[pk] for pk in found)
 
 
-def week(batch_id, value=None):
+def week(user, batch_id, value=None):
     """One batch's classes for a week. A class for only some of its lab groups names them."""
     _, batches = _batches()
     batch = batches.filter(pk=batch_id).prefetch_related(with_labs()).first()
     if batch is None:
         raise Http404
-    start = _date(value, _monday(_today()))
+    start = _date(value, documents.monday(documents.today()))
     if start.weekday() != 0:
         raise ValidationError("Choose a Monday.")
     labs = {lab.pk: lab.name for lab in batch.lab_groups.all()}
-    sessions = documents.classes(Q(batches=batch) | Q(lab_groups__in=labs), start, 7).prefetch_related(
-        "batches", "lab_groups"
-    )
+    shown = documents.Shown(start, start + datetime.timedelta(days=6), [batch.pk])
+    current = next(iter(shown.all(batch.pk)), None)
+    rights = documents.TimetableRights(user)
     return {
-        "batch": {"id": batch.pk, "label": _batch_label(batch)},
+        "batch": {"id": batch.pk, "label": documents.batch_name(batch)},
         "week_start": start.isoformat(),
         "sessions": [
-            {**documents.class_row(session), "labs": _only(session, batch, labs)} for session in sessions
+            {**documents.class_row(session), "labs": _only(session, batch, labs)}
+            for session in documents.classes(start, 7, [batch.pk], labs, shown)
         ],
+        **documents.week_state(shown, batch.pk),
+        "timetable": current
+        and {
+            "id": str(current.document_id),
+            "title": current.document.title,
+            "starts_on": current.starts.isoformat(),
+            "ends_on": current.ends.isoformat(),
+        },
+        "can_write": rights.may("write", batch.pk),
     }
 
 
@@ -91,62 +103,62 @@ def _room_order(label):
 
 def day(value=None):
     """Every batch's classes on one day, the rooms they use, and what the list leaves out."""
-    chosen = _date(value, _today())
+    chosen = _date(value, documents.today())
     _, batches = _batches()
     batches = list(batches.prefetch_related(with_labs()))
-    ids = [batch.pk for batch in batches]
-    reach = Q(batches__in=ids) | Q(lab_groups__in=LabGroup.objects.open().filter(batch__in=ids))
-    sessions = list(
-        documents.classes(reach, chosen, 1).prefetch_related(
-            Prefetch("batches", queryset=Batch.objects.filter(pk__in=ids)),
-            Prefetch(
-                "lab_groups",
-                queryset=LabGroup.objects.open().filter(batch__in=ids),
-            ),
-        )
-    )
-    included = set()
-    for batch_id, lab_batch_id in (
-        documents.classes(reach, _monday(chosen), 7).order_by().values_list("batches", "lab_groups__batch")
-    ):
-        included |= {batch_id, lab_batch_id}
+    labs = {batch.pk: {lab.pk: lab.name for lab in batch.lab_groups.all()} for batch in batches}
+    start = documents.monday(chosen)
+    shown = documents.Shown(start, start + datetime.timedelta(days=6))
+    week = documents.classes(start, 7, labs, [pk for found in labs.values() for pk in found], shown)
+    sessions = [s for s in week if s.starts.astimezone(documents.zone()).date() == chosen]
 
+    # Every room this week's timetables use, spelled one way.
     rooms, used = {}, {}
-    for named in (
-        ClassSession.objects.filter(reach, document__in=documents.live_documents("timetable"))
-        .order_by()
-        .values_list("rooms", flat=True)
-        .distinct()
-    ):
-        for room in named:
+    for session in week:
+        for room in session.rooms:
             key = documents.normal(room)
             rooms[key] = min(rooms.get(key, room), room)
     for session in sessions:
         for key in {documents.normal(room) for room in session.rooms}:
             used.setdefault(key, []).append(session)
 
-    labs = {batch.pk: {lab.pk: lab.name for lab in batch.lab_groups.all()} for batch in batches}
-
     def audience(session):
-        reached = {b.pk for b in session.batches.all()} | {g.batch_id for g in session.lab_groups.all()}
+        reached = {b.pk for b in session.for_batches} | {g.batch_id for g in session.for_labs}
         found = []
         for batch in batches:
             if batch.pk in reached:
                 only = _only(session, batch, labs[batch.pk])
-                found.append(_batch_label(batch) + (f" ({', '.join(only)})" if only else ""))
+                found.append(documents.batch_name(batch) + (f" ({', '.join(only)})" if only else ""))
         return found
 
     missing = {}
     for batch in batches:
-        if batch.pk not in included:
+        if not shown.on(batch.pk, chosen):
             missing.setdefault(batch.year.number, []).append(batch.name)
+
+    def same(one, other):
+        """One class that two batches' timetables each list is shared, not a clash."""
+        return (
+            one.starts,
+            one.ends,
+            one.kind,
+            *map(documents.normal, [one.subject_label, *sorted(one.rooms)]),
+        ) == (
+            other.starts,
+            other.ends,
+            other.kind,
+            *map(documents.normal, [other.subject_label, *sorted(other.rooms)]),
+        )
 
     def overlaps(session):
         return [
             {"room": rooms[key], "session": other.pk}
             for key in sorted({documents.normal(room) for room in session.rooms})
             for other in used[key]
-            if other.pk != session.pk and other.starts < session.ends and session.starts < other.ends
+            if other.pk != session.pk
+            and other.starts < session.ends
+            and session.starts < other.ends
+            and not same(session, other)
         ]
 
     return {
