@@ -24,6 +24,7 @@ import {
   when,
   type Asking,
 } from "./document-review";
+import { updatePortalParams, usePortalLocation } from "../lib/portal-location";
 import { Dialog, LoadError } from "./interaction";
 
 const STATUS_LABEL = {
@@ -39,7 +40,9 @@ const PAGE = 50;
 export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
   const [list, setList] = useState<DocumentSummary[] | null>(null);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  // The open plan is part of the address, so it can be linked to and survives a reload.
+  const open = usePortalLocation().params.get("plan");
+  const show = (plan: string | null) => updatePortalParams({ plan });
   async function load() {
     setError("");
     try {
@@ -51,25 +54,17 @@ export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
     }
   }
   useEffect(() => {
-    void load();
-  }, []);
+    if (!open) void load();
+  }, [open]);
   if (open)
-    return (
-      <DocumentReview
-        id={open}
-        back={() => {
-          setOpen(null);
-          void load();
-        }}
-      />
-    );
+    return <DocumentReview key={open} id={open} back={() => show(null)} />;
   return (
     <div className="stack document-imports">
       <UploadDocument
         published={(list ?? []).filter(
           (d) => d.status === "published" && !d.replaced,
         )}
-        created={(id) => setOpen(id)}
+        created={show}
       />
       {canCalendar && <CalendarPanel />}
       <section className="panel" aria-labelledby="document-list-heading">
@@ -117,7 +112,7 @@ export function DocumentImports({ canCalendar }: { canCalendar: boolean }) {
                       <button
                         type="button"
                         className="button"
-                        onClick={() => setOpen(d.id)}
+                        onClick={() => show(d.id)}
                       >
                         Open
                       </button>
@@ -287,15 +282,31 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
 
-  if (error) return <LoadError message={error} retry={() => void load()} />;
+  const toList = (
+    <button type="button" className="button" onClick={back}>
+      ← All documents
+    </button>
+  );
+  if (error)
+    return (
+      <div className="stack">
+        <div>{toList}</div>
+        <LoadError
+          message={
+            doc
+              ? error
+              : "This seating plan could not be opened. It may not exist, or you may not have access to it."
+          }
+          retry={() => void load()}
+        />
+      </div>
+    );
   if (!doc) return <p role="status">Loading the document…</p>;
   const editable = doc.status === "review";
   return (
     <div className="stack document-review">
       <div className="document-review-head">
-        <button type="button" className="button" onClick={back}>
-          ← All documents
-        </button>
+        {toList}
         <div>
           <h2>{doc.title}</h2>
           <p className="fine-print">
