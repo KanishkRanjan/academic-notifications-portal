@@ -839,28 +839,140 @@ main {
 .prose p {
   margin-bottom: 12px;
 }
-.acknowledgement-box {
-  display: flex;
-  gap: 14px;
-  padding: 23px;
+.request-list {
+  margin-top: 24px;
+  padding: 22px;
   background: var(--brand-0);
   border: 1px solid var(--brand-100);
   border-radius: 12px;
-  margin-top: 20px;
+}
+.request-list h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.request-list > ul {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.request-list > ul > li {
+  display: flex;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--brand-100);
+}
+.request-list > ul > li > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--brand-600);
+}
+.request-list > ul > li.is-done > svg {
+  color: var(--success-700);
+}
+.request-list > ul > li > div {
+  display: grid;
+  flex: 1;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.request-list strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.request-list small {
+  font-size: 12px;
   color: var(--muted);
 }
-.acknowledgement-box strong {
-  color: var(--muted);
+.request-list small.is-late {
+  color: var(--error-700);
+}
+.request-list form {
+  width: 100%;
+}
+.request-list form .choices {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+.request-list .button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.request-reply {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.request-reply p {
+  margin: 0;
   font-size: 13px;
 }
-.acknowledgement-box p {
-  font-size: 11px;
-  margin: 7px 0 14px;
+.request-reply p,
+.written-reply {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
-.acknowledged {
-  background: var(--success-0);
-  border-color: var(--success-100);
-  color: var(--success-700);
+.request-editor {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 18px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+}
+.request-editor legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.request-editor > p {
+  margin: 0;
+}
+.request-options {
+  display: grid;
+  gap: 10px;
+  margin-inline-start: 24px;
+}
+.request-options .field,
+.request-options p {
+  margin: 0;
+}
+.report-table .button {
+  white-space: nowrap;
+}
+.request-summary {
+  margin-top: 16px;
+  font-size: 13px;
+}
+.request-summary ul {
+  margin: 6px 0;
+  padding-inline-start: 20px;
+}
+.inbox-group {
+  margin: 18px 0 0;
+  font-size: 15px;
+}
+.request-results,
+.request-results ul:not(.student-lines) {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.request-results > li {
+  display: grid;
+  gap: 6px;
+  max-width: 44rem;
+}
+.request-results small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.request-results ul:not(.student-lines) {
+  gap: 10px;
+  margin: 6px 0 0 18px;
 }
 .detail-toolbar {
   display: flex;
@@ -1786,12 +1898,11 @@ pre {
   .detail-byline {
     font-size: 12px;
   }
-  .acknowledgement-box {
+  .request-list {
     padding: 18px;
-    gap: 10px;
   }
-  .acknowledgement-box > .lucide {
-    display: none;
+  .request-options {
+    margin-inline-start: 0;
   }
   .modal {
     padding: 28px;
@@ -4429,6 +4540,9 @@ dialog .document-editor-grid + .field {
   }
   .report-table thead {
     position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
     clip-path: inset(50%);
   }
   .report-table tr {

@@ -30,10 +30,10 @@ export function openPost(id: number) {
 
 /** What is still missing for one post, in a sentence. */
 export function missingLine(post: PostRow) {
-  const verb = post.acknowledgement
+  const verb = post.asks
     ? post.missing === 1
-      ? "has not confirmed"
-      : "have not confirmed"
+      ? "still has something to do"
+      : "still have something to do"
     : post.missing === 1
       ? "has not opened it"
       : "have not opened it";
@@ -61,9 +61,9 @@ export function Overview() {
                 hint={`${data.totals.opened.toLocaleString("en-IN")} of ${data.totals.sent.toLocaleString("en-IN")} notices`}
               />
               <Stat
-                label="Overdue confirmations"
+                label="Overdue"
                 value={data.totals.overdue}
-                hint="past their deadline"
+                hint="asked for, past the deadline"
               />
             </dl>
             <h2>Important posts students are missing</h2>
@@ -87,14 +87,14 @@ export function Overview() {
                       </span>
                       <span className="attention-missing">
                         {missingLine(post)}
-                        {post.deadline && post.acknowledgement && (
+                        {post.deadline && post.asks && (
                           <small className={post.overdue ? "is-late" : ""}>
                             {dueLabel(post.deadline)}
                           </small>
                         )}
                       </span>
                       <ShareBar
-                        label={post.acknowledgement ? "Confirmed" : "Opened"}
+                        label={post.asks ? "Done" : "Opened"}
                         part={post.done}
                         whole={post.sent}
                       />
@@ -110,8 +110,8 @@ export function Overview() {
               </p>
             )}
             <p className="fine-print">
-              Important posts are mandatory, ask for a confirmation or have a
-              deadline.
+              Important posts are mandatory, ask students to do something or
+              have a deadline.
             </p>
             {data.batches.length > 0 && (
               <>
@@ -127,7 +127,7 @@ export function Overview() {
                       <tr>
                         <th>Batch</th>
                         <th>Opened while signed in</th>
-                        <th>Confirmed when asked</th>
+                        <th>Done when asked</th>
                         <th>Overdue</th>
                       </tr>
                     </thead>
@@ -152,11 +152,11 @@ export function Overview() {
                               whole={b.sent}
                             />
                           </td>
-                          <td data-label="Confirmed">
+                          <td data-label="Done when asked">
                             {b.required ? (
                               <ShareBar
-                                label={`${b.confirmed} of ${b.required}`}
-                                part={b.confirmed}
+                                label={`${b.finished} of ${b.required}`}
+                                part={b.finished}
                                 whole={b.required}
                               />
                             ) : (
@@ -186,7 +186,7 @@ export function Overview() {
                             {s.overdue} overdue
                           </strong>
                         )}
-                        <small>{plural(s.todo, "post")} to confirm</small>
+                        <small>{plural(s.todo, "post")} to act on</small>
                       </span>
                     </li>
                   ))}

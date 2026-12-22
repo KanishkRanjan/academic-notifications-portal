@@ -140,7 +140,7 @@ class PostReportTests(ReportData, TestCase):
                 report = self.read(self.owner, f"reports/posts/{post.item_id}")
                 rows = report["recipients"]
                 self.assertEqual(len(rows), 10)
-                for name in reports.GROUPS - {"all"}:
+                for name in reports.STATES:
                     listed = [r for r in rows if name in r["groups"]]
                     self.assertEqual(report["totals"][name], len(listed), name)
                     self.assertEqual(
@@ -168,9 +168,9 @@ class PostReportTests(ReportData, TestCase):
         found = {r["registration"]: r["groups"] for r in report["recipients"]}
         self.assertEqual(found["ROLL-A1"], ["done"])
         self.assertEqual(found["ROLL-A2"], ["done", "late"])
-        self.assertEqual(found["ROLL-A3"], ["missing", "opened_not_done", "late"])
+        self.assertEqual(found["ROLL-A3"], ["missing", "opened_not_done", "late", "todo_confirm"])
         self.assertEqual(found["ROLL-A4"], ["excused"])
-        self.assertEqual(found["ROLL-A5"], ["missing", "not_opened", "late"])
+        self.assertEqual(found["ROLL-A5"], ["missing", "not_opened", "late", "todo_confirm"])
         self.assertEqual(found["ROLL-B1"], ["done"])
         self.assertEqual(found["ROLL-B2"], ["done"])
 
@@ -202,7 +202,7 @@ class PostReportTests(ReportData, TestCase):
         self.assertEqual(found["ROLL-A4"], "Has turned off emails for these posts")
         self.assertEqual(found["ROLL-A5"], "Has used the portal since, without opening it")
         self.assertEqual(found["ROLL-B1"], "Has used the portal since, without opening it")
-        self.assertEqual(found["ROLL-B2"], "Opened it, but has not confirmed it")
+        self.assertEqual(found["ROLL-B2"], "Opened it, but has not done everything it asks")
 
     def test_only_the_current_version_counts_and_older_ones_stay_readable(self):
         old = self.publish("Versioned", days=9)

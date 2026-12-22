@@ -10,6 +10,7 @@ import {
   KIND_NAMES,
   moment,
   plural,
+  REQUEST_NAMES,
   studentReportSchema,
   studentsSchema,
   type StudentReport,
@@ -41,7 +42,7 @@ export function Students({ canExport }: { canExport: boolean }) {
 const LISTS = [
   { id: "all", label: "Everyone" },
   { id: "overdue", label: "Overdue" },
-  { id: "todo", label: "Something to confirm" },
+  { id: "todo", label: "Something to do" },
   { id: "never", label: "Never signed in" },
 ] as const;
 type List = (typeof LISTS)[number]["id"];
@@ -99,7 +100,7 @@ function StudentList({ canExport }: { canExport: boolean }) {
                 <tr>
                   <th>Student</th>
                   <th>Opened</th>
-                  <th>To confirm</th>
+                  <th>To do</th>
                   <th>Overdue</th>
                   <th>Last sign-in</th>
                 </tr>
@@ -113,7 +114,7 @@ function StudentList({ canExport }: { canExport: boolean }) {
                     <td data-label="Opened">
                       {s.opened} of {s.sent}
                     </td>
-                    <td data-label="To confirm">{s.todo}</td>
+                    <td data-label="To do">{s.todo}</td>
                     <td data-label="Overdue">
                       {s.overdue ? (
                         <span className="is-late">{s.overdue}</span>
@@ -148,13 +149,14 @@ function status(post: StudentPost) {
   if (post.exempt_reason && post.groups.includes("excused"))
     return `Excused: ${post.exempt_reason}`;
   if (post.groups.includes("missing"))
-    return post.acknowledgement
-      ? post.opened_at
-        ? "Opened, not confirmed"
-        : "Not opened while signed in, not confirmed"
-      : "Not opened while signed in";
-  if (post.acknowledged_at)
-    return `Confirmed ${moment(post.acknowledged_at)}${post.groups.includes("late") ? ", late" : ""}`;
+    return [
+      !post.opened_at && "Not opened while signed in",
+      ...post.left.map((kind) => REQUEST_NAMES[kind].todo),
+    ]
+      .filter(Boolean)
+      .join(", ");
+  if (post.asks)
+    return `Done${post.done_at ? ` ${moment(post.done_at)}` : ""}${post.groups.includes("late") ? ", late" : ""}`;
   return post.opened_at ? `Opened ${moment(post.opened_at)}` : "";
 }
 
@@ -178,15 +180,11 @@ function PostLines({ posts }: { posts: StudentPost[] }) {
           </div>
           <span>
             {status(post)}
-            {post.groups.includes("missing") &&
-              post.acknowledgement &&
-              post.deadline && (
-                <small
-                  className={post.groups.includes("late") ? "is-late" : ""}
-                >
-                  {dueLabel(post.deadline)}
-                </small>
-              )}
+            {post.groups.includes("missing") && post.due && (
+              <small className={post.groups.includes("late") ? "is-late" : ""}>
+                {dueLabel(post.due)}
+              </small>
+            )}
           </span>
         </li>
       ))}
@@ -223,8 +221,8 @@ function Student({ id }: { id: number }) {
                 hint={`of ${plural(data.posts.length, "post")}`}
               />
               <Stat
-                label="Still to confirm"
-                value={missing.filter((p) => p.acknowledgement).length}
+                label="Something still to do"
+                value={missing.filter((p) => p.asks).length}
               />
               <Stat
                 label="Overdue"

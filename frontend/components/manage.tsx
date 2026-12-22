@@ -21,6 +21,14 @@ import {
 import { AudiencePicker } from "./audience-picker";
 import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
+import {
+  asking,
+  askingProblem,
+  asksAnything,
+  fields,
+  RequestEditor,
+  RequestSummary,
+} from "./post-requests";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
 import { addTimetablePath, Timetables } from "./timetables";
 import { UploadStatus } from "./uploads";
@@ -202,7 +210,7 @@ export function Workspace({
   }
   const [mandatory, setMandatory] = useState(false);
   const [reason, setReason] = useState("");
-  const [ack, setAck] = useState(false);
+  const [asks, setAsks] = useState(() => asking());
   const [effective, setEffective] = useState("");
   const [links, setLinks] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -275,7 +283,7 @@ export function Workspace({
     setActionLabel((editingPost ?? reminder)?.action_label ?? "");
     setActionUrl((editingPost ?? reminder)?.action_url ?? "");
     setLinks(editingPost?.links.join("\n") ?? "");
-    setAck(editingPost?.acknowledgement ?? false);
+    setAsks(asking(editingPost?.asks));
     setMandatory(editingPost?.mandatory ?? false);
     setReason("");
     setSummary("");
@@ -620,6 +628,11 @@ export function Workspace({
               setDraftError("Choose who receives this before saving.");
               return;
             }
+            const problem = askingProblem(asks);
+            if (problem) {
+              setDraftError(problem);
+              return;
+            }
             if (saving) return;
             const attachment = new FormData(e.currentTarget).get("attachment");
             setSaving(true);
@@ -640,7 +653,7 @@ export function Workspace({
                     : [],
                   mandatory,
                   mandatory_reason: reason,
-                  acknowledgement: ack,
+                  ...fields(asks),
                   deadline: deadline ? new Date(deadline).toISOString() : null,
                   action_label: includeAction ? actionLabel : "",
                   action_url: includeAction ? actionUrl : "",
@@ -862,14 +875,21 @@ export function Workspace({
               {kind === "general" && <PostBody text={body} />}
             </details>
           )}
-          <label className="choice">
-            <input
-              type="checkbox"
-              checked={ack}
-              onChange={(e) => setAck(e.target.checked)}
-            />
-            Request an acknowledgement
-          </label>
+          <RequestEditor
+            value={asks}
+            onChange={setAsks}
+            audience={(editingPost ?? reminder)?.audience_keys ?? audience}
+          />
+          {kind !== "general" && asksAnything(asks) && (
+            <label className="field">
+              Deadline (optional)
+              <input
+                type="datetime-local"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+              />
+            </label>
+          )}
           <label className="choice">
             <input
               type="checkbox"
@@ -1196,6 +1216,10 @@ export function Workspace({
                                 changed={refresh}
                               />
                             ))}
+                            <RequestSummary
+                              asks={r.asks}
+                              deadline={r.deadline}
+                            />
                           </div>
                         )}
                       </div>

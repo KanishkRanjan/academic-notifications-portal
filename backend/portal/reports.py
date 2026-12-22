@@ -25,7 +25,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from . import access, audiences, documents, polls, view_analytics
+from . import access, audiences, documents, polls, post_requests, view_analytics
 from .models import (
     AcademicPeriod,
     Area,
@@ -71,54 +71,31 @@ def mandatory(revision):
 
 
 def important(revision):
-    return bool(revision.acknowledgement or revision.deadline or mandatory(revision))
+    return bool(post_requests.asked(revision) or revision.deadline or mandatory(revision))
 
 
-# One definition of "missing", as a query for totals and as a function for a single row. The tests
-# compare the two for every state.
-NEEDS = Q(revision__acknowledgement=True)
-DONE = Q(revision__acknowledgement=True, acknowledged_at__isnull=False) | Q(
-    revision__acknowledgement=False, opened_at__isnull=False
-)
-TODO = Q(revision__acknowledgement=True, acknowledged_at=None, exempt_reason="")
-MISSING = TODO | Q(revision__acknowledgement=False, opened_at=None, exempt_reason="")
+# One definition of "missing": these queries, over rows from `Asks.annotate`, for totals, and
+# `Asks.groups` for a single row. The tests compare the two for every state.
+NEEDS = Q(asks=True)
+DONE = Q(asks=True, left=False) | Q(asks=False, opened_at__isnull=False)
+TODO = Q(asks=True, left=True, exempt_reason="")
+MISSING = TODO | Q(asks=False, opened_at=None, exempt_reason="")
 
 
-def overdue(now):
-    return TODO & Q(revision__deadline__lt=now)
-
-
-def counts(now):
+def counts():
     return {
         "sent": Count("pk"),
         "opened": Count("pk", filter=Q(opened_at__isnull=False)),
         "done": Count("pk", filter=DONE),
         "missing": Count("pk", filter=MISSING),
-        "required": Count("pk", filter=TODO | (NEEDS & Q(acknowledged_at__isnull=False))),
-        "confirmed": Count("pk", filter=NEEDS & Q(acknowledged_at__isnull=False)),
+        "required": Count("pk", filter=TODO | (NEEDS & Q(left=False))),
+        "finished": Count("pk", filter=NEEDS & Q(left=False)),
         "todo": Count("pk", filter=TODO),
-        "overdue": Count("pk", filter=overdue(now)),
+        "overdue": Count("pk", filter=Q(left_late=True, exempt_reason="")),
     }
 
 
-def groups(recipient, revision, now):
-    """Every list this recipient belongs to. `all` is implied."""
-    done = recipient.acknowledged_at if revision.acknowledgement else recipient.opened_at
-    late = revision.acknowledgement and revision.deadline
-    if done:
-        found = ["done"]
-        if late and done > revision.deadline:
-            found.append("late")
-        return found
-    if recipient.exempt_reason:
-        return ["excused"]
-    found = ["missing", "opened_not_done" if recipient.opened_at else "not_opened"]
-    if late and revision.deadline < now:
-        found.append("late")
-    return found
-
-
-GROUPS = {"all", "missing", "not_opened", "opened_not_done", "late", "done", "excused"}
+STATES = ("missing", "not_opened", "opened_not_done", "late", "done", "excused")
 
 
 def batch_label(batch):
@@ -198,6 +175,11 @@ class Viewer:
             allowed |= Q(revision__in=ids, batch__in=scope)
         return Recipient.objects.filter(allowed)
 
+    def asks(self, revisions, action="reports"):
+        """What these posts ask for, without the forms and polls whose completion is not theirs to see."""
+        needs = post_requests.MAY_EXPORT if action == "export" else post_requests.MAY_SEE
+        return post_requests.Asks(revisions, self.now, self.resolver, needs)
+
     def require(self, recipient, action="reports"):
         if not self.covers(recipient.revision, recipient.batch_id, action):
             raise PermissionDenied("This student is outside your reporting permissions.")
@@ -255,7 +237,7 @@ def _since(value, now):
 
 
 def _matching(viewer, chosen, action="reports"):
-    """The current versions inside the filters, and their visible recipients."""
+    """The current versions inside the filters, what they ask for, and their visible recipients."""
     start = _since(chosen["since"], viewer.now)
     revisions = [
         r
@@ -266,7 +248,8 @@ def _matching(viewer, chosen, action="reports"):
     rows = viewer.recipients(revisions, action)
     if chosen["batch"]:
         rows = rows.filter(batch=chosen["batch"])
-    return revisions, rows
+    asks = viewer.asks(revisions, action)
+    return revisions, asks, asks.annotate(rows)
 
 
 def choices(viewer, params=None):
@@ -292,7 +275,16 @@ def choices(viewer, params=None):
 # --- posts ---------------------------------------------------------------------------------------
 
 
-def _post_row(revision, count, viewer):
+def _next_deadline(revision, asks, overdue):
+    """The deadline that matters now: the first one missed, or else the next one to come."""
+    due = [asks.due(revision, kind) for kind in asks.kinds(revision)] or [revision.deadline]
+    due = [d for d in due if d]
+    ahead = [d for d in due if d > asks.now]
+    return min(due if overdue else ahead or due, default=revision.deadline)
+
+
+def _post_row(revision, count, viewer, asks):
+    due = _next_deadline(revision, asks, count["overdue"])
     return {
         "id": revision.item_id,
         "revision_id": revision.pk,
@@ -301,19 +293,17 @@ def _post_row(revision, count, viewer):
         "kind": revision.item.kind,
         "audience": revision.item.audience_label,
         "visible_from": visible_from(revision).isoformat(),
-        "deadline": revision.deadline.isoformat() if revision.deadline else None,
-        "acknowledgement": revision.acknowledgement,
+        "deadline": due.isoformat() if due else None,
+        "asks": bool(asks.kinds(revision)),
         "important": important(revision),
         "own_batches_only": viewer.scope(revision) is not EVERYONE,
         **{key: count[key] for key in ("sent", "opened", "done", "missing", "overdue")},
     }
 
 
-def _post_rows(viewer, revisions, rows):
-    totals = {
-        row["revision"]: row for row in rows.order_by().values("revision").annotate(**counts(viewer.now))
-    }
-    return [_post_row(r, totals[r.pk], viewer) for r in revisions if r.pk in totals]
+def _post_rows(viewer, revisions, asks, rows):
+    totals = {row["revision"]: row for row in rows.order_by().values("revision").annotate(**counts())}
+    return [_post_row(r, totals[r.pk], viewer, asks) for r in revisions if r.pk in totals]
 
 
 def posts(viewer, params):
@@ -326,19 +316,19 @@ def _urgency(row):
     return (
         not row["overdue"],
         -row["overdue"],
-        row["deadline"] is None or not row["acknowledgement"],
+        row["deadline"] is None or not row["asks"],
         row["deadline"] or "",
         -row["missing"],
     )
 
 
 def overview(viewer, params):
-    revisions, rows = _matching(viewer, filters(params))
-    found = _post_rows(viewer, revisions, rows)
+    revisions, asks, rows = _matching(viewer, filters(params))
+    found = _post_rows(viewer, revisions, asks, rows)
     attention = sorted((r for r in found if r["important"] and r["missing"]), key=_urgency)
-    by_batch = {row["batch"]: row for row in rows.order_by().values("batch").annotate(**counts(viewer.now))}
+    by_batch = {row["batch"]: row for row in rows.order_by().values("batch").annotate(**counts())}
     named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
-    behind = [row for row in _student_rows(rows, viewer.now) if row["todo"]]
+    behind = [row for row in _student_rows(rows) if row["todo"]]
     behind.sort(key=lambda r: (-r["overdue"], -r["todo"], r["name"]))
     return {
         "totals": {
@@ -352,7 +342,7 @@ def overview(viewer, params):
             {
                 "id": batch.pk,
                 "label": batch_label(batch),
-                **{k: by_batch[batch.pk][k] for k in ("sent", "opened", "required", "confirmed", "overdue")},
+                **{k: by_batch[batch.pk][k] for k in ("sent", "opened", "required", "finished", "overdue")},
             }
             for batch in named.order_by("year__number", "name")
         ],
@@ -373,7 +363,7 @@ def _reason(recipient, email, seen, revision):
     """A possible explanation for a missing open, from facts the portal already holds."""
     user, shown = recipient.user, visible_from(revision)
     if recipient.opened_at:
-        return "Opened it, but has not confirmed it"
+        return "Opened it, but has not done everything it asks"
     if user.last_login is None:
         return "Has never signed in"
     if email == "failed":
@@ -427,11 +417,26 @@ def _timeline(revision, recipients, now):
     return {"unit": "hour" if hourly else "day", "points": points, "later": len(opens) - index}
 
 
-def _reminders(revision, visible):
+def _tellable(viewer, asks, revisions):
+    """Reminders this person may know about.
+
+    A reminder shows that something was not done. When that may have been a form or poll they cannot
+    see, they are told only about the reminders they sent themselves.
+    """
+    hidden = [r.pk for r in revisions if asks.hidden(r)]
+    return Reminder.objects.filter(revision__in=revisions).filter(
+        ~Q(revision__in=hidden) | Q(sent_by=viewer.user)
+    )
+
+
+def _reminders(viewer, asks, revision, visible):
     """Reminders about this version, counting only the recipients this person may see."""
-    found = []
+    found, untimed = [], "poll" in asks.kinds(revision)
     for reminder in (
-        revision.reminders.select_related("sent_by").prefetch_related("recipients").order_by("at")
+        _tellable(viewer, asks, [revision])
+        .select_related("sent_by")
+        .prefetch_related("recipients")
+        .order_by("at")
     ):
         reached = [visible[r.pk] for r in reminder.recipients.all() if r.pk in visible]
         if not reached:
@@ -447,18 +452,22 @@ def _reminders(revision, visible):
                 "note": reminder.note,
                 "students": len(reached),
                 "opened_after": len([r for r in reached if r.opened_at and r.opened_at > reminder.at]),
-                "done_after": len(
-                    [r for r in reached if r.acknowledged_at and r.acknowledged_at > reminder.at]
-                ),
+                # A vote has no recorded time, so this is unknown for a post with a poll.
+                "done_after": None
+                if untimed
+                else len([r for r in reached if (at := asks.done_at(r)) and at > reminder.at]),
             }
         )
     return found
 
 
-def reminded(recipients):
-    """When each recipient was last reminded about their post."""
+def reminded(viewer, asks, recipients):
+    """When each recipient was last reminded about their post, as far as this person may know."""
+    revisions = [asks.revisions[pk] for pk in {r.revision_id for r in recipients}]
     return dict(
-        Reminder.recipients.through.objects.filter(recipient__in=recipients)
+        Reminder.recipients.through.objects.filter(
+            recipient__in=recipients, reminder__in=_tellable(viewer, asks, revisions)
+        )
         .values_list("recipient_id")
         .annotate(Max("reminder__at"))
     )
@@ -471,17 +480,18 @@ def _recipient_rows(viewer, revision, state, action="reports"):
         .order_by("batch__year__number", "batch__name", "user__first_name", "user__last_name", "pk")
     )
     now = viewer.now
-    waiting = {r.user_id for r in recipients if not r.opened_at and "missing" in groups(r, revision, now)}
+    asks = viewer.asks([revision], action).load(recipients)
+    waiting = {r.user_id for r in recipients if not r.opened_at and "missing" in asks.groups(r)}
     seen = {
         row["user"]: row["last"]
         for row in Recipient.objects.filter(user__in=waiting).values("user").annotate(last=Max("opened_at"))
     }
-    emails, last = _emails(revision, recipients), reminded(recipients)
+    emails, last = _emails(revision, recipients), reminded(viewer, asks, recipients)
     by_email = wants_email(revision, [r.user_id for r in recipients])
     may_remind = viewer.scope(revision, "publish")
     rows = []
     for r in recipients:
-        lists = groups(r, revision, now)
+        lists, reply = asks.groups(r), asks.replies.get(r.pk)
         missing = "missing" in lists
         active = [moment for moment in (r.user.last_login, seen.get(r.user_id)) if moment]
         blocked = None
@@ -492,6 +502,8 @@ def _recipient_rows(viewer, revision, state, action="reports"):
                 blocked = "Has turned off these notices"
             elif r.pk in last and local_day(last[r.pk]) == local_day(now):
                 blocked = "Already reminded today"
+            elif not asks.left_open(r):
+                blocked = "What is left has closed"
         rows.append(
             {
                 "id": r.pk,
@@ -499,7 +511,17 @@ def _recipient_rows(viewer, revision, state, action="reports"):
                 "batch_id": r.batch_id,
                 "batch": batch_label(r.batch),
                 "opened_at": r.opened_at.isoformat() if r.opened_at else None,
-                "acknowledged_at": r.acknowledged_at.isoformat() if r.acknowledged_at else None,
+                "steps": {
+                    s.kind: {"done": s.done, "at": s.at.isoformat() if s.at else None, "late": s.late}
+                    for s in asks.steps(r)
+                },
+                "reply": {
+                    "choice": reply.choice,
+                    "text": reply.text,
+                    "changed_at": reply.changed_at.isoformat() if reply.changed_at else None,
+                }
+                if reply
+                else None,
                 "exempt_reason": r.exempt_reason,
                 "groups": lists,
                 "email": emails[r.pk],
@@ -512,7 +534,32 @@ def _recipient_rows(viewer, revision, state, action="reports"):
                 "blocked": blocked,
             }
         )
-    return recipients, rows
+    return asks, recipients, rows
+
+
+def _requests(revision, asks, rows):
+    """Each thing this post asks for, with how many were asked and how many did it."""
+    found = []
+    for kind in asks.kinds(revision):
+        steps = [row["steps"][kind] for row in rows if kind in row["steps"]]
+        due = asks.due(revision, kind)
+        chosen = Counter(row["reply"]["choice"] for row in rows if row["reply"])
+        found.append(
+            {
+                "kind": kind,
+                "title": asks.title(revision, kind),
+                "question": revision.question if kind == "reply" else "",
+                "options": [
+                    {"label": label, "count": chosen[index]} for index, label in enumerate(revision.options)
+                ]
+                if kind == "reply"
+                else [],
+                "due": due.isoformat() if due else None,
+                "asked": len(steps),
+                "done": len([s for s in steps if s["done"]]),
+            }
+        )
+    return found
 
 
 def _version(viewer, item_id, version, action="reports"):
@@ -536,7 +583,7 @@ def post(viewer, item_id, params):
     version = _whole(params.get("version"), "Choose a version from the list.")
     revision, published, current = _version(viewer, item_id, version)
     state = _state(revision, current, viewer.now)
-    recipients, rows = _recipient_rows(viewer, revision, state)
+    asks, recipients, rows = _recipient_rows(viewer, revision, state)
     everyone = viewer.scope(revision) is EVERYONE
     if not rows and not everyone:
         raise PermissionDenied("None of your students received this post.")
@@ -565,7 +612,8 @@ def post(viewer, item_id, params):
         "author": revision.author.get_full_name() or revision.author.username,
         "visible_from": visible_from(revision).isoformat(),
         "deadline": revision.deadline.isoformat() if revision.deadline else None,
-        "acknowledgement": revision.acknowledgement,
+        "requests": _requests(revision, asks, rows),
+        "hidden_requests": asks.hidden(revision),
         "mandatory": mandatory(revision),
         "state": state,
         "versions": [
@@ -579,11 +627,11 @@ def post(viewer, item_id, params):
         "totals": {
             "sent": len(rows),
             "opened": len(waits),
-            **{key: totals[key] for key in sorted(GROUPS - {"all"})},
+            **{key: totals[key] for key in STATES},
         },
         "typical_seconds": round(median(w.total_seconds() for w in waits)) if waits else None,
         "timeline": _timeline(revision, recipients, viewer.now),
-        "reminders": _reminders(revision, {r.pk: r for r in recipients}),
+        "reminders": _reminders(viewer, asks, revision, {r.pk: r for r in recipients}),
         "batches": list(batches.values()),
         "recipients": rows,
         # Signed-out views cover the whole post, so they are not shown for one batch.
@@ -594,9 +642,9 @@ def post(viewer, item_id, params):
 # --- students ------------------------------------------------------------------------------------
 
 
-def _student_rows(rows, now):
+def _student_rows(rows):
     """One row per student over these recipients, with a fixed number of queries."""
-    totals = {row["user"]: row for row in rows.order_by().values("user").annotate(**counts(now))}
+    totals = {row["user"]: row for row in rows.order_by().values("user").annotate(**counts())}
     batches = dict(
         rows.order_by("user", "-revision__published_at", "-pk").distinct("user").values_list("user", "batch")
     )
@@ -617,8 +665,7 @@ def _student_rows(rows, now):
 
 
 def students(viewer, params, action="reports"):
-    _, rows = _matching(viewer, filters(params), action)
-    found = _student_rows(rows, viewer.now)
+    found = _student_rows(_matching(viewer, filters(params), action)[2])
     found.sort(key=lambda r: (-r["overdue"], -r["todo"], -r["missing"], r["name"], r["user_id"]))
     return found
 
@@ -631,10 +678,13 @@ def student(viewer, user_id):
     forms_due = _asked(viewer, user_id)
     if not rows and not forms_due:
         raise PermissionDenied("No authorized recipient records for this account.")
-    last = reminded(rows)
+    asks = viewer.asks(revisions).load(rows)
+    last = reminded(viewer, asks, rows)
     found = []
     for r in rows:
-        revision = by_revision[r.revision_id]
+        revision, steps = by_revision[r.revision_id], asks.steps(r)
+        due = min((s.due for s in steps if s.due and not s.done), default=None)
+        done_at = asks.done_at(r)
         found.append(
             {
                 "id": r.pk,
@@ -642,14 +692,15 @@ def student(viewer, user_id):
                 "title": revision.title,
                 "kind": revision.item.kind,
                 "important": important(revision),
-                "acknowledgement": revision.acknowledgement,
+                "asks": bool(steps),
+                "left": [s.kind for s in steps if not s.done],
                 "visible_from": visible_from(revision).isoformat(),
-                "deadline": revision.deadline.isoformat() if revision.deadline else None,
+                "due": due.isoformat() if due else None,
                 "opened_at": r.opened_at.isoformat() if r.opened_at else None,
-                "acknowledged_at": r.acknowledged_at.isoformat() if r.acknowledged_at else None,
+                "done_at": done_at.isoformat() if done_at else None,
                 "exempt_reason": r.exempt_reason,
                 "reminded_at": last[r.pk].isoformat() if r.pk in last else None,
-                "groups": groups(r, revision, viewer.now),
+                "groups": asks.groups(r),
             }
         )
     found.sort(key=lambda row: row["visible_from"], reverse=True)
@@ -657,7 +708,7 @@ def student(viewer, user_id):
         key=lambda row: (
             "missing" not in row["groups"],
             "late" not in row["groups"],
-            not row["acknowledgement"],
+            not row["asks"],
             not row["important"],
         )
     )
@@ -958,10 +1009,13 @@ def export_post(viewer, revision_id, params):
     revision = get_object_or_404(Revision, pk=revision_id, state="published")
     revision, _, current = _version(viewer, revision.item_id, revision.pk, "export")
     wanted, batch = params.get("show") or "all", _whole(params.get("batch"), "Choose a batch from the list.")
-    if wanted not in GROUPS:
-        raise ValidationError("Choose a list to download.")
     term = (params.get("q") or "").strip().lower()[:100]
-    _, rows = _recipient_rows(viewer, revision, _state(revision, current, viewer.now), "export")
+    asks, _, rows = _recipient_rows(viewer, revision, _state(revision, current, viewer.now), "export")
+    kinds = asks.kinds(revision)
+    if wanted.removeprefix("todo_") in asks.hidden(revision):
+        raise PermissionDenied("You cannot download who finished this form or poll.")
+    if wanted not in {"all", *STATES, *(f"todo_{kind}" for kind in kinds)}:
+        raise ValidationError("Choose a list to download.")
     rows = [
         r
         for r in rows
@@ -970,11 +1024,23 @@ def export_post(viewer, revision_id, params):
         and (not term or term in f"{r['name']} {r['username']} {r['registration']}".lower())
     ]
     names = {"done": "Done", "excused": "Excused", "missing": "Missing"}
+    titles = {
+        "link": "Opened the link",
+        "file": "Opened the file",
+        "confirm": "Confirmed",
+        "reply": f"Replied: {revision.question}",
+        "form": "Finished the form",
+        "poll": "Took part in the poll",
+    }
     table = [
         ["Name", "Username", "Roll number", "Batch", "Status", "Late", "Opened while signed in"]
-        + ["Confirmed", "Excused because", "Possible reason", "Email", "Last reminded"]
+        + [titles[kind] for kind in kinds]
+        + (["Reply"] if "reply" in kinds else [])
+        + ["Excused because", "Possible reason", "Email", "Last reminded"]
     ]
     for r in rows:
+        answer = r["reply"]
+        said = "" if not answer else answer["text"] or revision.options[answer["choice"]]
         table.append(
             [
                 r["name"],
@@ -984,7 +1050,8 @@ def export_post(viewer, revision_id, params):
                 names[r["groups"][0]],
                 "Yes" if "late" in r["groups"] else "",
                 _when(r["opened_at"]),
-                _when(r["acknowledged_at"]),
+                *(_step_cell(r["steps"].get(kind)) for kind in kinds),
+                *([said] if "reply" in kinds else []),
                 r["exempt_reason"],
                 r["reason"] or "",
                 r["email"],
@@ -992,6 +1059,13 @@ def export_post(viewer, revision_id, params):
             ]
         )
     return _download(viewer, "Post report", revision.pk, table, {"show": wanted, "students": len(rows)})
+
+
+def _step_cell(step):
+    """When it was done. A vote has no time, so it says only that they took part."""
+    if step is None:
+        return "Not asked"
+    return (_when(step["at"]) or "Yes") if step["done"] else "No"
 
 
 def export_students(viewer, params):
@@ -1053,6 +1127,22 @@ def _number(value):
     if not value.isdecimal():
         raise ValidationError("Use a numeric record ID.")
     return int(value)
+
+
+def visible_deliveries(user, deliveries):
+    """Emails without the reminders that would tell this person who has not finished a form or poll."""
+    ids = [row["id"] for row in deliveries if row["reason"].startswith("reminder:")]
+    rows = Outbox.objects.filter(pk__in=ids).exclude(
+        recipient__revision__form=None, recipient__revision__poll=None
+    )
+    revisions = Revision.objects.in_bulk(set(rows.values_list("recipient__revision", flat=True)))
+    asks = Viewer(user).asks(list(revisions.values()))
+    private = set(
+        rows.filter(
+            recipient__revision__in=[pk for pk, r in revisions.items() if asks.hidden(r)]
+        ).values_list("pk", flat=True)
+    )
+    return [row for row in deliveries if row["id"] not in private]
 
 
 def open_class_card(user, week):

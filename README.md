@@ -1,6 +1,6 @@
 # Campus · Academic Notifications Portal
 
-A Django and Next.js application for B.Tech CSIM announcements, policies, student acknowledgements, forms and polls. Published announcements and policies are public. A college account is required for class cards, responses and personal information.
+A Django and Next.js application for B.Tech CSIM announcements, policies, student responses, forms and polls. Published announcements and policies are public. A college account is required for class cards, responses and personal information.
 
 This repository is developed directly. The software factory has been disabled for this project and its hooks have been removed. No factory service, subscription or orchestration UI is needed to run it.
 
@@ -26,7 +26,7 @@ Open **[http://127.0.0.1:3100](http://127.0.0.1:3100)**. Use the same hostname t
 
 The demo command creates synthetic accounts named `owner`, `publisher`, `student` and `student2`. It writes randomly generated Management passwords to `.runtime/demo-credentials.txt`, readable only by the local owner. It preserves existing data on repeat runs. Never use demo accounts or `DEBUG=1` in production.
 
-- `student`: acknowledge policies, respond to forms, vote and set notification preferences.
+- `student`: do what posts ask for, respond to forms, vote and set notification preferences.
 - `publisher`: write announcements, manage forms and polls, and review authorized reports.
 - `owner`: manage permissions and the academic roster; inspect records in [Django Admin](http://127.0.0.1:3100/admin/).
 
@@ -49,8 +49,8 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 - Public, searchable general, subject and exam announcements and policies. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
 - Illustrated policy categories. Staff choose whether each category is for announcements, policies or both.
-- Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific acknowledgements.
-- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, reminders, and reports on who opened, confirmed or missed each post. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
+- Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific confirmations and replies.
+- Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, reminders, and reports on who opened, responded to or missed each post. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
@@ -75,7 +75,7 @@ Browser validation is separate from these checks. [The demo walkthrough](docs/DE
 
 On a supported browser, use its install or **Add to Home Screen** action. The app opens normally online. Under **Policies**, open a policy to save its text on that device. Choose **Save policy library** to save every current public policy. The **Saved policies** link opens the offline reader.
 
-Each copy shows the version and when Campus last checked it. After seven days, Campus prompts readers to reconnect before relying on the policy. Reconnecting verifies saved copies, replaces changed policies, and removes withdrawn policies. Policy history, attachments, acknowledgements and personal pages require a connection. The offline reader uses browser storage, which the browser or device user can clear.
+Each copy shows the version and when Campus last checked it. After seven days, Campus prompts readers to reconnect before relying on the policy. Reconnecting verifies saved copies, replaces changed policies, and removes withdrawn policies. Policy history, attachments, responses and personal pages require a connection. The offline reader uses browser storage, which the browser or device user can clear.
 
 Use HTTPS for phone and production testing. Loopback addresses such as `127.0.0.1` support local service-worker development.
 
@@ -114,18 +114,24 @@ Run the separate account-mail worker to process invitations and recovery request
 
 The default transport writes private local mail files, not real email. Configure `ACCOUNT_PUBLIC_ORIGIN` and verified SMTP before deployment. See [account operations](docs/OPERATIONS.md#account-invitations-and-recovery) for limits, workers and security details.
 
+## Asking students for something
+
+In the post editor, **What should students do?** can ask students to open the post's link or attached file, confirm they read it, reply to one question, and fill in a form or poll. A reply is one of 2 to 10 options or up to 500 characters. The form or poll must be open and published for exactly the same audience, and keeps its own deadline. Changing what a post asks needs a new version.
+
+Students see a checklist on the post, and their inbox starts with **To do**, soonest deadline first. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
+
 ## Reports and management controls
 
 **Reports & controls** shows staff who has missed something:
 
-- **Needs attention:** important posts with students missing, overdue first, with batches compared and the students furthest behind. An important post is mandatory, asks for a confirmation or has a deadline.
-- **Posts:** one post's totals, opens over time, batches and students. Lists cover not opened, opened but not confirmed, late, confirmed and excused. Each missing student has a possible reason, such as never having signed in or an email that failed.
+- **Needs attention:** important posts with students missing, overdue first, with batches compared and the students furthest behind. An important post is mandatory, asks students to do something or has a deadline.
+- **Posts:** one post's totals, opens over time, batches and students. Lists cover not opened, opened but not done, late, done and excused. Each thing the post asks for has its own column and, when there are several, its own list of students who have not done it. Replies show a total per option, or the written text with names. Each missing student has a possible reason, such as never having signed in or an email that failed.
 - **Students:** what each student is missing, first.
 - **Forms & polls:** who finished, answers to each question, how many left it blank, and each response.
 
 Someone with the report permission for a post's own area sees all its recipients. Staff whose role covers a batch see only that batch's students, also in college-wide and year-wide posts. Forms and polls keep their own permissions. Downloads need a separate permission and are recorded in the audit log. Anonymous polls show who took part, never when or what they chose, and small groups stay hidden.
 
-**Remind** emails the students in the list and puts the post first in their inbox. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for a confirmation: the day before the deadline and once after it, or weekly when there is no deadline.
+**Remind** emails the students in the list and puts the post first in their inbox. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for something: the day before the deadline and once after it, or weekly when there is no deadline.
 
 **Rules & permissions** configures category delivery rules and scoped permission overrides. Overrides support Allow, Deny, Inherit and optional expiry. Making an area independent copies its category restrictions. Returning to synchronization uses the category rules. Public announcements remain public. Every mutation requires a reason, and Django enforces delegation limits.
 
@@ -155,7 +161,8 @@ Meet link sharing works without API configuration. The optional connector adds o
 backend/config/               Django settings and URL entry point
 backend/portal/models.py      Database records and constraints
 backend/portal/access.py      Permission resolution and delegation guards
-backend/portal/publishing.py  Policy lifecycle, targeting and acknowledgements
+backend/portal/publishing.py  Policy lifecycle and targeting
+backend/portal/post_requests.py  What posts ask of students, and who has done it
 backend/portal/roster.py      Student moves and undo
 backend/portal/batches.py     Batch names, sizes, lab groups and removal
 backend/portal/year_change.py Starting a new academic year

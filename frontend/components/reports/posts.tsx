@@ -16,6 +16,7 @@ import {
   plural,
   postReportSchema,
   postsSchema,
+  REQUEST_NAMES,
   type Group,
   type PostReport,
   type RecipientRow,
@@ -25,6 +26,7 @@ import { GuestViewReport } from "./guest-views";
 import { OpensChart, reminderLabel } from "./opens-chart";
 import { openPost } from "./overview";
 import { RemindDialog } from "./remind";
+import { Requests, StepCell } from "./requests";
 import {
   DetailHeading,
   Filters,
@@ -115,8 +117,8 @@ function PostList() {
                       />
                     </td>
                     <td data-label="Done">
-                      {p.acknowledgement ? (
-                        `${p.done} confirmed`
+                      {p.asks ? (
+                        `${p.done} of ${p.sent}`
                       ) : (
                         <small>Nothing asked</small>
                       )}
@@ -153,15 +155,26 @@ const STATES: Record<PostReport["state"], string> = {
 };
 
 type Choice = Group | "all";
-const CONFIRM_LISTS: { id: Choice; label: string }[] = [
-  { id: "missing", label: "Missing it" },
-  { id: "not_opened", label: "Not opened" },
-  { id: "opened_not_done", label: "Opened, not confirmed" },
-  { id: "late", label: "Late" },
-  { id: "done", label: "Confirmed" },
-  { id: "excused", label: "Excused" },
-  { id: "all", label: "Everyone" },
-];
+/** With several requests, each one also gets a list of who has not done it. */
+function askLists(
+  requests: PostReport["requests"],
+): { id: Choice; label: string }[] {
+  return [
+    { id: "missing", label: "Missing something" },
+    ...(requests.length > 1
+      ? requests.map(({ kind }) => ({
+          id: `todo_${kind}` as const,
+          label: REQUEST_NAMES[kind].todo,
+        }))
+      : []),
+    { id: "not_opened", label: "Not opened" },
+    { id: "opened_not_done", label: "Opened, not done" },
+    { id: "late", label: "Late" },
+    { id: "done", label: "Done" },
+    { id: "excused", label: "Excused" },
+    { id: "all", label: "Everyone" },
+  ];
+}
 const OPEN_LISTS: { id: Choice; label: string }[] = [
   { id: "missing", label: "Not opened" },
   { id: "done", label: "Opened" },
@@ -196,7 +209,7 @@ function Post({ id }: { id: number }) {
               {data.deadline && (
                 <p className="muted">
                   Deadline {moment(data.deadline)}
-                  {data.acknowledgement && ` (${dueLabel(data.deadline)})`}
+                  {data.requests.length > 0 && ` (${dueLabel(data.deadline)})`}
                 </p>
               )}
               {data.versions.length > 1 && (
@@ -232,6 +245,7 @@ function Post({ id }: { id: number }) {
               )}
             </DetailHeading>
             <Numbers data={data} />
+            <Requests data={data} />
             {data.totals.sent > 0 && (
               <OpensChart
                 timeline={data.timeline}
@@ -256,8 +270,9 @@ function Post({ id }: { id: number }) {
                         {plural(r.students, "student")}
                         <small>
                           {r.opened_after} opened it afterwards
-                          {data.acknowledgement &&
-                            `, ${r.done_after} confirmed`}
+                          {data.requests.length > 0 &&
+                            r.done_after !== null &&
+                            `, ${r.done_after} finished`}
                         </small>
                       </span>
                     </li>
@@ -298,37 +313,24 @@ function Numbers({ data }: { data: PostReport }) {
             : `usually within ${duration(data.typical_seconds)}`
         }
       />
-      {data.acknowledgement && (
+      {data.requests.length > 0 && (
         <Stat
-          label="Confirmed"
+          label="Done"
           value={totals.done}
           hint={totals.excused ? `${totals.excused} excused` : undefined}
         />
       )}
       <Stat
-        label={data.acknowledgement ? "Not confirmed" : "Not opened"}
+        label={data.requests.length ? "Missing something" : "Not opened"}
         value={totals.missing}
         hint={
-          data.acknowledgement
+          data.requests.length
             ? `${totals.not_opened} have not opened it`
             : "while signed in"
         }
       />
     </dl>
   );
-}
-
-/** What this student has done, and what is left. */
-function progress(r: RecipientRow, confirm: boolean) {
-  if (r.groups.includes("excused")) return `Excused: ${r.exempt_reason}`;
-  if (r.groups.includes("missing"))
-    return !confirm
-      ? "Not opened while signed in"
-      : r.opened_at
-        ? "Left: confirm"
-        : "Left: open and confirm";
-  if (!confirm) return "Opened";
-  return `Confirmed${r.acknowledged_at ? ` ${moment(r.acknowledged_at)}` : ""}`;
 }
 
 function PostStudents({
@@ -341,8 +343,8 @@ function PostStudents({
   reload: () => Promise<void>;
 }) {
   const { params } = usePortalLocation();
-  const confirm = data.acknowledgement;
-  const lists = confirm ? CONFIRM_LISTS : OPEN_LISTS;
+  const asks = data.requests.length > 0;
+  const lists = asks ? askLists(data.requests) : OPEN_LISTS;
   const wanted = groupSchema.safeParse(params.get("show"));
   const show: Choice =
     params.get("show") === "all"
@@ -394,7 +396,7 @@ function PostStudents({
                     whole={b.sent}
                   />
                   <small>
-                    {b.done} of {b.sent} {confirm ? "confirmed" : "opened"}
+                    {b.done} of {b.sent} {asks ? "done" : "opened"}
                     {b.missing > 0 && `, ${b.missing} missing`}
                   </small>
                 </button>
@@ -462,7 +464,9 @@ function PostStudents({
               <tr>
                 <th>Student</th>
                 <th>Opened while signed in</th>
-                <th>{confirm ? "Confirmation" : "Status"}</th>
+                {data.requests.map(({ kind }) => (
+                  <th key={kind}>{REQUEST_NAMES[kind].column}</th>
+                ))}
                 <th>Possible reason</th>
                 <th>
                   <span className="visually-hidden">Actions</span>
@@ -478,16 +482,15 @@ function PostStudents({
                   <td data-label="Opened">
                     {r.opened_at ? moment(r.opened_at) : "Not yet"}
                   </td>
-                  <td data-label={confirm ? "Confirmation" : "Status"}>
-                    {progress(r, confirm)}
-                    {r.groups.includes("late") && (
-                      <small className="is-late">
-                        {r.groups.includes("missing") ? "Overdue" : "Late"}
-                      </small>
-                    )}
-                  </td>
+                  {data.requests.map(({ kind, options }) => (
+                    <td key={kind} data-label={REQUEST_NAMES[kind].column}>
+                      <StepCell row={r} kind={kind} options={options} />
+                    </td>
+                  ))}
                   <td data-label="Possible reason">
-                    {r.reason ?? "–"}
+                    {r.groups.includes("excused")
+                      ? `Excused: ${r.exempt_reason}`
+                      : (r.reason ?? "–")}
                     {r.reminded_at ? (
                       <small>Reminded {moment(r.reminded_at)}</small>
                     ) : (
@@ -527,7 +530,8 @@ function PostStudents({
       <p className="fine-print">
         Posts can be read without signing in, so “not opened” does not mean a
         student has not read it. Reasons are guesses from sign-ins and email
-        delivery. Students are listed under their batch when this was published.
+        delivery. Opening a link or file does not show that it was read.
+        Students are listed under their batch when this was published.
       </p>
       {reminding && (
         <RemindDialog

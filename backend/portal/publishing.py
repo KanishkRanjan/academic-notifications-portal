@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
-from . import audiences
+from . import audiences, post_requests
 from .access import audit, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
@@ -100,6 +100,7 @@ def fingerprint(revision):
         value["action"] = [revision.action_label, revision.action_url]
     if revision.reminder_of_id:
         value["reminder_of"] = revision.reminder_of_id
+    value.update(post_requests.fingerprint(revision))
     value["links"] = revision.links
     value["area"] = revision.item.area_id
     value["files"] = sorted(revision.attachments.values_list("digest", flat=True))
@@ -229,6 +230,7 @@ def write_revision(actor, data, item=None):
         )
     links = data.get("links", [])
     validate_links(links)
+    asks = post_requests.clean(actor, data, keys, bool(action_url or links))
     revision = Revision(
         item=item,
         number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
@@ -240,13 +242,13 @@ def write_revision(actor, data, item=None):
                 "body",
                 "summary",
                 "effective_at",
-                "acknowledgement",
                 "deadline",
                 "mandatory",
                 "mandatory_reason",
             ]
             if k in data
         },
+        **asks,
         links=list(dict.fromkeys(links)),
         topics=topics,
         action_label=action_label,
@@ -274,6 +276,7 @@ def transition(actor, revision, action, targets=None):
     if action == "review":
         if revision.state != "draft":
             raise ValidationError("Only a draft can enter review.")
+        post_requests.check_ready(revision)
         revision.state = "review"
     elif action == "approve":
         if revision.state != "review":
@@ -298,6 +301,7 @@ def transition(actor, revision, action, targets=None):
             raise ValidationError(
                 "Attachments must pass scanning or have an authorized announcement override."
             )
+        post_requests.check_ready(revision)
         rule = notification_rule(revision.item.area.category)
         if revision.mandatory and rule != "forced":
             require(actor, "notification.mandatory", revision.item.area)
@@ -387,22 +391,3 @@ def scan_alert_message(alert):
         "You receive this because one of your roles includes Receive scan override alerts.",
     ]
     return f"Scan override published: {revision.title}", "\n".join(lines)
-
-
-@transaction.atomic
-def acknowledge(user, revision):
-    lock_portal()
-    item = ContentItem.objects.select_for_update().get(pk=revision.item_id)
-    if item.withdrawn or revision.state != "published" or operative(item).pk != revision.pk:
-        raise ValidationError("Acknowledge the current operative revision only.")
-    if not revision.acknowledgement:
-        raise ValidationError("This revision does not request acknowledgement.")
-    recipient = Recipient.objects.select_for_update().filter(revision=revision, user=user).first()
-    if not recipient:
-        raise ValidationError("You are not in this publication's recipient snapshot.")
-    if recipient.exempt_reason:
-        raise ValidationError("This obligation is exempt.")
-    if not recipient.acknowledged_at:
-        recipient.acknowledged_at = timezone.now()
-        recipient.save(update_fields=["acknowledged_at"])
-    return recipient

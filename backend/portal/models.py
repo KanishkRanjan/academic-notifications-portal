@@ -413,7 +413,14 @@ class Revision(models.Model):
     )
     effective_at = models.DateTimeField(default=timezone.now)
     published_at = models.DateTimeField(null=True, blank=True)
+    # What recipients are asked to do. See post_requests.py.
     acknowledgement = models.BooleanField(default=False)
+    question = models.CharField(max_length=300, blank=True)
+    options = models.JSONField(default=list, blank=True)
+    form = models.ForeignKey("Form", null=True, blank=True, on_delete=models.PROTECT, related_name="asked_by")
+    poll = models.ForeignKey("Poll", null=True, blank=True, on_delete=models.PROTECT, related_name="asked_by")
+    open_link = models.BooleanField(default=False)
+    open_file = models.BooleanField(default=False)
     deadline = models.DateTimeField(null=True, blank=True)
     mandatory = models.BooleanField(default=False)
     mandatory_reason = models.CharField(max_length=500, blank=True)
@@ -438,10 +445,31 @@ class Recipient(models.Model):
     inbox = models.BooleanField(default=True)
     opened_at = models.DateTimeField(null=True)
     acknowledged_at = models.DateTimeField(null=True)
+    # Kept only when the post asks for it. Opening is not proof of reading.
+    link_opened_at = models.DateTimeField(null=True)
+    file_opened_at = models.DateTimeField(null=True)
     exempt_reason = models.CharField(max_length=500, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["revision", "user"], name="unique_recipient")]
+
+
+class Reply(models.Model):
+    """A recipient's answer to the post's own question: one of its options, or their own words."""
+
+    recipient = models.OneToOneField(Recipient, related_name="reply", on_delete=models.PROTECT)
+    choice = models.PositiveSmallIntegerField(null=True)
+    text = models.CharField(max_length=500, blank=True)
+    at = models.DateTimeField(default=timezone.now)
+    changed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(choice__isnull=False, text="") | (Q(choice__isnull=True) & ~Q(text="")),
+                name="reply_is_choice_or_text",
+            )
+        ]
 
 
 class Reminder(models.Model):
@@ -457,6 +485,8 @@ class Reminder(models.Model):
     kind = models.CharField(max_length=6, choices=Kind)
     sent_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT)
     note = models.CharField(max_length=300, blank=True)
+    # The deadline an automatic reminder was about. A form or poll keeps its own.
+    deadline = models.DateTimeField(null=True, blank=True)
     at = models.DateTimeField(default=timezone.now)
     recipients = models.ManyToManyField(Recipient, related_name="reminders")
 
