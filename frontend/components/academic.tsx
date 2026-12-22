@@ -127,7 +127,9 @@ export function AcademicAdmin({
           label="Academic administration"
           items={tabs}
           selected={current}
-          onSelect={(next) => setTab(next, ["onboarding", "batches", "batch"])}
+          onSelect={(next) =>
+            setTab(next, ["onboarding", "batches", "batch", "plan"])
+          }
         >
           {current === "documents" ? (
             // Needs no academic records, so it works for staff who only import documents.

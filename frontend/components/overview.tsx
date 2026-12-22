@@ -512,7 +512,8 @@ const STEPS = {
 
 function waitingPath(row: HomeWaiting) {
   if (row.type === "email") return `${portalPaths.reports}?tab=delivery`;
-  if (row.type === "seating") return `${portalPaths.roster}?tab=documents`;
+  if (row.type === "seating")
+    return `${portalPaths.roster}?tab=documents&plan=${row.id}`;
   if (row.type === "timetable")
     return `${workspacePath("timetable", "drafts")}?timetable=${row.id}`;
   const type =
