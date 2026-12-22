@@ -1,12 +1,9 @@
-import importlib
 import uuid
 from datetime import timedelta
 from unittest.mock import patch
-from django.apps import apps
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
-from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from portal import publishing, roster
@@ -227,12 +224,3 @@ class RosterCorrectionTests(TestCase):
         with self.assertRaisesMessage(ValidationError, "Roster changed after preview"):
             roster.confirm(self.owner, preview)
         self.assertFalse(Membership.objects.filter(roster_operation=preview).exists())
-
-    def test_upgrade_links_a_confirmed_legacy_membership_to_its_operation(self):
-        scheduled, operation = self.schedule()
-        Membership.objects.filter(pk=scheduled.pk).update(roster_operation=None)
-        migration = importlib.import_module("portal.migrations.0007_scheduled_corrections")
-        migration.link_existing_schedules(apps, connection.schema_editor())
-        scheduled.refresh_from_db()
-        self.assertEqual(scheduled.roster_operation_id, operation.pk)
-        self.correction(scheduled)

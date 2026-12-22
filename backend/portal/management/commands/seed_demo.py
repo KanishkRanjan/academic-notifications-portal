@@ -1,13 +1,15 @@
 import secrets
 from datetime import date, timedelta
 from django.conf import settings
+from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.models import User
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from portal.models import (
     AcademicPeriod,
     AdmissionCohort,
+    AnnouncementTopic,
     Area,
     Assignment,
     Batch,
@@ -34,11 +36,33 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--no-credentials", action="store_true")
+        parser.add_argument(
+            "--reset",
+            action="store_true",
+            help="Erase everything in this local demo database and rebuild it from the current models first.",
+        )
 
-    @transaction.atomic
     def handle(self, *args, **kwargs):
         if not settings.DEBUG:
             raise CommandError("Demo seeding requires DEBUG=1.")
+        if kwargs.get("reset"):
+            self.reset()
+        self.seed(**kwargs)
+
+    def reset(self):
+        name = connection.settings_dict["NAME"]
+        if not name.startswith("academic_portal"):
+            raise CommandError(f"--reset only erases local academic_portal databases, not {name}.")
+        with transaction.atomic(), connection.cursor() as cursor:
+            # Fail instead of hanging when another process holds a table.
+            cursor.execute("SET LOCAL lock_timeout = '10s'")
+            cursor.execute("DROP SCHEMA public CASCADE")
+            cursor.execute("CREATE SCHEMA public")
+        call_command("migrate", interactive=False, verbosity=0)
+        self.stdout.write(f"Rebuilt {name} from the current models.")
+
+    @transaction.atomic
+    def seed(self, **kwargs):
         if PortalState.objects.exists():
             self.stdout.write("Demo already initialized; existing data and credentials preserved.")
             return
@@ -69,8 +93,6 @@ class Command(BaseCommand):
             management_domains=["newtonschool.co", "example.invalid", "example.edu"],
         )
         all_scope = Scope.objects.create(pk=1, name="All CSIM students")
-        from django.db import connection
-
         with connection.cursor() as cursor:
             cursor.execute("SELECT setval(pg_get_serial_sequence('portal_scope','id'), 1)")
         period = AcademicPeriod.objects.create(
@@ -110,6 +132,10 @@ class Command(BaseCommand):
             Membership.objects.create(
                 student=student, batch=batch, lab_group=lab, starts=timezone.now() - timedelta(days=100)
             )
+        AnnouncementTopic.objects.bulk_create(
+            AnnouncementTopic(slug=label.lower(), label=label)
+            for label in ["Internships", "Activities", "Clubs"]
+        )
         categories = {}
         for name in ["General", "Academics", "Examinations", "Policies", "Timetable"]:
             cat = Category.objects.create(
