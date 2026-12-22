@@ -217,10 +217,10 @@ def area_for(scope, kind):
     return area
 
 
-def _allowed(resolver, kind, area):
+def _allowed(resolver, kind, area, action="write"):
     permissions = resolver.resolve(area)["permissions"]
     if kind in CONTENT_KINDS:
-        return "content.write" in permissions or f"content.{kind}.write" in permissions
+        return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
     return CAPABILITY[kind] in permissions
 
 
@@ -345,6 +345,125 @@ def tree(user, kind):
     return roots
 
 
+def reading_tree():
+    """Every current audience, for readers who filter published posts. Shows no counts or permissions."""
+    catalogue = Catalogue()
+
+    def node(key):
+        t = catalogue.targets[key]
+        return {
+            "key": key,
+            "label": t.label,
+            "summary": t.summary,
+            "children": [node(k) for k in catalogue.children.get(key, [])],
+        }
+
+    roots = [node(k) for k in catalogue.children.get(None, [])]
+    subjects = [n for n in roots if n["key"].startswith("offering:")]
+    roots = [n for n in roots if n not in subjects]
+    if subjects:
+        roots.append({"key": None, "label": "Subjects", "summary": "Subjects", "children": subjects})
+    return roots
+
+
+SCOPE_FIELDS = (
+    "period",
+    "year",
+    "batch__year",
+    "batch__period",
+    "offering__subject",
+    "offering__period",
+)
+
+
+def _period_note(period):
+    return "" if period.starts <= today() <= period.ends else f" · {period.name}"
+
+
+def scope_label(scope):
+    """The standard name of a permission scope, matching the audience names."""
+    if scope.offering_id:
+        return label_for_scope(scope) + _period_note(scope.offering.period)
+    if scope.batch_id:
+        return label_for_scope(scope) + _period_note(scope.batch.period)
+    if scope.year_id:
+        return f"Year {scope.year.number}"
+    if scope.period_id:
+        return scope.period.name
+    return "College-wide"
+
+
+def scope_tree(sections):
+    """Permission scopes as one tree. `sections` maps each scope that can be picked to its sections."""
+    scopes = list(Scope.objects.select_related(*SCOPE_FIELDS))
+    labs = {}
+    for lab in LabGroup.objects.order_by("name"):
+        labs.setdefault(lab.batch_id, []).append(lab.name)
+
+    def branch(label, children, scope=None):
+        usable = scope is not None and scope.pk in sections
+        if not usable and not children:
+            return []
+        return [
+            {
+                "id": scope.pk if usable else None,
+                "label": label,
+                "summary": scope_label(scope) if scope else label,
+                "sections": sections[scope.pk] if usable else [],
+                "children": children,
+            }
+        ]
+
+    def lab_rows(scope):
+        # Roles stop at the batch, so its lab groups are listed but cannot be picked.
+        if scope.pk not in sections:
+            return []
+        return [
+            {"id": None, "label": name, "summary": name, "sections": [], "children": []}
+            for name in labs.get(scope.batch_id, [])
+        ]
+
+    by_year, years, offerings, periods, college = {}, {}, [], [], None
+    for scope in scopes:
+        if scope.offering_id:
+            offerings.append(scope)
+        elif scope.batch_id:
+            by_year.setdefault(scope.batch.year.number, []).append(scope)
+        elif scope.year_id:
+            years[scope.year.number] = scope
+        elif scope.period_id:
+            periods.append(scope)
+        elif access.global_scope(scope):
+            college = scope
+    children = []
+    for number in sorted(set(years) | set(by_year)):
+        batches = []
+        for scope in sorted(by_year.get(number, []), key=lambda s: (s.batch.period.starts, s.batch.name)):
+            name = f"Batch {scope.batch.name}{_period_note(scope.batch.period)}"
+            batches += branch(name, lab_rows(scope), scope)
+        children += branch(f"Year {number}", batches, years.get(number))
+    offerings.sort(key=lambda s: (s.offering.subject.code, s.offering.period.starts, s.pk))
+    children += branch("Subjects", [n for s in offerings for n in branch(scope_label(s), [], s)])
+    periods.sort(key=lambda s: s.period.starts)
+    children += branch("Academic periods", [n for s in periods for n in branch(scope_label(s), [], s)])
+    return branch("College-wide", children, college)
+
+
+def section_area(scope_id, section):
+    """The existing area for one scope and section (category)."""
+    if not str(scope_id).isdecimal():
+        raise ValidationError("Choose a scope and a section.")
+    area = (
+        Area.objects.filter(scope_id=int(scope_id), category__name=section)
+        .select_related("category", *(f"scope__{field}" for field in SCOPE_FIELDS))
+        .order_by("pk")
+        .first()
+    )
+    if area is None:
+        raise ValidationError("Choose a section from the list for this scope.")
+    return area
+
+
 def parse(catalogue, kind, keys):
     if not isinstance(keys, list) or not keys:
         raise ValidationError({"audience": "Choose who receives this."})
@@ -392,17 +511,17 @@ class Plan:
     area: Area
 
 
-def plan(user, kind, keys):
+def plan(user, kind, keys, action="write"):
     """Validate an audience for this person and return its keys, label and home area."""
     catalogue = Catalogue()
     targets = parse(catalogue, kind, keys)
     resolver = access.Resolver(user)
     areas = _areas(targets, kind)
     for t in targets:
-        if not _allowed(resolver, kind, areas[t.scope.pk]):
+        if not _allowed(resolver, kind, areas[t.scope.pk], action):
             raise PermissionDenied(f"You cannot publish to {t.summary}.")
     home = area_for(home_scope(catalogue, targets), kind)
-    if not _allowed(resolver, kind, home):
+    if not _allowed(resolver, kind, home, action):
         raise PermissionDenied(
             "You can combine only audiences within one area you publish to. Choose fewer audiences."
         )

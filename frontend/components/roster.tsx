@@ -3,7 +3,13 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { usePortalTab } from "../lib/portal-location";
 import { api } from "../lib/api";
-import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
+import {
+  academicOptions,
+  batchIds,
+  groupedOptions,
+  Picker,
+  singleValue,
+} from "./picker";
 import {
   type AcademicData,
   errorMessage,
@@ -122,7 +128,7 @@ export function RosterManager({
   const [target, setTarget] = useState(0);
   const [rolloverCohort, setRolloverCohort] = useState(0);
   const [overrideStart, setOverrideStart] = useState("");
-  const [sourceBatches, setSourceBatches] = useState<number[]>([]);
+  const [sourceBatches, setSourceBatches] = useState<string[]>([]);
   const sourcePeriod = data.periods.find((period) => period.id === source);
   const targetPeriod = data.periods.find((period) => period.id === target);
   const [plan, setPlan] = useState<z.infer<typeof planSchema> | null>(null);
@@ -356,10 +362,12 @@ export function RosterManager({
                   <Picker
                     label="Current batches (optional)"
                     placeholder="All batches"
-                    nodes={academicOptions(data, source)}
-                    selected={sourceBatches.map(String)}
+                    nodes={academicOptions(data, source, {
+                      selectableYears: true,
+                    })}
+                    selected={sourceBatches}
                     onChange={(ids) => {
-                      setSourceBatches(ids.map(Number));
+                      setSourceBatches(ids);
                       setPlan(null);
                       invalidate();
                     }}
@@ -398,7 +406,7 @@ export function RosterManager({
                           target,
                           ...(rolloverCohort ? { cohort: rolloverCohort } : {}),
                           ...(overrideStart ? { starts: overrideStart } : {}),
-                          source_batches: sourceBatches,
+                          source_batches: batchIds(data, source, sourceBatches),
                         },
                       );
                       setPlan(result);

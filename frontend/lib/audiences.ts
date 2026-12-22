@@ -29,6 +29,23 @@ export const audienceNodeSchema: z.ZodType<AudienceNode> = z.lazy(() =>
   }),
 );
 
+/** The public tree readers filter by: every current audience, without counts. */
+export type ReadingNode = {
+  key: string | null;
+  label: string;
+  summary: string;
+  children: ReadingNode[];
+};
+
+export const readingNodeSchema: z.ZodType<ReadingNode> = z.lazy(() =>
+  z.object({
+    key: z.string().nullable(),
+    label: z.string(),
+    summary: z.string(),
+    children: z.array(readingNodeSchema),
+  }),
+);
+
 export const audienceCountSchema = z.object({ count: z.number() });
 
 export function students(count: number) {

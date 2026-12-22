@@ -131,11 +131,9 @@ export const documentDetailSchema = documentSummarySchema.extend({
     .optional(),
   options: z
     .object({
-      areas: z.array(option).optional(),
       batches: z.array(option).optional(),
       groups: z.array(option.extend({ batch_id: z.number() })).optional(),
       subjects: z.array(option).optional(),
-      categories: z.array(option).optional(),
     })
     .optional(),
 });

@@ -8,9 +8,9 @@ from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.response import Response
 
-from . import access, documents, files, google_calendar
+from . import documents, files, google_calendar
 from .access import require_global
-from .models import Area, Category, DocumentImport, LabGroup, Subject
+from .models import DocumentImport, LabGroup
 
 
 class Strict(serializers.Serializer):
@@ -107,17 +107,9 @@ def detail(document, user):
                     for g in LabGroup.objects.filter(batch__in=candidates).order_by("name")
                 ],
                 "subjects": [
-                    {"id": s.pk, "label": f"{s.code} · {s.name}"} for s in Subject.objects.order_by("code")
+                    {"id": s.pk, "label": f"{s.code} · {s.name}"}
+                    for s in documents.offered_subjects(document)
                 ],
-                "categories": [{"id": c.pk, "label": c.name} for c in Category.objects.order_by("name")],
-            }
-        if document.kind == "seating":
-            result["options"] = {
-                "areas": [
-                    {"id": a.pk, "label": f"{a.scope.name} · {a.name}"}
-                    for a in Area.objects.select_related("scope", "category").order_by("scope__name", "name")
-                    if access.content_allowed(user, "publish", a, "exam")
-                ]
             }
     return result
 

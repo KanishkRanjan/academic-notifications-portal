@@ -30,6 +30,16 @@ Correction and confirmation share the portal transaction lock. Correction UUIDs 
 
 Most mutation services currently lock the singleton `PortalState` row. This simple approach serializes conflicting operations in the first version. It is intentionally conservative and must be profiled before a large rollout.
 
+### Choosing a place or an audience
+
+Every hierarchy in the interface uses the shared `Picker` with a tree built by `portal/audiences.py`, so names and behaviour match everywhere:
+
+- `tree` lists who a person may publish to, for one kind of content.
+- `reading_tree` (`/api/public/audiences`) lists every current audience by name, without counts, for the public feed filter. A post matches a choice when it is addressed to that audience, to something that contains it, or to something inside it.
+- `scope_tree` lists permission scopes for role assignments, the permission checker and overrides, each with the sections (categories) that apply there.
+
+Picking a parent covers everything inside it. With several choices the children are ticked and locked; with a single choice they are marked Included and stay pickable. Django derives the category from the kind of content, including imported seating plans (Examinations) and timetables (Timetable), so nobody chooses it.
+
 ## Permission evaluation
 
 The initial interface uses custom CSS and bundled fonts. No Bootstrap or hosted form service is required.

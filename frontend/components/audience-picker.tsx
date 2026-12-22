@@ -10,7 +10,8 @@ import {
   type AudienceKind,
   type AudienceNode,
 } from "../lib/audiences";
-import { Picker, type PickerNode } from "./picker";
+import type { ScopeNode } from "../lib/management";
+import { Picker, singleValue, type PickerNode } from "./picker";
 
 function loadAudiences(kind: AudienceKind) {
   return api(
@@ -153,5 +154,71 @@ export function AudiencePicker({
         </p>
       )}
     </div>
+  );
+}
+
+export function scopeNodes(nodes: ScopeNode[]): PickerNode[] {
+  return nodes.map((node) => ({
+    value: node.id ? String(node.id) : undefined,
+    label: node.label,
+    summary: node.summary,
+    children: scopeNodes(node.children),
+  }));
+}
+
+function findScope(nodes: ScopeNode[], id: number): ScopeNode | undefined {
+  for (const node of nodes) {
+    const found = node.id === id ? node : findScope(node.children, id);
+    if (found) return found;
+  }
+}
+
+export type Place = { scope: number; section: string };
+
+/** One place in the college, then the section of content there. */
+export function ScopeSection({
+  tree,
+  value,
+  onChange,
+}: {
+  tree: ScopeNode[];
+  value: Place;
+  onChange: (place: Place) => void;
+}) {
+  const sections = findScope(tree, value.scope)?.sections ?? [];
+  return (
+    <>
+      <Picker
+        label="Scope"
+        placeholder="Choose a year, batch or subject"
+        nodes={scopeNodes(tree)}
+        selected={singleValue(value.scope)}
+        onChange={([id]) => {
+          const scope = Number(id);
+          const offered = findScope(tree, scope)?.sections ?? [];
+          onChange({
+            scope,
+            section: offered.includes(value.section)
+              ? value.section
+              : (offered[0] ?? ""),
+          });
+        }}
+      />
+      <label className="field">
+        Section
+        <select
+          value={value.section}
+          disabled={!sections.length}
+          onChange={(e) =>
+            onChange({ scope: value.scope, section: e.target.value })
+          }
+        >
+          {!sections.length && <option value="">Choose a scope first</option>}
+          {sections.map((section) => (
+            <option key={section}>{section}</option>
+          ))}
+        </select>
+      </label>
+    </>
   );
 }

@@ -6,15 +6,30 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from . import access, publishing
+from . import access, audiences, publishing
 from .models import Area, Category, Role, Scope, Overwrite, Recipient, Outbox, Poll
+
+
+def sections_by_scope(areas):
+    """Section (category) names of these areas, by scope."""
+    found = {}
+    for area in areas:
+        names = found.setdefault(area.scope_id, [])
+        if area.category.name not in names:
+            names.append(area.category.name)
+    return found
+
+
+def checkable(area):
+    """Class cards go to one batch, so nobody posts a timetable to a wider scope."""
+    return area.category.name != "Timetable" or area.scope.batch_id is not None
 
 
 def overview(actor):
     global_permissions = access.resolve(actor, scope=Scope.objects.get(pk=1))["permissions"]
     all_areas = list(
-        Area.objects.select_related(
-            "scope__batch__year", "scope__batch__period", "scope__year", "scope__period", "category"
+        Area.objects.select_related("scope__batch", "scope__offering", "category").order_by(
+            "category_id", "pk"
         )
     )
     area_permissions = {pk: set(r["permissions"]) for pk, r in access.resolve_areas(actor, all_areas).items()}
@@ -79,10 +94,7 @@ def overview(actor):
         ]
         if rules
         else [],
-        "areas": [
-            {"id": a.pk, "name": str(a), "scope": str(a.scope), "scope_path": a.scope.picker_path()}
-            for a in areas
-        ],
+        "scope_tree": audiences.scope_tree(sections_by_scope(areas)),
         "deliveries": deliveries,
         "polls": poll_rows,
     }
@@ -106,6 +118,7 @@ def area_controls(actor, area):
         "synced": area.synced,
         "category": area.category.name,
         "scope_id": area.scope_id,
+        "scope": audiences.scope_label(area.scope),
         "can_sync": "overwrites.sync" in access.resolve(actor, scope=Scope())["permissions"],
         "can_baseline": "overwrites.baseline" in access.resolve(actor, scope=Scope())["permissions"],
         "capabilities": sorted(access.CAPABILITIES - access.GLOBAL_ONLY),
@@ -118,14 +131,14 @@ def area_controls(actor, area):
             {
                 "id": o.pk,
                 "scope_id": o.scope_id,
-                "scope": str(o.scope),
+                "scope": audiences.scope_label(o.scope),
                 "role_id": o.role_id,
                 "member_id": o.member_id,
                 "allows": o.allows,
                 "denies": o.denies,
                 "expires": o.expires.isoformat() if o.expires else None,
             }
-            for o in query.select_related("scope__batch")
+            for o in query.select_related(*(f"scope__{field}" for field in audiences.SCOPE_FIELDS))
             if access.contains(o.scope, area.scope)
         ],
     }
@@ -222,9 +235,12 @@ def role_overview(actor):
     management = User.objects.filter(student__isnull=True)
     assignments = (
         Assignment.objects.filter(user__in=management)
-        .select_related("user", "role", "scope", "assigned_by")
+        .select_related(
+            "user", "role", "assigned_by", *(f"scope__{field}" for field in audiences.SCOPE_FIELDS)
+        )
         .order_by("-starts", "-pk")
     )
+    areas = Area.objects.select_related("scope", "category").order_by("category_id", "pk")
     return {
         "is_owner": access.is_owner(actor),
         "can_manage": can_manage,
@@ -234,17 +250,15 @@ def role_overview(actor):
         "catalogue": list(access.CATALOGUE),
         "delegatable": delegation.delegatable(),
         "roles": role_rows,
-        "scopes": [
-            {"id": scope.pk, "name": scope.name, "path": scope.picker_path()}
-            for scope in Scope.objects.select_related("batch__year", "batch__period", "year", "period")
-        ],
+        "scope_tree": audiences.scope_tree(
+            {
+                **{pk: [] for pk in Scope.objects.values_list("pk", flat=True)},
+                **sections_by_scope(a for a in areas if checkable(a)),
+            }
+        ),
         "users": [
             {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
             for u in management.filter(is_active=True).order_by("first_name", "last_name", "username")
-        ],
-        "areas": [
-            {"id": a.pk, "name": a.name, "category": a.category.name, "scope": a.scope.name}
-            for a in Area.objects.select_related("category", "scope").order_by("category__name", "name")
         ],
         "assignments": [
             {
@@ -253,7 +267,7 @@ def role_overview(actor):
                 "role_id": a.role_id,
                 "role": a.role.name,
                 "scope_id": a.scope_id,
-                "scope": a.scope.name,
+                "scope": audiences.scope_label(a.scope),
                 "starts": a.starts.isoformat(),
                 "ends": a.ends.isoformat() if a.ends else None,
                 "status": access.assignment_status(a, now),
@@ -266,8 +280,18 @@ def role_overview(actor):
     }
 
 
+def role_impact(actor, role, capabilities):
+    result = access.role_impact(actor, role, capabilities)
+    holders = access.current_assignments(role).select_related(
+        *(f"scope__{field}" for field in audiences.SCOPE_FIELDS)
+    )
+    return {**result, "scopes": sorted({audiences.scope_label(a.scope) for a in holders})}
+
+
 def explain(actor, target, area):
-    """Stage-by-stage permission decision for one person in one area."""
+    """Stage-by-stage permission decision for one person in one section of a scope."""
+    if not checkable(area):
+        raise ValidationError("Class cards go to one batch. Choose a batch to check the Timetable section.")
     if target.pk != actor.pk and not (
         access.has_global(actor, "roles.manage") or access.has_global(actor, "roles.assign")
     ):
@@ -279,14 +303,14 @@ def explain(actor, target, area):
     waiting = [
         {
             "role": a.role.name,
-            "scope": a.scope.name,
+            "scope": audiences.scope_label(a.scope),
             "status": access.assignment_status(a, now),
             "starts": a.starts.isoformat(),
             "ends": a.ends.isoformat() if a.ends else None,
         }
         for a in Assignment.objects.filter(user=target, revoked_at=None)
         .filter(Q(starts__gt=now) | Q(ends__lte=now))
-        .select_related("role", "scope__batch")
+        .select_related("role", *(f"scope__{field}" for field in audiences.SCOPE_FIELDS))
         .order_by("starts", "pk")
         if access.contains(a.scope, area.scope)
     ]
@@ -294,7 +318,8 @@ def explain(actor, target, area):
         **result,
         "not_counted": waiting,
         "person": target.get_full_name() or target.username,
-        "area": {"id": area.pk, "name": area.name, "category": area.category.name, "scope": area.scope.name},
+        "section": area.category.name,
+        "scope": audiences.scope_label(area.scope),
         "synced": area.synced,
         "owner": access.is_owner(target),
     }

@@ -345,17 +345,51 @@ class RoleTests(TestCase):
 
     def test_checker_explains_stages_for_another_person(self):
         response = self.client_for(self.owner).get(
-            f"/api/permissions?area={self.area.pk}&user={self.publisher.pk}"
+            f"/api/permissions?scope={self.area.scope_id}&section={self.area.category.name}&user={self.publisher.pk}"
         )
         data = response.json()
-        self.assertEqual(data["area"]["id"], self.area.pk)
+        self.assertEqual((data["scope"], data["section"]), ("College-wide", self.area.category.name))
         self.assertEqual([s["stage"] for s in data["stages"]], ["base", "baseline", "roles", "member"])
         self.assertIn("Publishing team", data["stages"][0]["roles"])
         outsider, _ = self.person("outsider", ["content.write"])
         denied = self.client_for(outsider).get(
-            f"/api/permissions?area={self.area.pk}&user={self.publisher.pk}"
+            f"/api/permissions?scope={self.area.scope_id}&section={self.area.category.name}&user={self.publisher.pk}"
         )
         self.assertEqual(denied.status_code, 403)
+
+    def test_checker_sections_follow_the_scope(self):
+        client = self.client_for(self.owner)
+        rows = []
+
+        def walk(nodes):
+            for node in nodes:
+                rows.append(node)
+                walk(node["children"])
+
+        walk(client.get("/api/roles").json()["scope_tree"])
+        sections = {n["id"]: n["sections"] for n in rows if n["id"]}
+        batch = Scope.objects.filter(batch__isnull=False).first()
+        self.assertEqual(set(sections), set(Scope.objects.values_list("pk", flat=True)))
+        self.assertIn("Timetable", sections[batch.pk])
+        self.assertNotIn("Timetable", sections[1])
+        url = "/api/permissions?user={}&scope={}&section={}"
+        person = self.publisher.pk
+        checked = client.get(url.format(person, batch.pk, "Timetable")).json()
+        self.assertEqual(checked["section"], "Timetable")
+        self.assertEqual(
+            checked["permissions"],
+            access.resolve(self.publisher, Area.objects.get(scope=batch, category__name="Timetable"))[
+                "permissions"
+            ],
+        )
+        for scope, section in [
+            (1, "Timetable"),
+            (batch.pk, "Nonsense"),
+            ("", "General"),
+            (999999, "General"),
+        ]:
+            with self.subTest(scope=scope, section=section):
+                self.assertEqual(client.get(url.format(person, scope, section)).status_code, 400)
 
     def test_timed_assignments_use_college_time_and_grant_only_while_active(self):
         from datetime import datetime
@@ -387,7 +421,11 @@ class RoleTests(TestCase):
         row = next(a for a in roles["assignments"] if a["id"] == assignment.pk)
         self.assertEqual(row["status"], "scheduled")
         checker = (
-            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+            self.client_for(self.owner)
+            .get(
+                f"/api/permissions?scope={self.area.scope_id}&section={self.area.category.name}&user={person.pk}"
+            )
+            .json()
         )
         self.assertNotIn("content.write", checker["permissions"])
         self.assertEqual(
@@ -397,7 +435,11 @@ class RoleTests(TestCase):
         Assignment.objects.filter(pk=assignment.pk).update(starts=timezone.now() - timedelta(hours=1))
         self.assertIn("content.write", access.resolve(person, self.area)["permissions"])
         checker = (
-            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+            self.client_for(self.owner)
+            .get(
+                f"/api/permissions?scope={self.area.scope_id}&section={self.area.category.name}&user={person.pk}"
+            )
+            .json()
         )
         self.assertEqual(checker["not_counted"], [])
 
@@ -410,7 +452,11 @@ class RoleTests(TestCase):
         )
         self.assertEqual(row["status"], "ended")
         checker = (
-            self.client_for(self.owner).get(f"/api/permissions?area={self.area.pk}&user={person.pk}").json()
+            self.client_for(self.owner)
+            .get(
+                f"/api/permissions?scope={self.area.scope_id}&section={self.area.category.name}&user={person.pk}"
+            )
+            .json()
         )
         self.assertEqual([a["status"] for a in checker["not_counted"]], ["ended"])
 

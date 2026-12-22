@@ -4,6 +4,7 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase, Client, override_settings
 from portal.models import (
+    Area,
     Assignment,
     Role,
     Scope,
@@ -53,7 +54,7 @@ class ManagementTests(TestCase):
                 self.client.force_login(user)
             for route in [
                 "management",
-                "management/areas/" + str(self.area.pk),
+                f"management/areas?scope={self.area.scope_id}&section={self.area.category.name}",
                 "management/people/" + str(self.student.pk),
             ]:
                 self.assertEqual(self.client.get("/api/" + route).status_code, 403)
@@ -62,7 +63,7 @@ class ManagementTests(TestCase):
         user = self.delegate(["content.policy.reports"], self.area)
         self.client.force_login(user)
         overview = self.client.get("/api/management").json()
-        self.assertEqual(overview, {"rules": [], "areas": [], "deliveries": [], "polls": []})
+        self.assertEqual(overview, {"rules": [], "scope_tree": [], "deliveries": [], "polls": []})
         rows = self.client.get("/api/reports").json()
         self.assertTrue(rows)
         self.assertTrue(all(not r["can_export"] for r in rows))
@@ -73,7 +74,12 @@ class ManagementTests(TestCase):
         self.assertEqual(
             self.client.get("/api/export/content/" + str(self.recipient.revision_id)).status_code, 403
         )
-        self.assertEqual(self.client.get("/api/management/areas/" + str(self.area.pk)).status_code, 403)
+        self.assertEqual(
+            self.client.get(
+                f"/api/management/areas?scope={self.area.scope_id}&section={self.area.category.name}"
+            ).status_code,
+            403,
+        )
         personal = self.client.get("/api/management/people/" + str(self.student.pk)).json()
         self.assertEqual({r["title"] for r in personal}, {r["title"] for r in rows})
 
@@ -193,7 +199,9 @@ class ManagementTests(TestCase):
             self.area,
             {"allows": [], "denies": ["content.policy.write"], "reason": "Source restriction"},
         )
-        data = self.client.get("/api/management/areas/" + str(self.area.pk)).json()
+        data = self.client.get(
+            f"/api/management/areas?scope={self.area.scope_id}&section={self.area.category.name}"
+        ).json()
         self.assertTrue(data["can_sync"])
         self.assertTrue(data["can_baseline"])
         self.assertNotIn("administrator", data["capabilities"])
@@ -225,6 +233,29 @@ class ManagementTests(TestCase):
             "content.policy.write",
             access.resolve(User.objects.get(username="publisher"), self.area)["permissions"],
         )
+
+    def test_overrides_offer_only_manageable_sections_and_keep_wide_timetable_rules(self):
+        def picked(tree):
+            found = {}
+            for node in tree:
+                if node["id"]:
+                    found[node["id"]] = node["sections"]
+                found.update(picked(node["children"]))
+            return found
+
+        batch = Area.objects.filter(scope__batch__isnull=False, category__name="Examinations").first().scope
+        user = self.delegate(["overwrites.manage"], batch.area_set.first())
+        self.client.force_login(user)
+        tree = picked(self.client.get("/api/management").json()["scope_tree"])
+        self.assertEqual(set(tree), {batch.pk})
+        self.assertIn("Examinations", tree[batch.pk])
+        route = "/api/management/areas?scope={}&section={}"
+        self.assertEqual(self.client.get(route.format(batch.pk, "Examinations")).status_code, 200)
+        self.assertEqual(self.client.get(route.format(1, "Examinations")).status_code, 403)
+        # A Timetable override on a year or the college still covers every batch inside it.
+        self.client.force_login(self.owner)
+        self.assertIn("Timetable", picked(self.client.get("/api/management").json()["scope_tree"])[1])
+        self.assertEqual(self.client.get(route.format(1, "Timetable")).json()["scope"], "College-wide")
 
     def test_participation_only_manager_cannot_read_identified_answers(self):
         user = self.delegate(["poll.participation"])

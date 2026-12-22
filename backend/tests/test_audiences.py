@@ -1,7 +1,7 @@
 """Who receives content: one audience tree per kind, validated and resolved by Django."""
 
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
@@ -116,6 +116,61 @@ class AudienceTests(TestCase):
         self.assertIsNone(timetable[0]["key"])  # College-wide only groups the batches.
 
         self.assertEqual(audiences.tree(self.student, "general"), [])
+
+    def test_reading_tree_is_public_and_complete_without_counts(self):
+        response = Client().get("/api/public/audiences")
+        self.assertEqual(response.status_code, 200)
+        tree = response.json()
+        found = keys(tree)
+        self.assertEqual(len(found), len(set(found)))
+        self.assertEqual(set(found), set(audiences.Catalogue().targets))
+        self.assertEqual([n["label"] for n in tree], ["College-wide", "Subjects"])
+        self.assertEqual(set(tree[0]), {"key", "label", "summary", "children"})
+        self.assertNotIn("area_audience", Client().get("/api/public/posts").json()[0])
+
+    def scope_nodes(self, nodes, parent=""):
+        for node in nodes:
+            yield parent, node
+            yield from self.scope_nodes(node["children"], node["label"])
+
+    def test_scope_tree_lists_each_scope_once_under_its_parent(self):
+        year = self.batch_a.year
+        later = academic.create_period(
+            self.owner, {"name": "2027–28", "starts": date(2027, 7, 1), "ends": date(2028, 6, 30)}
+        )
+        upcoming = academic.create_batch(self.owner, {"name": "A", "year": year, "period": later})
+        tree = audiences.scope_tree({pk: ["General"] for pk in Scope.objects.values_list("pk", flat=True)})
+        self.assertEqual([n["label"] for n in tree], ["College-wide"])
+        rows = list(self.scope_nodes(tree))
+        ids = [n["id"] for _, n in rows if n["id"]]
+        self.assertEqual(sorted(ids), sorted(Scope.objects.values_list("pk", flat=True)))
+
+        def siblings(node):
+            labels = [c["label"] for c in node["children"]]
+            self.assertEqual(len(labels), len(set(labels)), labels)
+            for child in node["children"]:
+                self.assertNotEqual(child["label"], node["label"])
+                siblings(child)
+
+        siblings(tree[0])
+        by_id = {n["id"]: (parent, n) for parent, n in rows if n["id"]}
+        name = f"Year {year.number}"
+        parent, node = by_id[Scope.objects.get(batch=self.batch_a).pk]
+        self.assertEqual((parent, node["label"]), (name, f"Batch {self.batch_a.name}"))
+        self.assertEqual(
+            [(c["id"], c["label"]) for c in node["children"]], [(None, "Enigma"), (None, "Lambda")]
+        )
+        parent, node = by_id[Scope.objects.get(batch=upcoming).pk]
+        self.assertEqual((parent, node["label"]), (name, "Batch A · 2027–28"))
+        parent, node = by_id[Scope.objects.get(offering=self.lab_offering).pk]
+        self.assertEqual((parent, node["summary"]), ("Subjects", "AUD205 · Audience Lab"))
+
+        batch_only = Scope.objects.get(batch=self.batch_a).pk
+        pruned = list(self.scope_nodes(audiences.scope_tree({batch_only: ["Examinations"]})))
+        self.assertEqual([n["id"] for _, n in pruned if n["id"]], [batch_only])
+        self.assertEqual(
+            [n["label"] for _, n in pruned][:3], ["College-wide", name, f"Batch {self.batch_a.name}"]
+        )
 
     def test_counts_match_recipients(self):
         tree = audiences.tree(self.owner, "subject")
