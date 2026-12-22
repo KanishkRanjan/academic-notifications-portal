@@ -54,6 +54,8 @@ owns = [
   "backend/portal/timetables.py",
   "backend/tests/test_timetables.py",
   "frontend/components/class-cards.tsx",
+  "frontend/components/timetables.tsx",
+  "frontend/components/document-review.tsx",
   "backend/tests/document_samples.py",
   "frontend/components/document-import.tsx",
   "frontend/components/my-schedule.tsx",
