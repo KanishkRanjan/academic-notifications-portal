@@ -18,7 +18,11 @@ post = publishing.write_revision(
     dict(area=area, kind="general", title="Restore rehearsal", body="Synthetic content", summary="Test"),
 )
 form = Form.objects.create(
-    title="Restore rehearsal", area=area, author=owner, audience_keys=["college"], audience_label="All students"
+    title="Restore rehearsal",
+    area=area,
+    author=owner,
+    audience_keys=["college"],
+    audience_label="All students",
 )
 version = FormVersion.objects.create(
     form=form,
