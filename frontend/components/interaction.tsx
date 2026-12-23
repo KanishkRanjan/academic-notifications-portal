@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -73,6 +74,16 @@ export function Dialog({
       {children}
     </dialog>
   );
+}
+
+/** The time, moving on while the page stays open, so “Now” and “Next” stay right. */
+export function useNow() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
 }
 
 export function SectionTabs<T extends string>({

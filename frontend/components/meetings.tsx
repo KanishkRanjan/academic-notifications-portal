@@ -30,8 +30,7 @@ import {
 import { moment, plural } from "../lib/reports";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, restTitle } from "./first-item";
-import { LoadError, PageHeading } from "./interaction";
-import { useNow } from "./overview";
+import { LoadError, PageHeading, useNow } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const MEETING_STATUS: Record<string, string> = {
@@ -119,7 +118,7 @@ export function arrange(meetings: Meeting[], now: number) {
 }
 
 /** "40 minutes", "1 hour 20 minutes" or "5 hours": exact while it matters. */
-function span(ms: number) {
+export function span(ms: number) {
   const minutes = Math.round(ms / MINUTE);
   const hours = Math.floor(minutes / 60);
   return [

@@ -354,6 +354,12 @@ export function dayLabel(value: string) {
     timeZone: ZONE,
   });
 }
+/** Rooms are numbers or names: "Room 101", but "Lab 1" as it is. */
+export const roomLabel = (rooms: string[]) =>
+  rooms.length
+    ? rooms.map((room) => (/^\d/.test(room) ? `Room ${room}` : room)).join(", ")
+    : "Room to be announced";
+
 /** “Data Structures Lecture”, but “Systems Lab” rather than “Systems Lab Lab”. */
 export function classTitle(subject = "", kind = "") {
   return ` ${subject}`.toLowerCase().endsWith(` ${kind}`.toLowerCase())

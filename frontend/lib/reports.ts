@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { postIconSchema } from "./api";
 import { collegeDaySchema, scheduleSchema, ZONE } from "./documents";
 
 const person = {
@@ -377,19 +378,11 @@ const homeTask = z.object({
   type: z.enum(["post", "form", "poll"]),
   id: z.number(),
   title: z.string(),
+  icon: postIconSchema,
   left: z.array(requestKind),
   due: z.string().nullable(),
 });
 export type HomeTask = z.infer<typeof homeTask>;
-const homeNotice = z.object({
-  id: z.number(),
-  title: z.string(),
-  kind,
-  audience: z.string(),
-  at: z.string(),
-  unread: z.boolean(),
-});
-export type HomeNotice = z.infer<typeof homeNotice>;
 const homeWaiting = z.object({
   type: z.enum(["post", "form", "timetable", "seating", "email"]),
   id: z.union([z.number(), z.string()]),
@@ -424,9 +417,6 @@ export const homeSchema = z.object({
   student: z
     .object({
       tasks: z.array(homeTask),
-      total: z.number(),
-      more: z.object({ post: z.number(), form: z.number(), poll: z.number() }),
-      notices: z.array(homeNotice),
       classes: z.object({
         date: z.string().nullable(),
         sessions: scheduleSchema.shape.classes.shape.sessions,

@@ -24,7 +24,7 @@ from .models import (
 )
 
 SHOWN = 5
-AHEAD = 14  # days to look for the next class
+AHEAD = 14  # days to look for classes and meetings
 MEETING_STAFF = ("meeting.manage", "meeting.attendance.import", "meeting.attendance.read")
 SETTLED = ("clean", "infected", "rejected")  # scan results after which an import can be opened
 
@@ -81,24 +81,12 @@ def inbox(user, *related):
 
 def for_student(user):
     now = timezone.now()
-    records = inbox(user)
-    found = tasks(user, records, now)
     return {
-        "tasks": found[:SHOWN],
-        "total": len(found),
-        # What the short list leaves out, by the page that shows it.
-        "more": {
-            kind: sum(1 for task in found[SHOWN:] if task["type"] == kind)
-            for kind in ("post", "form", "poll")
-        },
-        "notices": notices(records),
+        "tasks": tasks(user, inbox(user), now),
         "classes": next_classes(user, now),
-        "seats": [
-            seat
-            for seat in documents.my_seats(user)
-            if _day(datetime.datetime.fromisoformat(seat["starts"])) == documents.today()
-        ],
-        "meetings": todays_meetings(user),
+        # The page tells today's from the ones to come, so it stays right while it is open.
+        "seats": documents.my_seats(user),
+        "meetings": meetings_ahead(user, AHEAD),
     }
 
 
@@ -109,7 +97,7 @@ def tasks(user, records, now):
             "type": "post",
             "id": r.revision.item_id,
             "title": r.revision.title,
-            "kind": r.revision.item.kind,
+            "icon": publishing.icon(r.revision),
             "left": [s.kind for s in r.left],
             "due": r.due,
         }
@@ -136,7 +124,7 @@ def tasks(user, records, now):
             "type": "form",
             "id": v.pk,
             "title": v.title or v.form.title,
-            "kind": "form",
+            "icon": Revision.Icon.FORM,
             "left": ["form"],
             "due": v.deadline,
         }
@@ -147,29 +135,19 @@ def tasks(user, records, now):
         Exists(Participation.objects.filter(poll=OuterRef("pk"), user=user))
     )
     found += [
-        {"type": "poll", "id": p.pk, "title": p.title, "kind": "poll", "left": ["poll"], "due": p.deadline}
+        {
+            "type": "poll",
+            "id": p.pk,
+            "title": p.title,
+            "icon": Revision.Icon.FORM,
+            "left": ["poll"],
+            "due": p.deadline,
+        }
         for p in polls
         if ("poll", p.pk) not in asked
     ]
     found.sort(key=lambda t: (t["due"] is None, t["due"].timestamp() if t["due"] else 0, t["title"]))
     return [{**t, "due": t["due"].isoformat() if t["due"] else None} for t in found]
-
-
-def notices(records):
-    """The newest notices sent to this student. The class card has its own section."""
-    found = [r for r in records if r.current and r.revision.item.kind != "timetable"]
-    found.sort(key=lambda r: (reports.visible_from(r.revision), r.pk), reverse=True)
-    return [
-        {
-            "id": r.revision.item_id,
-            "title": r.revision.title,
-            "kind": r.revision.item.kind,
-            "audience": r.revision.item.audience_label,
-            "at": reports.visible_from(r.revision).isoformat(),
-            "unread": r.unread,
-        }
-        for r in found[:SHOWN]
-    ]
 
 
 def next_classes(user, now):
@@ -399,7 +377,7 @@ def college_day(viewer):
         ),
         "next": reduced(s for s in ahead if s["starts"] == ahead[0]["starts"]),
         "missing": day["missing"],
-        "meetings": todays_meetings(viewer.user, viewer.resolver),
+        "meetings": meetings_ahead(viewer.user, 1, viewer.resolver),
     }
 
 
@@ -410,11 +388,11 @@ def _day(moment):
     return moment.astimezone(documents.zone()).date()
 
 
-def todays_meetings(user, resolver=None):
-    """Today's meetings this person sees on the Meetings page, without a query for each one."""
+def meetings_ahead(user, days, resolver=None):
+    """The meetings of these days, today first, that this person sees on the Meetings page."""
     start = documents.at(documents.today(), "00:00")
     found = list(
-        Meeting.objects.filter(starts__gte=start, starts__lt=start + datetime.timedelta(days=1))
+        Meeting.objects.filter(starts__gte=start, starts__lt=start + datetime.timedelta(days=days))
         .select_related("area__scope__batch", "area__scope__offering", "area__category")
         .order_by("starts", "pk")
     )

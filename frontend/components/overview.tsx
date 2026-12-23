@@ -21,42 +21,25 @@ import {
   workspacePath,
   workspaceTypes,
 } from "../lib/content-navigation";
-import {
-  addDays,
-  clockLabel,
-  collegeToday,
-  dayLabel,
-  ZONE,
-  type ClassRow,
-} from "../lib/documents";
+import { clockLabel, ZONE } from "../lib/documents";
 import {
   dueLabel,
   homeSchema,
   plural,
   type Home,
-  type HomeNotice,
-  type HomeTask,
   type HomeWaiting,
-  type RequestKind,
 } from "../lib/reports";
-import { LoadError, PageHeading } from "./interaction";
+import { plainClick } from "../lib/portal-location";
+import { LoadError, PageHeading, useNow } from "./interaction";
 import { ClassItem } from "./my-schedule";
 import { PolicyTiles } from "./policy-categories";
 import { missingLine } from "./reports/overview";
+import { StudentOverview } from "./student-overview";
 import { addTimetablePath } from "./timetables";
 
 type Navigate = (event: MouseEvent<HTMLAnchorElement>) => void;
+type Staff = NonNullable<Home["staff"]>;
 const SHOWN = 5;
-
-/** The time, moving on while the page stays open, so “Now” and “Next” stay right. */
-export function useNow() {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  return now;
-}
 
 /** Loads what this person sees, and again whenever they come back to the page. */
 function useHome(signedIn: boolean) {
@@ -106,20 +89,8 @@ function greeting(now: number) {
       : "Good evening";
 }
 
-/** One line under the greeting: how much there is to do, and when the next class starts. */
-function summary(home: Home, now: number) {
-  if (home.student) {
-    const { total, classes } = home.student;
-    const next =
-      classes.date === collegeToday()
-        ? classes.sessions.find((s) => Date.parse(s.starts) > now)
-        : undefined;
-    return [
-      total ? `${plural(total, "thing")} to do` : "Nothing left to do",
-      ...(next ? [`next class at ${clockLabel(next.starts)}`] : []),
-    ].join(" · ");
-  }
-  const { waiting, missing } = home.staff ?? {};
+/** One line under the greeting: how much waits for this person. */
+function summary({ waiting, missing }: Staff) {
   return [
     ...(waiting
       ? [
@@ -135,16 +106,21 @@ function summary(home: Home, now: number) {
 export function Overview({
   user,
   posts,
+  inbox,
   categories,
   navigate,
+  go,
   openPost,
   signIn,
 }: {
   user: Session["user"];
   /** Public posts, newest first. They show even when the personal part cannot load. */
   posts: Post[];
+  /** What was sent to this person, or null while it could not be read. */
+  inbox: Post[] | null;
   categories: Session["announcement_topics"];
   navigate: Navigate;
+  go: (href: string) => void;
   openPost: (id: number) => void;
   signIn: () => void;
 }) {
@@ -152,35 +128,30 @@ export function Overview({
   const signedIn = !!user && !user.must_change_password;
   const { home, error, retry } = useHome(signedIn);
   const current = signedIn ? home : null;
-  const { student, staff } = current ?? {};
-  const published = (kept: (post: Post) => boolean): HomeNotice[] =>
-    posts
-      .filter(kept)
-      .slice(0, SHOWN)
-      .map((post) => ({
-        id: post.id,
-        title: post.title,
-        kind: post.kind as HomeNotice["kind"],
-        audience: post.audience,
-        at: post.published_at ?? post.effective_at,
-        unread: false,
-      }));
-  const line = current ? summary(current, now) : "";
+  const title = user
+    ? `${greeting(now)}, ${user.name.split(" ")[0]}`
+    : "Campus overview";
+  if (signedIn && user.category === "student")
+    return (
+      <StudentOverview
+        title={title}
+        student={current?.student ?? null}
+        error={error}
+        retry={retry}
+        inbox={inbox}
+        now={now}
+        go={go}
+        openPost={openPost}
+      />
+    );
+  const staff = current?.staff;
+  const published = (kept: (post: Post) => boolean) =>
+    posts.filter(kept).slice(0, SHOWN);
   const latest = (
     <Notices
-      rows={
-        student?.notices ?? published((post) => !!user || post.kind !== "exam")
-      }
-      empty={
-        student
-          ? "Nothing has been sent to you yet."
-          : "Nothing has been published yet."
-      }
-      more={
-        student
-          ? { href: portalPaths.inbox, label: "Open your inbox" }
-          : { href: portalPaths.general, label: "All announcements" }
-      }
+      rows={published((post) => !!user || post.kind !== "exam")}
+      empty="Nothing has been published yet."
+      more={{ href: portalPaths.general, label: "All announcements" }}
       navigate={navigate}
       openPost={openPost}
     />
@@ -188,12 +159,8 @@ export function Overview({
   return (
     <div className="home">
       <PageHeading
-        title={
-          user
-            ? `${greeting(now)}, ${user.name.split(" ")[0]}`
-            : "Campus overview"
-        }
-        help={line || (!user && "The latest from your college.")}
+        title={title}
+        help={staff ? summary(staff) : !user && "The latest from your college."}
         actions={
           <span className="date-chip">
             <CalendarDays size={16} aria-hidden="true" />
@@ -214,13 +181,6 @@ export function Overview({
       <div className="home-grid">
         <div className="home-column">
           {!user && latest}
-          {student && (
-            <ActionNeeded
-              student={student}
-              navigate={navigate}
-              openPost={openPost}
-            />
-          )}
           {staff?.waiting && (
             <Waiting rows={staff.waiting} navigate={navigate} />
           )}
@@ -229,7 +189,6 @@ export function Overview({
           )}
         </div>
         <div className="home-column">
-          {student && <Today student={student} now={now} navigate={navigate} />}
           {staff && staff.actions.length > 0 && (
             <QuickActions actions={staff.actions} navigate={navigate} />
           )}
@@ -297,110 +256,7 @@ function Section({
   );
 }
 
-// --- students -----------------------------------------------------------------------------------
-
-const TODO: Record<RequestKind, string> = {
-  link: "Open the link",
-  file: "Open the attached file",
-  confirm: "Confirm that you read it",
-  reply: "Reply to the question",
-  form: "Fill in the form",
-  poll: "Answer the poll",
-};
-const TASKS = {
-  post: { button: "Open", href: (id: number) => `/?post=${id}` },
-  form: { button: "Fill in", href: (id: number) => `/forms?version=${id}` },
-  poll: { button: "Answer", href: (id: number) => `/polls?poll=${id}` },
-} satisfies Record<
-  HomeTask["type"],
-  { button: string; href: (id: number) => string }
->;
-
-function ActionNeeded({
-  student,
-  navigate,
-  openPost,
-}: {
-  student: NonNullable<Home["student"]>;
-  navigate: Navigate;
-  openPost: (id: number) => void;
-}) {
-  const { more } = student;
-  const rest = [
-    { count: more.post, page: "in your inbox", href: portalPaths.inbox },
-    {
-      count: more.form,
-      page: more.form === 1 ? "form" : "forms",
-      href: portalPaths.forms,
-    },
-    {
-      count: more.poll,
-      page: more.poll === 1 ? "poll" : "polls",
-      href: portalPaths.polls,
-    },
-  ].filter((item) => item.count > 0);
-  return (
-    <Section
-      id="tasks"
-      title="Action needed"
-      note={
-        student.total > 0 && (
-          <span className="count-label">{student.total}</span>
-        )
-      }
-    >
-      {student.tasks.length ? (
-        <ul className="home-list">
-          {student.tasks.map((task) => {
-            const { button, href } = TASKS[task.type];
-            return (
-              <li key={`${task.type}-${task.id}`}>
-                <div className="home-row">
-                  <strong>{task.title}</strong>
-                  <span>{task.left.map((kind) => TODO[kind]).join(" · ")}</span>
-                  {task.due && <Due at={task.due} />}
-                </div>
-                <a
-                  className="button"
-                  href={href(task.id)}
-                  aria-label={`${button}: ${task.title}`}
-                  onClick={(event) =>
-                    task.type === "post"
-                      ? openHere(event, () => openPost(task.id))
-                      : navigate(event)
-                  }
-                >
-                  {button}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="home-done">
-          <CheckCircle2 size={18} aria-hidden="true" />
-          You’re up to date.
-        </p>
-      )}
-      {rest.length > 0 && (
-        <p className="home-more">
-          {rest.map((item) => (
-            <a key={item.href} href={item.href} onClick={navigate}>
-              {item.count} more {item.page}
-            </a>
-          ))}
-        </p>
-      )}
-    </Section>
-  );
-}
-
-/** Follows a plain click inside the page, and leaves new-tab clicks to the browser. */
-function openHere(event: MouseEvent<HTMLAnchorElement>, open: () => void) {
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
-  open();
-}
+// --- staff --------------------------------------------------------------------------------------
 
 function Due({ at }: { at: string }) {
   const label = dueLabel(at);
@@ -408,76 +264,6 @@ function Due({ at }: { at: string }) {
     <span className={Date.parse(at) < Date.now() ? "is-late" : ""}>
       {label.charAt(0).toUpperCase() + label.slice(1)}
     </span>
-  );
-}
-
-function mark(session: ClassRow, next: ClassRow | undefined, now: number) {
-  if (Date.parse(session.starts) <= now && now < Date.parse(session.ends))
-    return <span className="badge green">Now</span>;
-  return session === next ? <span className="badge">Next</span> : null;
-}
-
-function Today({
-  student,
-  now,
-  navigate,
-}: {
-  student: NonNullable<Home["student"]>;
-  now: number;
-  navigate: Navigate;
-}) {
-  const { classes, seats, meetings } = student;
-  const today = collegeToday();
-  const later = classes.date !== null && classes.date !== today;
-  const next = later
-    ? undefined
-    : classes.sessions.find((s) => Date.parse(s.starts) > now);
-  return (
-    <Section id="today" title="Today">
-      {seats.map((seat) => (
-        <div className="home-event" key={seat.starts + seat.exam}>
-          <strong>
-            Exam: room {seat.room} · {seat.position}
-          </strong>
-          <span>
-            {seat.exam}, {clockLabel(seat.starts)}–{clockLabel(seat.ends)}
-          </span>
-        </div>
-      ))}
-      <MeetingRows meetings={meetings} navigate={navigate} />
-      {later && <p className="muted">No more classes today.</p>}
-      {classes.date ? (
-        <>
-          {later && (
-            <h3>
-              {classes.date === addDays(today, 1)
-                ? "Tomorrow"
-                : dayLabel(classes.sessions[0].starts)}
-            </h3>
-          )}
-          <ul className="home-classes">
-            {classes.sessions.map((session) => (
-              <ClassItem
-                key={session.id}
-                session={session}
-                note={mark(session, next, now)}
-              />
-            ))}
-          </ul>
-        </>
-      ) : (
-        <p className="muted">
-          {classes.covered
-            ? "You have no classes in the next two weeks."
-            : "No timetable has been published for your batch yet."}
-        </p>
-      )}
-      <p className="home-more">
-        <a href={portalPaths.timetable} onClick={navigate}>
-          See the full week
-        </a>
-      </p>
-    </Section>
   );
 }
 
@@ -502,8 +288,6 @@ function MeetingRows({
     </div>
   ));
 }
-
-// --- staff --------------------------------------------------------------------------------------
 
 const KINDS = {
   ...POST_KINDS,
@@ -771,7 +555,7 @@ function Notices({
   openPost,
 }: {
   title?: string;
-  rows: HomeNotice[];
+  rows: Post[];
   empty: string;
   more: { href: string; label: string };
   navigate: Navigate;
@@ -786,15 +570,16 @@ function Notices({
               <div className="home-row">
                 <a
                   href={`/?post=${row.id}`}
-                  onClick={(event) => openHere(event, () => openPost(row.id))}
+                  onClick={(event) => plainClick(event, () => openPost(row.id))}
                 >
                   {row.title}
                 </a>
                 <span>
-                  {KINDS[row.kind]} · {dateLabel(row.at)} · {row.audience}
+                  {POST_KINDS[row.kind as keyof typeof POST_KINDS]} ·{" "}
+                  {dateLabel(row.published_at ?? row.effective_at)} ·{" "}
+                  {row.audience}
                 </span>
               </div>
-              {row.unread && <span className="badge">New</span>}
             </li>
           ))}
         </ul>

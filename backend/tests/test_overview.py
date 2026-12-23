@@ -112,7 +112,10 @@ class StudentOverviewTests(OverviewData, TestCase):
                 ("post", "Someday", ["confirm"]),
             ],
         )
-        self.assertEqual((found["total"], found["more"]), (5, {"post": 0, "form": 0, "poll": 0}))
+        self.assertEqual(
+            [t["icon"] for t in found["tasks"]],
+            ["announcement", "form", "form", "announcement", "announcement"],
+        )
 
     def test_a_form_or_poll_a_post_asks_for_is_listed_once(self):
         form, poll = self.make_form(), self.make_poll()
@@ -144,28 +147,14 @@ class StudentOverviewTests(OverviewData, TestCase):
         self.assertEqual([t["title"] for t in found], ["Old version"])
         self.assertNotEqual(found[0]["id"], old.pk)  # the newer version
 
-    def test_the_short_list_says_what_it_leaves_out(self):
-        for n in range(5):
+    def test_all_that_is_left_to_do_is_sent_and_looking_opens_nothing(self):
+        for n in range(7):
             self.publish(title=f"Post {n}", deadline=1)
         self.make_form(days=5)
-        self.make_poll(days=6)
-        self.publish(title="No deadline")
-        found = self.student()
-        self.assertEqual((len(found["tasks"]), found["total"]), (5, 8))
-        self.assertEqual(found["more"], {"post": 1, "form": 1, "poll": 1})
-
-    def test_new_notices_are_marked_and_looking_opens_nothing(self):
-        for n in range(6):
-            self.publish(title=f"Notice {n}", days=6 - n, ack=False)
-        self.publish(title="Other batch", ack=False, audience=[f"batch:{self.b.pk}"])
-        before = list(Recipient.objects.order_by("pk").values_list("pk", "opened_at"))
-        found = self.student()["notices"]
-        self.assertEqual([n["title"] for n in found], [f"Notice {n}" for n in (5, 4, 3, 2, 1)])
-        self.assertTrue(all(n["unread"] for n in found))
-        self.assertEqual(before, list(Recipient.objects.order_by("pk").values_list("pk", "opened_at")))
-        newest = Recipient.objects.get(user=self.people["a1"], revision__title="Notice 5")
-        self.set(newest.revision, "a1", read_at=self.now)
-        self.assertEqual([n["unread"] for n in self.student()["notices"]], [False] + [True] * 4)
+        before = list(Recipient.objects.order_by("pk").values_list("pk", "opened_at", "read_at"))
+        self.assertEqual(len(self.titles()), 8)
+        after = list(Recipient.objects.order_by("pk").values_list("pk", "opened_at", "read_at"))
+        self.assertEqual(after, before)
 
     def classes_at(self, day, clock, name="a1"):
         moment = at(day, clock)
@@ -197,7 +186,7 @@ class StudentOverviewTests(OverviewData, TestCase):
         self.assertIsNone(self.classes_at(MONDAY + timedelta(days=1), "08:00")["date"])
         self.assertIsNotNone(self.classes_at(MONDAY + timedelta(days=2), "08:00")["date"])
 
-    def test_exam_seats_and_meetings_appear_on_their_day_only(self):
+    def test_exam_seats_and_meetings_of_today_and_later_are_sent(self):
         me, now = self.people["a1"], timezone.now()
         for days, room in ((0, "Today"), (1, "Tomorrow")):
             plan = DocumentImport.objects.create(
@@ -214,10 +203,15 @@ class StudentOverviewTests(OverviewData, TestCase):
             )
         self.meeting("Mine", people=[me])
         self.meeting("Tomorrow", now + timedelta(days=1), [me])
-        self.meeting("Not mine", people=[self.people["b1"]])
+        self.meeting("Not mine", now + timedelta(days=1), [self.people["b1"]])
+        self.meeting("Yesterday", now - timedelta(days=1), [me])
+        self.meeting("Next month", now + timedelta(days=30), [me])
         found = self.student()
-        self.assertEqual([s["room"] for s in found["seats"]], ["Today"])
-        self.assertEqual([m["title"] for m in found["meetings"]], ["Mine"])
+        self.assertEqual([s["room"] for s in found["seats"]], ["Today", "Tomorrow"])
+        self.assertEqual([m["title"] for m in found["meetings"]], ["Mine", "Tomorrow"])
+        # The college's day has only the meetings of that day.
+        college = self.for_staff(self.owner)["today"]["meetings"]
+        self.assertEqual([m["title"] for m in college], ["Mine"])
 
     def test_queries_do_not_grow(self):
         def measure():
