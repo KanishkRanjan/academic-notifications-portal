@@ -313,10 +313,6 @@ p {
   font-weight: 650;
   font-size: var(--text-12);
 }
-.small-avatar {
-  width: 32px;
-  height: 32px;
-}
 .sign-in {
   width: 100%;
   margin-bottom: 24px;
