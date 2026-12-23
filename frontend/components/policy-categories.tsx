@@ -115,6 +115,9 @@ export const inCategory = (post: Post, id: string) =>
 export const categoryOf = (post: Post, categories: Categories) =>
   categories.find(({ id }) => inCategory(post, id));
 
+export const categoryName = (post: Post, categories: Categories) =>
+  categoryOf(post, categories)?.label ?? "Other policies";
+
 export function policyColours(post: Post, categories: Categories): Colour {
   const category = categoryOf(post, categories);
   return category

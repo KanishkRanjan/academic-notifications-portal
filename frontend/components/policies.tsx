@@ -4,23 +4,19 @@ import { dateLabel, type Post, type Session } from "../lib/api";
 import type { ReadingNode } from "../lib/audiences";
 import { portalPaths } from "../lib/content-navigation";
 import {
+  plainClick,
   updatePortalLocation,
   updatePortalParams,
 } from "../lib/portal-location";
-import {
-  Due,
-  NeedsResponse,
-  nextStep,
-  opening,
-  plainClick,
-} from "./announcements";
+import { Due, NeedsResponse, nextStep, opening } from "./announcements";
 import { PageHeading } from "./interaction";
 import { SavePolicyLibrary } from "./offline-policies";
 import {
   categoryColours,
-  categoryOf,
+  categoryName,
   inCategory,
   NO_CATEGORY,
+  PolicyArt,
   policyColours,
   PolicyTiles,
 } from "./policy-categories";
@@ -85,12 +81,12 @@ export function PolicyCategory({
   categories: Session["announcement_topics"];
 }) {
   return (
-    <span className="response-category">
+    <span className="policy-category">
       <span
         className="policy-mark"
         style={{ background: policyColours(post, categories).mark }}
       />
-      {categoryOf(post, categories)?.label ?? "Other policies"}
+      {categoryName(post, categories)}
     </span>
   );
 }
@@ -224,9 +220,11 @@ export function Policies({
         <>
           <NeedsResponse
             posts={waiting}
-            categoryOf={(post) => (
-              <PolicyCategory post={post} categories={categories} />
-            )}
+            look={(post) => ({
+              name: categoryName(post, categories),
+              tile: policyColours(post, categories).tile,
+              art: <PolicyArt post={post} categories={categories} />,
+            })}
             open={(post) => openPost(post.id)}
           />
           <PolicyTiles

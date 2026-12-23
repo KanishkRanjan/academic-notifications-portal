@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type MouseEvent } from "react";
 
 const locationChanged = "portal-location-change";
 
@@ -93,4 +93,11 @@ export function usePortalTab<T extends string>(
     });
   }
   return [selected, select] as const;
+}
+
+/** Opens in the page on a plain click, and in a new tab when the reader asks for one. */
+export function plainClick(event: MouseEvent, open: () => void) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  open();
 }

@@ -82,6 +82,7 @@ import {
 } from "../lib/api";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
+import { FormList } from "../components/form-list";
 import { Workspace, Preferences } from "../components/manage";
 import { SignedOut } from "../components/signed-out";
 import { RolesManager } from "../components/roles";
@@ -1117,7 +1118,6 @@ export default function Portal() {
                     )}
                     <PageHeading
                       title="Forms"
-                      help="Answer requests from your college and keep your receipts."
                       actions={
                         can("form.manage") && (
                           <button
@@ -1130,52 +1130,8 @@ export default function Portal() {
                         )
                       }
                     />
-                    <h2 className="visually-hidden">Your forms</h2>
-                    <div className="content-grid">
-                      {forms.map((f) => (
-                        <button
-                          className="panel response-card"
-                          key={f.version_id}
-                          onClick={() =>
-                            updatePortalLocation(
-                              `/forms?version=${f.version_id}`,
-                              false,
-                              1,
-                            )
-                          }
-                        >
-                          <span className="response-icon">
-                            <FileText />
-                          </span>
-                          <span
-                            className={`badge ${f.submitted ? "green" : hasPassed(f.deadline) ? "" : "purple"}`}
-                          >
-                            {f.submitted
-                              ? "Responded"
-                              : hasPassed(f.deadline)
-                                ? "Closed"
-                                : "Open form"}
-                          </span>
-                          <h3>{f.title}</h3>
-                          <p>{f.audience}</p>
-                          <div className="card-bottom">
-                            <span>
-                              {hasPassed(f.deadline) ? "Closed" : "Closes"}{" "}
-                              {dateLabel(f.deadline)}
-                            </span>
-                            <ChevronRight size={17} />
-                          </div>
-                        </button>
-                      ))}
-                    </div>
                     {personalFailed}
-                    {personal === "ready" && !forms.length && (
-                      <div className="empty">
-                        <FileText />
-                        <h3>No forms for you right now</h3>
-                        <p>Forms your college sends you appear here.</p>
-                      </div>
-                    )}
+                    {personal === "ready" && <FormList forms={forms} />}
                   </>
                 ))}
               {view === "polls" && (

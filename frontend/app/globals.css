@@ -470,15 +470,6 @@ main {
 .button.primary:hover {
   background: var(--accent-dark);
 }
-.response-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: var(--brand-0);
-  color: var(--brand-700);
-}
 .section-heading {
   display: flex;
   justify-content: space-between;
@@ -1131,27 +1122,33 @@ main {
   .post-frame:first-child .post-top {
     margin-top: calc(-1 * var(--page-top));
   }
+  /* The title has the whole width, and the drawing stands beside the details below it. */
   .post-heading {
-    display: flex;
-    align-items: flex-end;
-    gap: 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 16px;
     margin-top: 8px;
     padding: 0;
     border: 0;
   }
   .post-heading > div {
-    flex: 1;
-    min-width: 0;
+    display: contents;
   }
   .post-heading h1 {
+    grid-area: 2 / 1 / 3 / -1;
     margin: 0;
   }
+  .post-heading .announcement-due {
+    grid-row: 4;
+    justify-self: start;
+  }
   .post-about {
+    grid-area: 1 / 1 / 2 / -1;
     margin-bottom: 4px;
     color: var(--ink);
   }
   .post-about .post-icon,
-  .post-heading .response-category {
+  .post-heading .policy-category {
     display: none;
   }
   .post-about:not(:has(span)) {
@@ -1159,22 +1156,19 @@ main {
   }
   .post-byline {
     display: block;
+    grid-row: 3;
     margin: 12px 0 0;
     font-size: var(--text-14);
     line-height: 1.6;
   }
   .post-art {
     display: block;
-    flex: none;
+    grid-area: 3 / 2 / 5;
+    margin-top: 8px;
   }
   .post-art svg {
     display: block;
     width: 104px;
-  }
-  .post-art .post-icon {
-    width: 48px;
-    height: 48px;
-    margin-right: 4px;
   }
   .post-page > aside {
     display: contents;
@@ -1232,17 +1226,6 @@ main {
   }
   main:has(.answer-bar) {
     padding-bottom: 0;
-  }
-}
-/* A long word in the title needs the room more than the drawing does. */
-@container (max-width: 340px) {
-  .post-art svg {
-    width: 80px;
-  }
-}
-@container (max-width: 300px) {
-  .post-art {
-    display: none;
   }
 }
 .prose {
@@ -1602,34 +1585,6 @@ main {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
-}
-.response-card {
-  text-align: left;
-  position: relative;
-  min-width: 0;
-}
-.response-card > .badge {
-  position: absolute;
-  right: 16px;
-  top: 24px;
-}
-.response-card h3 {
-  font-size: var(--text-18);
-  margin-top: 24px;
-}
-.response-card p {
-  font-size: var(--text-14);
-  color: var(--muted);
-  margin-top: 8px;
-}
-.card-bottom {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 32px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  font-size: var(--text-14);
-  color: var(--muted);
 }
 .poll-grid {
   display: grid;
@@ -3454,46 +3409,148 @@ pre {
   padding: 0;
 }
 
-.response-section {
+/* What a page asks for: the most urgent one large, then plain rows. */
+.first-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
   container-type: inline-size;
-  margin-bottom: 32px;
 }
-.response-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 232px), 1fr));
-  gap: 16px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.response-cards li {
-  position: relative;
-  display: grid;
-  /* The text row takes the spare height, so cards beside each other line up. */
-  grid-template: auto auto 1fr auto / minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  font-size: var(--text-14);
-}
-.response-subject {
-  color: var(--muted);
-  font-weight: 550;
+.first-list h2 {
+  font-size: var(--text-20);
   overflow-wrap: anywhere;
 }
-.response-cards li > :is(.response-subject, h3, p, .button) {
-  grid-column: 1 / -1;
+.first-list p {
+  font-size: var(--text-14);
 }
-.response-cards li:has(.response-subject) {
-  grid-template-rows: auto auto auto 1fr auto;
+.first-item {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  padding: 20px 24px;
+  border-radius: 12px;
 }
-.response-subject {
-  margin-bottom: -4px;
+.first-item p:first-child {
+  font-weight: 550;
 }
-.response-category {
+.first-item h2 {
+  margin: 4px 0;
+}
+.first-item .first-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.first-none {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.first-none svg {
+  flex: none;
+  width: 136px;
+}
+.first-none p,
+.plain-row {
+  color: var(--muted);
+}
+.plain-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 16px 0;
+  font-size: var(--text-14);
+}
+.plain-row + .plain-row {
+  border-top: 1px solid var(--line);
+}
+.plain-row .post-title {
+  font-size: var(--text-16);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.plain-row:hover .post-title {
+  color: var(--accent);
+}
+.plain-row p {
+  grid-row: 2;
+  overflow-wrap: anywhere;
+}
+.plain-state {
+  grid-area: 1 / 2 / 3;
+  text-align: right;
+}
+.plain-state .ack-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 550;
+}
+@container (max-width: 599px) {
+  .first-item {
+    grid-template-columns: minmax(0, 1fr) 112px;
+    gap: 16px;
+    margin-inline: calc(-1 * var(--page-side));
+    padding: 20px var(--page-side) 24px;
+    border-radius: 0;
+  }
+  .first-item svg {
+    grid-area: 1 / 2;
+  }
+  .first-item .first-facts {
+    display: grid;
+  }
+  .first-detail {
+    display: none;
+  }
+  .first-item .button {
+    grid-column: 1 / -1;
+  }
+  .first-none {
+    gap: 16px;
+  }
+  .first-none svg {
+    width: 112px;
+  }
+  /* The name has the whole line, so it stays in one piece. */
+  .plain-row .post-title {
+    grid-column: 1 / -1;
+  }
+  .plain-state {
+    grid-area: 2 / 2;
+  }
+}
+
+/* On the smallest phones a long word needs the room more than the drawing does. */
+@container (max-width: 308px) {
+  .first-item {
+    grid-template-columns: minmax(0, 1fr) 80px;
+    gap: 12px;
+  }
+}
+
+.first-list:has(+ *) {
+  margin-bottom: 32px;
+}
+.first-more {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.first-more .text-button {
+  min-height: 40px;
+  white-space: nowrap;
+}
+.first-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.policy-category {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3503,129 +3560,9 @@ pre {
   font-weight: 550;
   overflow-wrap: anywhere;
 }
-.response-category .policy-mark {
+.policy-category .policy-mark {
   width: 12px;
   height: 12px;
-}
-.response-cards li > .button {
-  align-self: end;
-}
-.response-cards li > :is(.announcement-due, .muted) {
-  text-align: right;
-}
-.response-cards h3 {
-  font-size: var(--text-16);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.response-cards p {
-  display: -webkit-box;
-  align-self: start;
-  overflow: hidden;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: var(--text-14);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-/* A category name needs its own row in a narrow card. */
-@container (min-width: 728px) and (max-width: 1040px) {
-  .response-cards li:has(.response-category + .announcement-due) {
-    grid-template-rows: auto auto auto 1fr auto;
-  }
-  .response-cards li > .response-category,
-  .response-cards li > .response-category + .announcement-due {
-    grid-column: 1 / -1;
-  }
-}
-/* Three cards do not fit here, so they become one short list with the dates down its right side. */
-@container (max-width: 727px) {
-  .response-box {
-    padding: 16px 16px 4px;
-    border-radius: 12px;
-    background: var(--brand-0);
-  }
-  .response-box .section-heading {
-    flex-wrap: nowrap;
-    margin-bottom: 4px;
-  }
-  .response-box .text-button {
-    min-height: 44px;
-    margin-block: -8px;
-    white-space: nowrap;
-  }
-  .response-cards {
-    display: block;
-  }
-  .response-cards li,
-  .response-cards li:has(.response-subject) {
-    grid-template-rows: auto;
-  }
-  .response-cards li {
-    gap: 4px 12px;
-    padding: 16px 0;
-    border-width: 0;
-    border-radius: 0;
-  }
-  .response-cards li + li {
-    border-top: 1px solid var(--brand-200);
-  }
-  .response-cards li > :is(.post-icon, p) {
-    display: none;
-  }
-  .response-cards h3 {
-    grid-row: 1;
-  }
-  .response-cards li > :is(.announcement-due, .muted) {
-    grid-area: 2 / 2;
-  }
-  .response-cards li > .response-category {
-    grid-area: 2 / 1;
-  }
-  .response-cards li > .response-subject {
-    grid-area: 2 / 1;
-    margin: 0;
-  }
-  /* The step is plain text here, and the whole row opens the post. */
-  .response-cards li > .button {
-    grid-area: 2 / 1;
-    position: static;
-    align-self: center;
-    justify-content: flex-start;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--brand-700);
-    line-height: inherit;
-  }
-  .response-cards li > .button:hover {
-    background: none;
-  }
-  .response-cards li:has(> .button:hover) h3 {
-    color: var(--accent);
-  }
-  .response-cards li > .button::after {
-    position: absolute;
-    inset: 0;
-    border-radius: 8px;
-    content: "";
-  }
-  .response-cards li > .button:focus-visible {
-    outline: none;
-  }
-  .response-cards li > .button:focus-visible::after {
-    outline: 2px solid var(--brand-500);
-  }
-  .response-cards li > .response-category ~ .button {
-    grid-area: 2 / 2;
-  }
-  /* The subject takes the place of the step, and so does a policy's deadline. */
-  .response-subject ~ .button > span,
-  .response-category + .announcement-due ~ .button > span {
-    display: none;
-  }
 }
 .announcement-heading {
   flex-wrap: wrap;
@@ -3700,6 +3637,7 @@ pre {
 }
 .announcement-row .post-title {
   font-size: var(--text-16);
+  text-wrap: pretty;
   overflow-wrap: anywhere;
 }
 .announcement-row:hover .post-title {

@@ -207,6 +207,7 @@ export const formSchema = z.object({
   published: z.boolean(),
   deadline: z.string(),
   editable: z.boolean(),
+  eligible: z.boolean(),
   submitted: z.boolean(),
   receipt: z.string().nullable(),
   answers: z.record(z.string(), z.unknown()).nullable(),

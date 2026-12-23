@@ -1,14 +1,16 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Check, Clock } from "lucide-react";
 import { dateLabel, POST_KINDS, type Post } from "../lib/api";
-import { updatePortalParams } from "../lib/portal-location";
+import { plainClick, updatePortalParams } from "../lib/portal-location";
 import { portalPaths } from "../lib/content-navigation";
 import { moment } from "../lib/reports";
+import { FirstItem, PlainRow, restTitle } from "./first-item";
+import { PostArt, postTile } from "./post-art";
 import { PostIcon } from "./post-icon";
 import { subjectNames } from "./subject-updates";
 
-/** The most cards above the list. "See all" opens the rest on their own. */
-const CARDS = 3;
+/** The most items above the list. "See all" opens every one of them. */
+const SHOWN = 3;
 
 const KINDS = [
   { type: "", label: "All" },
@@ -25,13 +27,6 @@ const hrefOf = (post: Post, onPolicies = false) =>
           ? `&revision=${post.revision_id}&source=notice`
           : ""
       }`;
-
-/** Opens in the page on a plain click, and in a new tab when the reader asks for one. */
-export function plainClick(event: MouseEvent, open: () => void) {
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
-  open();
-}
 
 /** The start of a message as plain words, without its headings, list marks and links. */
 export const opening = (body: string) =>
@@ -100,19 +95,19 @@ export function Due({ at }: { at: string }) {
 }
 
 /**
- * What this student still has to answer, soonest first: up to three cards on a wide screen and one
- * short list on a phone. With `all` it is every one of them, as rows like the page's own list.
- * Policies have no icons, so that page says which category each one is in with `categoryOf`.
+ * What this student still has to answer, soonest first: the first one large, then up to two rows.
+ * With `all` it is every one of them, as rows like the page's own list. Policies take their
+ * drawing and colour from their category, which that page gives with `look`.
  */
 export function NeedsResponse({
   posts,
   all = false,
-  categoryOf,
+  look,
   open,
 }: {
   posts: Post[];
   all?: boolean;
-  categoryOf?: (post: Post) => ReactNode;
+  look?: (post: Post) => { name: string; tile: string; art: ReactNode };
   open: (post: Post) => void;
 }) {
   if (!posts.length) return null;
@@ -133,57 +128,61 @@ export function NeedsResponse({
         ))}
       </section>
     );
+  const [first, ...rest] = posts;
+  const more = posts.length > SHOWN;
+  const shown = look?.(first);
+  const about = (post: Post) => look?.(post).name || subjectNames(post);
+  const due = (post: Post) =>
+    post.due ? <Due at={post.due} /> : <span>No deadline</span>;
   return (
-    <section className="response-section" aria-labelledby="response-heading">
-      <div className="response-box">
-        <div className="section-heading">
-          <h2 id="response-heading">Needs your response</h2>
-          {posts.length > CARDS && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                updatePortalParams({ type: "todo" });
-                window.scrollTo(0, 0);
-              }}
-            >
-              See all {posts.length}
-            </button>
-          )}
+    <section className="first-list" aria-label="Needs your response">
+      <FirstItem
+        art={shown?.art ?? <PostArt name={first.icon} />}
+        tile={shown?.tile ?? postTile(first.icon)}
+        label={rest.length ? "Respond to this first" : "Needs your response"}
+        title={first.title}
+        detail={
+          look ? first.description || opening(first.body) : excerpt(first)
+        }
+        facts={
+          <>
+            {about(first) && <span>{about(first)}</span>}
+            {due(first)}
+          </>
+        }
+        action={nextStep(first)}
+        href={hrefOf(first, !!look)}
+        open={() => open(first)}
+      />
+      {rest.length > 0 && (
+        <div>
+          <div className="first-more">
+            <h2>{more ? "Then these" : restTitle(rest.length)}</h2>
+            {more && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  updatePortalParams({ type: "todo" });
+                  window.scrollTo(0, 0);
+                }}
+              >
+                See all {posts.length}
+              </button>
+            )}
+          </div>
+          {rest.slice(0, SHOWN - 1).map((post) => (
+            <PlainRow
+              key={post.revision_id}
+              title={post.title}
+              detail={about(post) || nextStep(post)}
+              state={due(post)}
+              href={hrefOf(post, !!look)}
+              open={() => open(post)}
+            />
+          ))}
         </div>
-        <ul className="response-cards">
-          {posts.slice(0, CARDS).map((post) => {
-            const subject = subjectNames(post);
-            return (
-              <li key={post.revision_id}>
-                {categoryOf?.(post) ?? <PostIcon name={post.icon} />}
-                {post.due ? (
-                  <Due at={post.due} />
-                ) : (
-                  !categoryOf && (
-                    <span className="muted small">No deadline</span>
-                  )
-                )}
-                {subject && <span className="response-subject">{subject}</span>}
-                <h3>{post.title}</h3>
-                <p>
-                  {categoryOf
-                    ? post.description || opening(post.body)
-                    : excerpt(post)}
-                </p>
-                <a
-                  className="button primary"
-                  href={hrefOf(post, !!categoryOf)}
-                  aria-label={`${nextStep(post)}: ${post.title}`}
-                  onClick={(event) => plainClick(event, () => open(post))}
-                >
-                  <span>{nextStep(post)}</span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+      )}
     </section>
   );
 }
