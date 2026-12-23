@@ -17,6 +17,10 @@ const sortOptions = [
   { value: "title", label: "Title A–Z" },
 ] as const;
 
+/** These pages list posts by the day they were posted, with search and sort beside the title. */
+export const listsByDay = (kind: string) =>
+  kind === "general" || kind === "subject";
+
 // Exams have no categories.
 const filtersCategories = (kind: string) => kind !== "exam";
 
@@ -43,7 +47,7 @@ const localDate = new Intl.DateTimeFormat("sv-SE", {
 });
 
 function updateDate(post: Post, kind: string) {
-  return kind === "general"
+  return listsByDay(kind)
     ? (post.published_at ?? post.effective_at)
     : post.effective_at;
 }
@@ -122,7 +126,7 @@ export function filterUpdates(
             .toLowerCase()
             .includes(term)) &&
         (!audience || concerns(post, audience, related)) &&
-        (!type || (type === "todo" ? !!post.todo : post.kind === type)) &&
+        (!type || type === "todo" || post.kind === type) &&
         (!from || date >= from) &&
         (!to || date <= to) &&
         (!topics.length || matchesTopic !== exclude)
@@ -153,7 +157,7 @@ export function UpdateFilters({
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
-  // On a phone the Announcements page shows search as an icon until it is used.
+  // On a phone these pages show search as an icon until it is used.
   const [searching, setSearching] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState("");
   const filters = readFilters(params, kind);
@@ -209,7 +213,7 @@ export function UpdateFilters({
 
   return (
     <div className="filter-bar updates-toolbar">
-      {kind === "general" && (
+      {listsByDay(kind) && (
         <button
           type="button"
           className="icon-button search-toggle"
@@ -300,7 +304,7 @@ export function UpdateFilters({
               />
             </>
           )}
-          {kind === "general" && (
+          {listsByDay(kind) && (
             <label className="field phone-only">
               Sort by
               <select name="sort" defaultValue={filters.sort}>
@@ -314,7 +318,7 @@ export function UpdateFilters({
           )}
           <fieldset className="update-filter-fields">
             <legend>
-              {kind === "general" ? "Posted date" : "Effective date"}
+              {listsByDay(kind) ? "Posted date" : "Effective date"}
             </legend>
             <div className="update-filter-dates">
               <label className="field">

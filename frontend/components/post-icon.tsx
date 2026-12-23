@@ -74,7 +74,7 @@ export const POST_ICONS: Record<
   },
   hostel: {
     label: "Hostel",
-    words: "room warden accommodation",
+    words: "warden accommodation",
     path: "M216 72H32V48a8 8 0 0 0-16 0v160a8 8 0 0 0 16 0v-32h208v32a8 8 0 0 0 16 0v-96a40 40 0 0 0-40-40M32 88h72v72H32Z",
   },
   fees: {
@@ -144,10 +144,13 @@ const known = (name: PostIconName) =>
     (word) => word !== "or" && word !== "and",
   );
 
-/** The icon whose words appear most in a title, or the announcement icon when none do. */
-export function suggestIcon(title: string): PostIconName {
+/** The icon whose words appear most in a title, or the fallback when none do. */
+export function suggestIcon(
+  title: string,
+  fallback: PostIconName = "announcement",
+): PostIconName {
   const words = wordsOf(title.replace(/wi-fi/gi, "wifi"));
-  let best: PostIconName = "announcement";
+  let best = fallback;
   let most = 0;
   for (const name of NAMES) {
     const list = known(name);
@@ -171,16 +174,18 @@ export function findIcons(query: string) {
 export function IconField({
   title,
   value,
+  fallback,
   onChange,
 }: {
   title: string;
   value: PostIconName | "";
+  fallback: PostIconName;
   onChange: (icon: PostIconName) => void;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const current = value || suggestIcon(title);
+  const current = value || suggestIcon(title, fallback);
   const found = findIcons(query);
   return (
     <div className="field" role="group" aria-labelledby={`${id}-label`}>

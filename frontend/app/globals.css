@@ -400,8 +400,24 @@ main {
   align-items: center;
   gap: 8px;
 }
+/* Search, filters and sort go under the title before they would squeeze it. */
+.page-heading:has(> * > .updates-toolbar) {
+  flex-wrap: wrap;
+}
+.page-heading:has(> * > .updates-toolbar) > div:first-child {
+  flex: 999 1 15rem;
+}
+.page-heading-actions:has(> .updates-toolbar) {
+  flex: 1 1 auto;
+}
+.page-heading-actions > .updates-toolbar {
+  flex: 1;
+}
 .page-heading h1 {
   overflow-wrap: anywhere;
+}
+.back-to-list {
+  min-height: 44px;
 }
 .page-heading p {
   max-width: 68ch;
@@ -3198,6 +3214,7 @@ pre {
 }
 
 .response-section {
+  container-type: inline-size;
   margin-bottom: 32px;
 }
 .response-cards {
@@ -3209,20 +3226,37 @@ pre {
   list-style: none;
 }
 .response-cards li {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  position: relative;
+  display: grid;
+  /* The text row takes the spare height, so cards beside each other line up. */
+  grid-template: auto auto 1fr auto / minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
   min-width: 0;
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 12px;
-}
-.response-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   font-size: var(--text-14);
+}
+.response-subject {
+  color: var(--muted);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.response-cards li > :is(.response-subject, h3, p, .button) {
+  grid-column: 1 / -1;
+}
+.response-cards li:has(.response-subject) {
+  grid-template-rows: auto auto auto 1fr auto;
+}
+.response-subject {
+  margin-bottom: -4px;
+}
+.response-cards li > .button {
+  align-self: end;
+}
+.response-cards li > :is(.announcement-due, .muted) {
+  text-align: right;
 }
 .response-cards h3 {
   font-size: var(--text-16);
@@ -3231,6 +3265,7 @@ pre {
 }
 .response-cards p {
   display: -webkit-box;
+  align-self: start;
   overflow: hidden;
   margin-bottom: 8px;
   color: var(--muted);
@@ -3239,8 +3274,80 @@ pre {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.response-cards .button {
-  margin-top: auto;
+/* Three cards do not fit here, so they become one short list with the dates down its right side. */
+@container (max-width: 727px) {
+  .response-box {
+    padding: 16px 16px 4px;
+    border-radius: 12px;
+    background: var(--brand-0);
+  }
+  .response-box .section-heading {
+    flex-wrap: nowrap;
+    margin-bottom: 4px;
+  }
+  .response-box .text-button {
+    min-height: 44px;
+    margin-block: -8px;
+    white-space: nowrap;
+  }
+  .response-cards {
+    display: block;
+  }
+  .response-cards li,
+  .response-cards li:has(.response-subject) {
+    grid-template-rows: auto;
+  }
+  .response-cards li {
+    gap: 4px 12px;
+    padding: 16px 0;
+    border-width: 0;
+    border-radius: 0;
+  }
+  .response-cards li + li {
+    border-top: 1px solid var(--brand-200);
+  }
+  .response-cards li > :is(.post-icon, p) {
+    display: none;
+  }
+  .response-cards h3 {
+    grid-row: 1;
+  }
+  .response-cards li > :is(.announcement-due, .muted) {
+    grid-area: 2 / 2;
+  }
+  .response-cards li > .response-subject {
+    grid-area: 2 / 1;
+    margin: 0;
+  }
+  /* The step is plain text here, and the whole row opens the post. */
+  .response-cards li > .button {
+    grid-area: 2 / 1;
+    position: static;
+    align-self: center;
+    justify-content: flex-start;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--brand-700);
+    line-height: inherit;
+  }
+  .response-cards li > .button::after {
+    position: absolute;
+    inset: 0;
+    border-radius: 8px;
+    content: "";
+  }
+  .response-cards li > .button:focus-visible {
+    outline: none;
+  }
+  .response-cards li > .button:focus-visible::after {
+    outline: 2px solid var(--brand-500);
+  }
+  /* The subject takes the place of the step. */
+  .response-subject ~ .button > span {
+    display: none;
+  }
 }
 .announcement-heading {
   flex-wrap: wrap;
@@ -3252,6 +3359,18 @@ pre {
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
+}
+/* A student's subjects take a second line. On a phone they are swiped, like the other buttons. */
+.subject-kinds {
+  flex-wrap: wrap;
+}
+.subject-menu {
+  max-width: 100%;
+}
+.subject-menu select {
+  max-width: 100%;
+  font-size: var(--text-14);
+  text-overflow: ellipsis;
 }
 .announcement-kinds button {
   flex: none;
@@ -3342,6 +3461,11 @@ pre {
   text-align: right;
   overflow-wrap: anywhere;
 }
+.with-subject .announcement-status {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
 .announcement-due,
 .announcement-status .ack-done {
   display: inline-flex;
@@ -3414,15 +3538,15 @@ pre {
 .search-toggle {
   display: none;
 }
-/* On a phone, search and filters are icons beside the title, what is left to do is a row to swipe,
-   and every announcement uses the full width. */
+/* On a phone, search and filters are icons beside the title, what needs a response is one short list
+   with the dates down its right side, and every announcement uses the full width. */
 @media (max-width: 600px) {
   .wide-only,
   .page-heading:has(> * > .updates-toolbar) p,
   .page-heading .updates-sort,
   .page-heading .filters-label,
   .page-heading .updates-toolbar .search-box:not(.in-use),
-  .announcement-list .notice-day {
+  .announcement-list:not(.subject-list) .notice-day {
     display: none;
   }
   .phone-only {
@@ -3470,41 +3594,6 @@ pre {
     grid-column: 1 / -1;
     grid-row: 2;
   }
-  .response-section {
-    margin-bottom: 32px;
-  }
-  .response-section .section-heading {
-    margin-bottom: 16px;
-  }
-  .response-cards {
-    display: flex;
-    gap: 12px;
-    margin-inline: -16px;
-    padding-inline: 16px;
-    overflow-x: auto;
-    scroll-padding-inline: 16px;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-  }
-  .response-cards li {
-    flex: 0 0 86%;
-    gap: 12px;
-    border: 0;
-    background: var(--brand-0);
-    scroll-snap-align: start;
-  }
-  .response-cards li:only-child {
-    flex-basis: 100%;
-  }
-  .response-card-top {
-    justify-content: flex-start;
-  }
-  .response-cards h3 {
-    font-size: var(--text-18);
-  }
-  .response-cards p {
-    display: none;
-  }
   .announcement-heading {
     margin-bottom: 8px;
   }
@@ -3541,26 +3630,65 @@ pre {
   .announcement-status {
     grid-column: 3;
     grid-row: 1;
+    display: flex;
+    justify-self: end;
     max-width: 100%;
-    text-align: left;
   }
   .announcement-copy {
     grid-column: 1 / -1;
     display: grid;
-    gap: 8px;
-  }
-  .announcement-row .post-title {
-    font-size: var(--text-18);
+    gap: 4px;
   }
   .announcement-excerpt {
     display: -webkit-box;
-    font-size: var(--text-16);
     white-space: normal;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
   .announcement-details {
     margin-top: 0;
+  }
+  .subject-kinds {
+    flex-wrap: nowrap;
+  }
+  .subject-menu,
+  .subject-menu select {
+    width: 100%;
+  }
+  .announcement-row + .notice-day + .announcement-row.with-subject {
+    border-top: 0;
+  }
+  .subject-list .notice-day {
+    margin: 24px 0 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+  }
+  /* The subject and what is due share the first line, above the title. */
+  .announcement-row.with-subject {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 4px 12px;
+    padding-block: 16px;
+  }
+  .announcement-row.with-subject .announcement-when {
+    display: none;
+  }
+  .with-subject .announcement-status {
+    display: flex;
+    grid-column: 2;
+    justify-content: space-between;
+    justify-self: stretch;
+    gap: 0 12px;
+  }
+  .with-subject .announcement-status > :first-child {
+    text-align: left;
+  }
+  .with-subject .announcement-status > :not(:first-child) {
+    flex: none;
+  }
+  .with-subject .announcement-copy {
+    grid-column: 2;
   }
 }
 .workspace-post-preview {

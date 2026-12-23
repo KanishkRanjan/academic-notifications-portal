@@ -12,10 +12,12 @@ Mona Sans. Six sizes, always through the variables:
 | ---- | --------------------------------------------------------------------- |
 | 28px | The page title, once per page                                         |
 | 20px | Section headings, and the figures in reports                          |
-| 18px | Titles of posts, cards and overview panels                            |
-| 16px | Posts, messages, summaries, and what people type on a phone           |
+| 18px | Titles of cards and overview panels                                   |
+| 16px | Titles in lists, posts, messages, and what people type on a phone     |
 | 14px | Buttons, fields, tables, details, help                                |
 | 12px | Badges, table headings, counts and menu group names. Never a sentence |
+
+A phone uses the same sizes as a laptop. The steps between a page title, a heading, a post's title and its details stay easy to see.
 
 Three weights: 400 for text, 550 for buttons, labels and links, 650 for headings and names.
 
@@ -51,7 +53,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 
 ## Screen widths
 
-Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs, filter buttons and wide tables, inside their own box, and the to-do cards on the Announcements page on a phone.
+Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs, filter buttons and wide tables, inside their own box.
 
 ## Colour
 

@@ -36,7 +36,12 @@ import {
   Inbox,
 } from "lucide-react";
 import { Dialog, LoadError, PageHeading } from "../components/interaction";
-import { filterUpdates, UpdateFilters } from "../components/update-filters";
+import {
+  filterUpdates,
+  listsByDay,
+  UpdateFilters,
+} from "../components/update-filters";
+import { SubjectFilter, subjectFeed } from "../components/subject-updates";
 import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import {
@@ -103,7 +108,7 @@ import {
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
-import { moment } from "../lib/reports";
+import { moment, plural } from "../lib/reports";
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -423,16 +428,21 @@ export default function Portal() {
   const policyCategories = (session?.announcement_topics ?? []).filter(
     (topic) => topic.usage !== "announcements",
   );
+  // The inbox knows what this student still has to do, and by when.
+  const withTodo = (post: Post) => {
+    const mine = inbox.find((p) => p.revision_id === post.revision_id);
+    return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
+  };
+  const byDay = listsByDay(view);
+  const subjects = view === "subject" ? subjectFeed(posts, params) : null;
   const feedPosts =
     view === "inbox"
       ? inbox
       : view === "general"
-        ? announcements.map((post) => {
-            // The inbox knows what this student still has to do, and by when.
-            const mine = inbox.find((p) => p.revision_id === post.revision_id);
-            return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
-          })
-        : posts.filter((post) => post.kind === view);
+        ? announcements.map(withTodo)
+        : subjects
+          ? subjects.posts.map(withTodo)
+          : posts.filter((post) => post.kind === view);
   const found = filterUpdates(feedPosts, params, view, readingTree);
   // The inbox starts with what is left to do, soonest deadline first, then reminders, unless the
   // student picks another order.
@@ -447,16 +457,18 @@ export default function Portal() {
       ]
     : found;
   const announcementType = view === "general" ? (params.get("type") ?? "") : "";
+  // "See all" shows everything that needs a response, without the rest of the page.
+  const waiting = byDay && !!userId && params.get("type") === "todo";
   // The cards repeat rows of the full list, so a search or filter shows only the list.
   const toAnswer =
-    view === "general" && filtered.length === feedPosts.length
+    waiting ||
+    (byDay && !params.get("q") && filtered.length === feedPosts.length)
       ? feedPosts
           .filter((post) => post.todo)
           .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"))
       : [];
   const groupByPostedDay =
-    view === "general" &&
-    !["oldest", "title"].includes(params.get("sort") ?? "");
+    byDay && !["oldest", "title"].includes(params.get("sort") ?? "");
   const extraTitles: Partial<Record<View, string>> = {
     workspace: "Workspace",
     builder: "Form studio",
@@ -843,12 +855,37 @@ export default function Portal() {
                   openPost={openPost}
                   signIn={() => setLoginOpen(true)}
                 />
+              ) : waiting ? (
+                <>
+                  <a
+                    className="text-button back-to-list"
+                    href={portalPaths[view]}
+                    onClick={followNavigation}
+                  >
+                    <ArrowLeft size={16} aria-hidden="true" /> All{" "}
+                    {pageTitle.toLowerCase()}
+                  </a>
+                  <PageHeading
+                    title="Needs your response"
+                    help={
+                      toAnswer.length > 0
+                        ? `${plural(toAnswer.length, view === "subject" ? "update" : "announcement")}, soonest deadline first`
+                        : personal === "ready" &&
+                          "You have answered everything here."
+                    }
+                  />
+                  {personalFailed}
+                </>
               ) : ["general", "subject", "exam", "inbox"].includes(view) ? (
                 <PageHeading
                   title={pageTitle}
-                  help={FEED_HELP[view]}
+                  help={
+                    subjects?.student
+                      ? "Notices from the subjects you study."
+                      : FEED_HELP[view]
+                  }
                   actions={
-                    view === "general" && feedPosts.length > 0 ? (
+                    byDay && feedPosts.length > 0 ? (
                       <UpdateFilters
                         posts={feedPosts}
                         tree={readingTree}
@@ -859,9 +896,10 @@ export default function Portal() {
                   }
                 />
               ) : null}
-              {view === "general" && (
+              {byDay && (
                 <NeedsResponse
                   posts={toAnswer}
+                  all={waiting}
                   open={(post) =>
                     openPost(
                       post.id,
@@ -882,117 +920,128 @@ export default function Portal() {
                   navigate={followNavigation}
                 />
               )}
-              {["general", "subject", "exam", "inbox"].includes(view) && (
-                <section aria-labelledby="updates-heading">
-                  {view === "general" ? (
-                    <div className="section-heading announcement-heading">
-                      <h2 id="updates-heading">All announcements</h2>
-                      <AnnouncementKinds
-                        posts={feedPosts}
-                        selected={announcementType}
-                      />
-                    </div>
-                  ) : (
-                    <h2 id="updates-heading" className="visually-hidden">
-                      {pageTitle}
-                    </h2>
-                  )}
-                  {view !== "general" && (
-                    <UpdateFilters
-                      key={view}
-                      posts={feedPosts}
-                      tree={readingTree}
-                      params={params}
-                      kind={view}
-                    />
-                  )}
-                  {filtered.length > 0 &&
-                    filtered.length < feedPosts.length && (
-                      <p role="status" className="count-label">
-                        {filtered.length} of {feedPosts.length} updates
-                      </p>
+              {!waiting &&
+                ["general", "subject", "exam", "inbox"].includes(view) && (
+                  <section aria-labelledby="updates-heading">
+                    {byDay ? (
+                      <div className="section-heading announcement-heading">
+                        <h2 id="updates-heading">
+                          All {pageTitle.toLowerCase()}
+                        </h2>
+                        {subjects ? (
+                          <SubjectFilter {...subjects} />
+                        ) : (
+                          <AnnouncementKinds
+                            posts={feedPosts}
+                            selected={announcementType}
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <h2 id="updates-heading" className="visually-hidden">
+                        {pageTitle}
+                      </h2>
                     )}
-                  <div
-                    className={
-                      view === "general" ? "announcement-list" : "feed-list"
-                    }
-                  >
-                    {filtered.map((post, index) => {
-                      const postedDay = dateLabel(
-                        post.published_at ?? post.effective_at,
-                      );
-                      const previous = filtered[index - 1];
-                      const newDay =
-                        groupByPostedDay &&
-                        (!previous ||
-                          postedDay !==
-                            dateLabel(
-                              previous.published_at ?? previous.effective_at,
-                            ));
-                      const group =
-                        inboxOrder &&
-                        filtered[0]?.todo &&
-                        (!previous || (previous.todo && !post.todo))
-                          ? post.todo
-                            ? "To do"
-                            : "Everything else"
-                          : "";
-                      return (
-                        <Fragment key={post.revision_id}>
-                          {group && <h3 className="inbox-group">{group}</h3>}
-                          {newDay && (
-                            <h3 className="notice-day">
-                              {dayName(post.published_at ?? post.effective_at)}
-                            </h3>
-                          )}
-                          {view === "general" ? (
-                            <AnnouncementRow
-                              post={post}
-                              highlighted={post.revision_id === focusNotice}
-                              showDate={!groupByPostedDay}
-                              open={() =>
-                                openPost(
-                                  post.id,
-                                  post.announcement_notice
-                                    ? post.revision_id
-                                    : undefined,
-                                  post.announcement_notice,
-                                )
-                              }
-                            />
-                          ) : (
-                            <PostCard
-                              post={post}
-                              open={() => openPost(post.id)}
-                            />
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                    {filtered.length === 0 &&
-                      (view !== "inbox" || inbox.length > 0) && (
-                        <div className="empty">
-                          <Search size={28} />
-                          <h3>No updates found</h3>
-                          <p>
-                            Change the search or clear a filter to see more
-                            updates.
-                          </p>
-                        </div>
+                    {!byDay && (
+                      <UpdateFilters
+                        key={view}
+                        posts={feedPosts}
+                        tree={readingTree}
+                        params={params}
+                        kind={view}
+                      />
+                    )}
+                    {filtered.length > 0 &&
+                      filtered.length < feedPosts.length && (
+                        <p role="status" className="count-label">
+                          {filtered.length} of {feedPosts.length} updates
+                        </p>
                       )}
-                    {view === "inbox" && personalFailed}
-                    {view === "inbox" &&
-                      personal === "ready" &&
-                      !inbox.length && (
-                        <div className="empty">
-                          <Inbox />
-                          <h3>You’re all caught up</h3>
-                          <p>Your next notifications will appear here.</p>
-                        </div>
-                      )}
-                  </div>
-                </section>
-              )}
+                    <div
+                      className={
+                        byDay
+                          ? `announcement-list${subjects ? " subject-list" : ""}`
+                          : "feed-list"
+                      }
+                    >
+                      {filtered.map((post, index) => {
+                        const postedDay = dateLabel(
+                          post.published_at ?? post.effective_at,
+                        );
+                        const previous = filtered[index - 1];
+                        const newDay =
+                          groupByPostedDay &&
+                          (!previous ||
+                            postedDay !==
+                              dateLabel(
+                                previous.published_at ?? previous.effective_at,
+                              ));
+                        const group =
+                          inboxOrder &&
+                          filtered[0]?.todo &&
+                          (!previous || (previous.todo && !post.todo))
+                            ? post.todo
+                              ? "Needs your response"
+                              : "Everything else"
+                            : "";
+                        return (
+                          <Fragment key={post.revision_id}>
+                            {group && <h3 className="inbox-group">{group}</h3>}
+                            {newDay && (
+                              <h3 className="notice-day">
+                                {dayName(
+                                  post.published_at ?? post.effective_at,
+                                )}
+                              </h3>
+                            )}
+                            {byDay ? (
+                              <AnnouncementRow
+                                post={post}
+                                highlighted={post.revision_id === focusNotice}
+                                showDate={!groupByPostedDay}
+                                open={() =>
+                                  openPost(
+                                    post.id,
+                                    post.announcement_notice
+                                      ? post.revision_id
+                                      : undefined,
+                                    post.announcement_notice,
+                                  )
+                                }
+                              />
+                            ) : (
+                              <PostCard
+                                post={post}
+                                open={() => openPost(post.id)}
+                              />
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                      {filtered.length === 0 &&
+                        (view !== "inbox" || inbox.length > 0) && (
+                          <div className="empty">
+                            <Search size={28} />
+                            <h3>No updates found</h3>
+                            <p>
+                              Change the search or clear a filter to see more
+                              updates.
+                            </p>
+                          </div>
+                        )}
+                      {view === "inbox" && personalFailed}
+                      {view === "inbox" &&
+                        personal === "ready" &&
+                        !inbox.length && (
+                          <div className="empty">
+                            <Inbox />
+                            <h3>You’re all caught up</h3>
+                            <p>Your next notifications will appear here.</p>
+                          </div>
+                        )}
+                    </div>
+                  </section>
+                )}
               {view === "timetable" &&
                 session?.user?.category === "management" && (
                   <StaffClassCards navigate={followNavigation} />

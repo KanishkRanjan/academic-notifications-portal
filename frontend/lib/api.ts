@@ -131,6 +131,7 @@ export const postSchema = z.object({
   area: z.string(),
   audience: z.string(),
   audience_keys: z.array(z.string()),
+  subjects: z.array(z.object({ code: z.string(), name: z.string() })),
   category_id: z.number(),
   category: z.string(),
   author: z.string(),

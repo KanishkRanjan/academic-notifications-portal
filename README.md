@@ -120,7 +120,7 @@ The default transport writes private local mail files, not real email. Configure
 
 In the post editor, **What should students do?** can ask students to open the post's link or attached file, confirm they read it, reply to one question, and fill in a form or poll. A reply is one of 2 to 10 options or up to 500 characters. The form or poll must be open and published for exactly the same audience, and keeps its own deadline. Changing what a post asks needs a new version.
 
-Students see a checklist on the post, and their inbox starts with **To do**, soonest deadline first. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
+Students see a checklist on the post, and their inbox starts with **Needs your response**, soonest deadline first. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
 
 ## Reports and management controls
 
