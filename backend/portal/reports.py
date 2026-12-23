@@ -66,6 +66,11 @@ def visible_from(revision):
     return max(revision.published_at or revision.effective_at, revision.effective_at)
 
 
+def shown_to(recipient, revision):
+    """When this recipient could first open it: later for a student who joined after publication."""
+    return max(visible_from(revision), recipient.added_at or visible_from(revision))
+
+
 def mandatory(revision):
     return revision.mandatory or revision.resolved_rule == "forced"
 
@@ -374,7 +379,7 @@ def _state(revision, current, now):
 
 def _reason(recipient, email, seen, revision):
     """A possible explanation for a missing open, from facts the portal already holds."""
-    user, shown = recipient.user, visible_from(revision)
+    user, shown = recipient.user, shown_to(recipient, revision)
     if recipient.opened_at:
         return "Opened it, but has not done everything it asks"
     if user.last_login is None:
@@ -383,7 +388,7 @@ def _reason(recipient, email, seen, revision):
         return "The email could not be delivered"
     if seen is None or seen < shown:
         return "Has not signed in since it was posted"
-    if email == "off":
+    if email == "off" and not recipient.added_at:
         return "Has turned off emails for these posts"
     return "Has used the portal since, without opening it"
 
@@ -612,7 +617,7 @@ def post(viewer, item_id, params):
         entry["done"] += "done" in row["groups"]
         entry["missing"] += "missing" in row["groups"]
     waits = [
-        max(r.opened_at - visible_from(revision), datetime.timedelta()) for r in recipients if r.opened_at
+        max(r.opened_at - shown_to(r, revision), datetime.timedelta()) for r in recipients if r.opened_at
     ]
     may_remind = viewer.scope(revision, "publish")
     return {

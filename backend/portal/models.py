@@ -471,6 +471,8 @@ class Recipient(models.Model):
     user = models.ForeignKey(USER, on_delete=models.PROTECT)
     batch = models.ForeignKey(Batch, null=True, on_delete=models.PROTECT)
     inbox = models.BooleanField(default=True)
+    # Set only for a student who joined after publication.
+    added_at = models.DateTimeField(null=True)
     opened_at = models.DateTimeField(null=True)
     acknowledged_at = models.DateTimeField(null=True)
     # Kept only when the post asks for it. Opening is not proof of reading.

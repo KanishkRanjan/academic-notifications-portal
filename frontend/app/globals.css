@@ -3252,6 +3252,20 @@ pre {
 .response-subject {
   margin-bottom: -4px;
 }
+.response-category {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-14);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.response-category .policy-mark {
+  width: 12px;
+  height: 12px;
+}
 .response-cards li > .button {
   align-self: end;
 }
@@ -3273,6 +3287,16 @@ pre {
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+/* A category name needs its own row in a narrow card. */
+@container (min-width: 728px) and (max-width: 1040px) {
+  .response-cards li:has(.response-category + .announcement-due) {
+    grid-template-rows: auto auto auto 1fr auto;
+  }
+  .response-cards li > .response-category,
+  .response-cards li > .response-category + .announcement-due {
+    grid-column: 1 / -1;
+  }
 }
 /* Three cards do not fit here, so they become one short list with the dates down its right side. */
 @container (max-width: 727px) {
@@ -3315,6 +3339,9 @@ pre {
   .response-cards li > :is(.announcement-due, .muted) {
     grid-area: 2 / 2;
   }
+  .response-cards li > .response-category {
+    grid-area: 2 / 1;
+  }
   .response-cards li > .response-subject {
     grid-area: 2 / 1;
     margin: 0;
@@ -3344,8 +3371,12 @@ pre {
   .response-cards li > .button:focus-visible::after {
     outline: 2px solid var(--brand-500);
   }
-  /* The subject takes the place of the step. */
-  .response-subject ~ .button > span {
+  .response-cards li > .response-category ~ .button {
+    grid-area: 2 / 2;
+  }
+  /* The subject takes the place of the step, and so does a policy's deadline. */
+  .response-subject ~ .button > span,
+  .response-category + .announcement-due ~ .button > span {
     display: none;
   }
 }
@@ -4071,6 +4102,22 @@ h2 + .policy-tiles {
 .policy-due {
   color: var(--warning-700);
   font-weight: 600;
+}
+.policy-step {
+  color: var(--brand-700);
+  font-size: var(--text-14);
+  font-weight: 600;
+  text-align: right;
+}
+.policy-list .announcement-due {
+  align-items: baseline;
+  font-size: var(--text-14);
+}
+.policy-list .announcement-due svg {
+  align-self: center;
+}
+.policy-list .announcement-due time {
+  color: inherit;
 }
 .policy-more {
   min-height: 44px;

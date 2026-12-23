@@ -50,6 +50,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 ## What works
 
 - Public, searchable general, subject and exam announcements and policies. The Examinations page starts with the signed-in student’s own exams, rooms and seats, with today’s exam in blue, then the exam notices. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
+- Policies that still need the student at the top of the Policies page, up to three with **See all** for the rest. Students who join later are asked for the current policies too.
 - Illustrated policy categories, with a short description under each policy that staff can write. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific confirmations and replies.
 - Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, reminders, and reports on who opened, responded to or missed each post. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
@@ -151,7 +152,7 @@ Under **Academic administration → Seating plans**, a user with `documents.impo
 
 ## Email, uploads and meetings
 
-The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` queues the automatic reminders that are due; run it once a day. Transport acceptance does not prove inbox arrival or reading.
+The default email transport writes files under `.runtime/mail`. Run `./scripts/manage deliver_notifications` to process due records. No real student email is sent. `./scripts/manage queue_reminders` asks students who joined later for the current policies and queues the automatic reminders that are due; run it once a day. Transport acceptance does not prove inbox arrival or reading.
 
 Configure the private S3 bucket and AWS credentials as described in [Upload operations](docs/UPLOADS.md). Uploads enter quarantine in S3 and the scanner worker checks them before publication, response submission or download. `scripts/dev` starts that worker; production must supervise `./scripts/manage scan_uploads --watch` separately. Configure the supplied ClamAV adapter and official signature updates using [upload scanning operations](docs/UPLOADS.md). Missing configuration and scanner errors keep files blocked. The local scanner was exercised with official databases and the harmless EICAR test file. PDF.js renders PDFs in the page; images display inline and Office files download.
 

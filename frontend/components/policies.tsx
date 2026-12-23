@@ -7,7 +7,13 @@ import {
   updatePortalLocation,
   updatePortalParams,
 } from "../lib/portal-location";
-import { opening, plainClick } from "./announcements";
+import {
+  Due,
+  NeedsResponse,
+  nextStep,
+  opening,
+  plainClick,
+} from "./announcements";
 import { PageHeading } from "./interaction";
 import { SavePolicyLibrary } from "./offline-policies";
 import {
@@ -68,8 +74,66 @@ function PolicyList({
   );
 }
 
+/** The square and name of a policy's category, as on its heading. */
+function PolicyCategory({
+  post,
+  categories,
+}: {
+  post: Post;
+  categories: Session["announcement_topics"];
+}) {
+  const category = categories.find(({ id }) => inCategory(post, id));
+  return (
+    <span className="response-category">
+      <span
+        className="policy-mark"
+        style={{
+          background: category
+            ? categoryColours(categories)[category.id].mark
+            : NO_CATEGORY,
+        }}
+      />
+      {category?.label ?? "Other policies"}
+    </span>
+  );
+}
+
+/** Every policy that still needs this student, behind "See all". */
+export function WaitingPolicies({
+  policies,
+  categories,
+  openPost,
+}: {
+  policies: Post[];
+  categories: Session["announcement_topics"];
+  openPost: (id: number) => void;
+}) {
+  if (!policies.length) return null;
+  return (
+    <ul className="policy-list" aria-label="Needs your response">
+      {policies.map((post) => (
+        <li key={post.id}>
+          <a
+            href={`${portalPaths.policy}?post=${post.id}`}
+            onClick={(event) => plainClick(event, () => openPost(post.id))}
+          >
+            <span className="policy-title">{post.title}</span>
+            {post.due ? (
+              <Due at={post.due} />
+            ) : (
+              <span className="policy-step">{nextStep(post)}</span>
+            )}
+            <PolicyCategory post={post} categories={categories} />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Policies({
   posts,
+  waiting,
   categories,
   params,
   tree,
@@ -79,6 +143,8 @@ export function Policies({
 }: {
   /** Every published post; the page keeps the policies. */
   posts: Post[];
+  /** What this student still has to answer, soonest deadline first. */
+  waiting: Post[];
   categories: Session["announcement_topics"];
   params: URLSearchParams;
   tree: ReadingNode[];
@@ -159,6 +225,13 @@ export function Policies({
         </section>
       ) : (
         <>
+          <NeedsResponse
+            posts={waiting}
+            categoryOf={(post) => (
+              <PolicyCategory post={post} categories={categories} />
+            )}
+            open={(post) => openPost(post.id)}
+          />
           <PolicyTiles
             categories={categories}
             policies={policies}
