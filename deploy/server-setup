@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs or updates the portal on the server from deploy/aws-server.yml. Run as root, any number of times.
+# Installs or updates the portal on the server from deploy/aws-server. Run as root, any number of times.
 #   deploy/server-setup HOST REGION BUCKET SENDER [--demo]
 # The provider keys come from the parameter /campus/env. The server makes its own other secrets once.
 set -eu

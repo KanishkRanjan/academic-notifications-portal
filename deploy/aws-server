@@ -1,0 +1,128 @@
+#!/bin/sh
+# One small public server on AWS for a demonstration. Uses the AWS sign-in and region of your shell.
+#   deploy/aws-server create HOST SENDER [--demo]
+#   deploy/aws-server remove
+# CloudFormation is not used: it cannot act with the temporary sign-in of `aws login`.
+set -eu
+name=campus-demo
+export AWS_PAGER=""
+region=${AWS_REGION:-$(aws configure get region)}
+export AWS_DEFAULT_REGION="$region"
+account=$(aws sts get-caller-identity --query Account --output text)
+bucket=$name-files-$account
+tags="{Key=Name,Value=$name},{Key=project,Value=$name}"
+ours=Name=tag:project,Values=$name
+
+create() {
+    host=$1 sender=$2 demo=${3:-}
+    case "$host$sender$demo" in *[!A-Za-z0-9.@_-]*) echo 'Unexpected character.' >&2; exit 1 ;; esac
+    running=$(aws ec2 describe-instances --filters "$ours" Name=instance-state-name,Values=pending,running,stopping,stopped \
+        --query 'Reservations[].Instances[].InstanceId' --output text)
+    [ -z "$running" ] || { echo "There is a server already: $running" >&2; exit 1; }
+
+    # Private file storage. It keeps older versions of a file.
+    if ! aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+        aws s3api create-bucket --bucket "$bucket" --object-ownership BucketOwnerEnforced \
+            --create-bucket-configuration "LocationConstraint=$region" >/dev/null
+    fi
+    aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration \
+        BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+    aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+
+    # The server's own rights: its files, one sender, and Session Manager instead of SSH.
+    if ! aws iam get-role --role-name $name >/dev/null 2>&1; then
+        aws iam create-role --role-name $name --tags Key=project,Value=$name --assume-role-policy-document \
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
+        aws iam create-instance-profile --instance-profile-name $name >/dev/null
+        aws iam add-role-to-instance-profile --instance-profile-name $name --role-name $name
+    fi
+    aws iam attach-role-policy --role-name $name --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    aws iam put-role-policy --role-name $name --policy-name portal --policy-document "{
+        \"Version\": \"2012-10-17\", \"Statement\": [
+        {\"Effect\": \"Allow\", \"Action\": [\"s3:PutObject\", \"s3:GetObject\", \"s3:DeleteObject\"],
+         \"Resource\": \"arn:aws:s3:::$bucket/uploads/*\"},
+        {\"Effect\": \"Allow\", \"Action\": [\"ses:SendEmail\", \"ses:SendRawEmail\"],
+         \"Resource\": \"arn:aws:ses:$region:$account:identity/*\",
+         \"Condition\": {\"StringEquals\": {\"ses:FromAddress\": \"$sender\"}}},
+        {\"Effect\": \"Allow\", \"Action\": \"ses:GetAccount\", \"Resource\": \"*\"},
+        {\"Effect\": \"Allow\", \"Action\": \"ssm:PutParameter\",
+         \"Resource\": \"arn:aws:ssm:$region:$account:parameter/campus/logins\"}]}"
+
+    # Only the website is open to the internet.
+    group=$(aws ec2 describe-security-groups --filters "$ours" --query 'SecurityGroups[0].GroupId' --output text)
+    if [ "$group" = None ]; then
+        group=$(aws ec2 create-security-group --group-name $name --description 'The website only' \
+            --tag-specifications "ResourceType=security-group,Tags=[$tags]" --query GroupId --output text)
+        for rule in tcp:80 tcp:443 udp:443; do
+            aws ec2 authorize-security-group-ingress --group-id "$group" --protocol "${rule%:*}" \
+                --port "${rule#*:}" --cidr 0.0.0.0/0 >/dev/null
+        done
+    fi
+    address=$(aws ec2 describe-addresses --filters "$ours" --query 'Addresses[0].AllocationId' --output text)
+    if [ "$address" = None ]; then
+        address=$(aws ec2 allocate-address --tag-specifications "ResourceType=elastic-ip,Tags=[$tags]" \
+            --query AllocationId --output text)
+    fi
+
+    image=$(aws ssm get-parameter --query Parameter.Value --output text \
+        --name /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id)
+    start=$(mktemp)
+    trap 'rm -f "$start"' EXIT
+    cat > "$start" <<EOF
+#!/bin/sh
+set -eu
+exec > /var/log/portal-setup.log 2>&1
+apt-get update -q && apt-get install -qy git
+git clone --depth 1 --branch "${PORTAL_VERSION:-main}" https://github.com/KanishkRanjan/academic-notifications-portal.git /opt/portal
+/opt/portal/deploy/server-setup $host $region $bucket $sender $demo
+EOF
+    # Two hops let the containers use the server's rights too. Building needs more than the small share
+    # of processor time that this type has by default; AWS bills only the extra time used.
+    tries=0
+    until server=$(aws ec2 run-instances --image-id "$image" --instance-type "${INSTANCE_TYPE:-t4g.small}" \
+        --iam-instance-profile Name=$name --security-group-ids "$group" --user-data "file://$start" \
+        --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2 \
+        --credit-specification CpuCredits=unlimited \
+        --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=25,VolumeType=gp3,Encrypted=true}' \
+        --tag-specifications "ResourceType=instance,Tags=[$tags]" "ResourceType=volume,Tags=[$tags]" \
+        --query 'Instances[0].InstanceId' --output text); do
+        # A new role needs a moment before a server can have it.
+        tries=$((tries + 1))
+        [ "$tries" -lt 6 ] || exit 1
+        sleep 5
+    done
+    aws ec2 wait instance-running --instance-ids "$server"
+    aws ec2 associate-address --instance-id "$server" --allocation-id "$address" >/dev/null
+    echo "Server $server"
+    echo "Point $host to $(aws ec2 describe-addresses --allocation-ids "$address" --query 'Addresses[0].PublicIp' --output text)"
+}
+
+remove() {
+    # The database goes with the server. The files stay in the bucket.
+    servers=$(aws ec2 describe-instances --filters "$ours" Name=instance-state-name,Values=pending,running,stopping,stopped \
+        --query 'Reservations[].Instances[].InstanceId' --output text)
+    if [ -n "$servers" ]; then
+        aws ec2 terminate-instances --instance-ids $servers >/dev/null
+        aws ec2 wait instance-terminated --instance-ids $servers
+    fi
+    for address in $(aws ec2 describe-addresses --filters "$ours" --query 'Addresses[].AllocationId' --output text); do
+        aws ec2 release-address --allocation-id "$address"
+    done
+    for group in $(aws ec2 describe-security-groups --filters "$ours" --query 'SecurityGroups[].GroupId' --output text); do
+        aws ec2 delete-security-group --group-id "$group" >/dev/null
+    done
+    if aws iam get-role --role-name $name >/dev/null 2>&1; then
+        aws iam remove-role-from-instance-profile --instance-profile-name $name --role-name $name
+        aws iam delete-instance-profile --instance-profile-name $name
+        aws iam detach-role-policy --role-name $name --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        aws iam delete-role-policy --role-name $name --policy-name portal
+        aws iam delete-role --role-name $name
+    fi
+    echo "Removed. The bucket $bucket and the parameters /campus/env and /campus/logins are still there."
+}
+
+case "${1:-}" in
+    create) shift; create "${1:?The name of the site}" "${2:?The sender of the emails}" "${3:-}" ;;
+    remove) remove ;;
+    *) sed -n '2,5p' "$0"; exit 1 ;;
+esac
