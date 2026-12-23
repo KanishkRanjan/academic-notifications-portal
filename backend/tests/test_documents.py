@@ -19,10 +19,11 @@ from django.utils import timezone
 from reportlab.pdfgen import canvas
 
 from document_samples import seating_sheet, timetable_sheet
-from portal import academic, documents, google_calendar, timetables
+from portal import academic, documents, emails, google_calendar, timetables
 from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
+    DocumentImport,
     AdmissionCohort,
     CalendarEvent,
     CalendarShare,
@@ -349,8 +350,21 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(Outbox.objects.filter(recipient__revision=revision).count(), 3)
         call_command("deliver_notifications", verbosity=0)
         sent = {m.to[0]: m.body for m in mail.outbox}
-        self.assertIn(f"Your seat: Room 901 · {expected[0]['position']}", sent[users[0].email])
-        self.assertNotIn(expected[1]["position"], sent[users[0].email])
+        self.assertEqual(
+            sent[users[0].email].split("\n\n"),
+            [
+                "Room 901, row 1 (doorside), left, bench 1\nWed 20 Jan 2027, 09:30 to 12:30",
+                f"See your exams:\n{emails.address('/examinations')}",
+            ],
+        )
+        self.assertNotIn(", left, bench 1", sent[users[1].email])
+        # A plan that takes the place of another says so, and tells a student who lost the seat.
+        document.replaces = DocumentImport.objects.create(kind="seating", title="Old", author=self.owner)
+        document.save(update_fields=["replaces"])
+        recipient = revision.recipients.get(user=users[0])
+        self.assertTrue(emails.post(recipient)[1].startswith("The seating plan has changed.\n\nRoom 901"))
+        Seat.objects.filter(document=document, student__user=users[0]).delete()
+        self.assertTrue(emails.post(recipient)[1].startswith("You do not have a seat in this plan any more."))
 
     def test_seating_notice_is_filed_under_the_seated_batches(self):
         document, expected, users = self.seating_ready()

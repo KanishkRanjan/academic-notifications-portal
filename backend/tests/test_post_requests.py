@@ -10,7 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from portal import audiences, polls, publishing, reminders, reports
+from portal import audiences, emails, polls, publishing, reminders, reports
 from portal.models import (
     Area,
     ContentItem,
@@ -682,10 +682,9 @@ class RequestReminderTests(RequestData, TestCase):
         self.daily()
         row = Outbox.objects.get(recipient__revision=post, recipient__user=self.people["a1"],
                                  reason__startswith="reminder:")  # fmt: skip
-        _, body = reminders.message(row)
-        self.assertIn("- Reply to the question: Which day?", body)
-        self.assertIn("- Fill in the form: Lab form (closes", body)
-        self.assertNotIn("Confirm", body)
+        _, body = emails.reminder(row, reminders.PREFIX)
+        self.assertIn("You still have 2 things to do.\n\n- Reply\n- Fill in the form by ", body)
+        self.assertNotIn("confirm", body)
 
     def test_staff_cannot_remind_about_something_that_has_closed(self):
         version = self.make_form(days=1)

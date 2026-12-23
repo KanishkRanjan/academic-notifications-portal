@@ -166,30 +166,6 @@ def still_needed(recipient, now):
     return "missing" in asks.groups(recipient) and asks.left_open(recipient)
 
 
-def message(row):
-    """Subject and body of a queued reminder. It repeats the post, so nobody has to sign in to read it."""
-    revision = row.recipient.revision
-    reminder = Reminder.objects.get(pk=int(row.reason.removeprefix(PREFIX)))
-    lines = []
-    if reminder.note:
-        lines += [reminder.note, ""]
-    asks = post_requests.Asks([revision], timezone.now()).load([row.recipient])
-    left = [s for s in asks.steps(row.recipient) if not s.done and not s.closed]
-    if left:
-        lines.append("Still to do in the portal:")
-    else:
-        lines.append("The portal has no record of you opening this post while signed in.")
-    for step in left:
-        line = f"- {post_requests.sentence(revision, step, asks)}"
-        if step.kind not in post_requests.OWN:
-            line += f" (closes {step.due.astimezone(reports.zone()):%d %b %Y, %H:%M})"
-        lines.append(line)
-    if due := post_requests.deadline(revision, row.recipient):
-        moment = due.astimezone(reports.zone())
-        lines.append(f"Deadline: {moment:%d %b %Y, %H:%M}")
-    return f"Reminder: {revision.title}", "\n".join([*lines, "", revision.body])
-
-
 def latest(recipients):
     """The newest reminder for each recipient who still has to act, for their inbox."""
     found = {}

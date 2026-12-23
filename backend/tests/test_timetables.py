@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from document_samples import timetable_sheet
-from portal import academic, documents
+from portal import academic, documents, emails
 from portal.models import (
     AccountSecurity,
     Assignment,
@@ -458,6 +458,11 @@ class TypedTimetableTests(TestCase):
         inbox = [p["title"] for p in self.call(self.student, "get", "inbox") if p["kind"] == "timetable"]
         self.assertIn("Timetable · 2 Nov – 29 Nov 2026", inbox)
         self.assertNotIn("Timetable · 9 Nov – 15 Nov 2026", inbox)
+        letter = Recipient.objects.filter(revision__documents=term["id"]).first()
+        self.assertEqual(
+            emails.post(letter)[1],
+            f"Your timetable is ready.\n\nSee your classes:\n{emails.address('/class-card')}",
+        )
         call_command("deliver_notifications", verbosity=0)
         waiting = Outbox.objects.filter(recipient__revision__documents=special["id"])
         self.assertEqual(set(waiting.values_list("status", flat=True)), {"queued"})
