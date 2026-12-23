@@ -81,6 +81,7 @@ import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
 import { Workspace, Preferences } from "../components/manage";
+import { SignedOut } from "../components/signed-out";
 import { RolesManager } from "../components/roles";
 
 import { RecoveryDialog } from "../components/recovery";
@@ -119,14 +120,6 @@ const navigation = [
   { id: "meetings", label: "Meetings", icon: CalendarDays },
 ] satisfies { id: View; label: string; icon: typeof Bell }[];
 const kindLabel: Record<string, string> = POST_KINDS;
-const SIGN_IN_REASON: Partial<Record<View, string>> = {
-  timetable: "Sign in to see the timetable for your batch.",
-  forms: "Sign in to see the forms you are asked to fill in.",
-  polls: "Sign in to vote in polls.",
-  meetings: "Sign in to see your meetings.",
-  inbox: "Sign in to see your notifications.",
-  preferences: "Sign in to choose which notifications you get.",
-};
 const FEED_HELP: Partial<Record<View, string>> = {
   general: "News and notices from your college.",
   subject: "Notices about your college's subjects.",
@@ -846,19 +839,11 @@ export default function Portal() {
           ) : privateView && !session?.user ? (
             <>
               <PageHeading title={pageTitle} />
-              <div className="empty panel">
-                <LogIn aria-hidden="true" />
-                <p>
-                  {SIGN_IN_REASON[view] ??
-                    "Sign in with a staff account to open this page."}
-                </p>
-                <button
-                  className="button primary"
-                  onClick={() => setLoginOpen(true)}
-                >
-                  Sign in
-                </button>
-              </div>
+              <SignedOut
+                view={view}
+                signIn={() => setLoginOpen(true)}
+                onNavigate={followNavigation}
+              />
             </>
           ) : (
             <>

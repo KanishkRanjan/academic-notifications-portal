@@ -824,6 +824,40 @@ main {
 .empty p {
   font-size: var(--text-14);
 }
+.signed-out {
+  display: grid;
+  justify-items: center;
+  padding: 24px 0 16px;
+  text-align: center;
+}
+.signed-out svg {
+  width: min(280px, 80%);
+}
+.signed-out h2 {
+  margin-top: 20px;
+  text-wrap: balance;
+}
+.signed-out p {
+  max-width: 440px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.signed-out .button {
+  min-width: 200px;
+  min-height: 48px;
+  margin: 24px 0 12px;
+  font-size: var(--text-16);
+}
+.signed-out .signed-out-reading {
+  font-size: var(--text-14);
+}
+.signed-out-reading a {
+  display: inline-block;
+  padding: 8px 0;
+  color: var(--accent-dark);
+  font-weight: 600;
+}
 .not-found {
   display: grid;
   align-content: center;
