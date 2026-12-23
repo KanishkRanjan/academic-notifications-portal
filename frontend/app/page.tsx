@@ -730,15 +730,6 @@ export default function Portal() {
               <Bell size={20} />
               {pending.length > 0 && <i />}
             </button>
-            {session?.user ? (
-              <span className="avatar small-avatar">
-                {session.user.name.charAt(0)}
-              </span>
-            ) : (
-              <button className="button" onClick={() => setLoginOpen(true)}>
-                Sign in
-              </button>
-            )}
           </div>
         </header>
         <main id="main" ref={main} tabIndex={-1}>
@@ -1206,6 +1197,7 @@ export default function Portal() {
           loggedIn={async () => {
             await refresh();
             setLoginOpen(false);
+            setMobile(false);
             requestAnimationFrame(() => {
               if (document.activeElement === document.body)
                 main.current?.focus();
