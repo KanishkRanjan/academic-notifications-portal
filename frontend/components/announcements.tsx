@@ -24,22 +24,28 @@ const hrefOf = (post: Post) =>
   }`;
 
 /** Opens in the page on a plain click, and in a new tab when the reader asks for one. */
-function plainClick(event: MouseEvent, open: () => void) {
+export function plainClick(event: MouseEvent, open: () => void) {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   open();
 }
 
+/** The start of a message as plain words, without its headings, list marks and links. */
+export const opening = (body: string) =>
+  body
+    .replace(/^\s*#+\s.*$/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*-\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+
 /** One or two lines about a post: its summary, or the start of its message. */
 function excerpt(post: Post) {
   const summary = post.summary.trim();
   if (summary && summary !== post.title.trim()) return summary;
-  const text = post.body
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s*(?:#+|-)\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return text === summary ? "" : text.slice(0, 240);
+  const text = opening(post.body);
+  return text === summary ? "" : text;
 }
 
 /** What the first thing left to do is called on its button. */

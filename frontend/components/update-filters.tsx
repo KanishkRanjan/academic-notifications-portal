@@ -17,9 +17,8 @@ const sortOptions = [
   { value: "title", label: "Title A–Z" },
 ] as const;
 
-// Policies are browsed by category instead, and exams have no categories.
-const filtersCategories = (kind: string) =>
-  kind !== "policy" && kind !== "exam";
+// Exams have no categories.
+const filtersCategories = (kind: string) => kind !== "exam";
 
 function readFilters(params: URLSearchParams, kind: string) {
   return {
@@ -119,7 +118,7 @@ export function filterUpdates(
       const matchesTopic = post.topics.some(({ id }) => topics.includes(id));
       return (
         (!term ||
-          `${post.title} ${post.summary} ${post.body}`
+          `${post.title} ${post.description} ${post.summary} ${post.body}`
             .toLowerCase()
             .includes(term)) &&
         (!audience || concerns(post, audience, related)) &&
@@ -233,9 +232,7 @@ export function UpdateFilters({
         <input
           ref={search}
           aria-label="Search updates"
-          placeholder={
-            kind === "policy" ? "Search policies…" : "Search updates…"
-          }
+          placeholder="Search updates…"
           value={filters.query}
           onChange={(event) =>
             updatePortalParams({ q: event.target.value }, true)

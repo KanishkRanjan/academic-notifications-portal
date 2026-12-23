@@ -274,6 +274,10 @@ class Command(BaseCommand):
                     "title": title,
                     "body": body,
                     "summary": title,
+                    "description": "Why every lab counts, and what to do before you miss one."
+                    if kind == "policy"
+                    else "",
+                    "topics": ["attendance"] if kind == "policy" else [],
                     "icon": "library" if kind == "general" else "",
                 },
             )
@@ -472,6 +476,10 @@ class Command(BaseCommand):
                     "title": title,
                     "body": body,
                     "summary": summary,
+                    "description": "Cite your sources, and hand in work that is your own."
+                    if kind == "policy"
+                    else "",
+                    "topics": ["academic-integrity"] if kind == "policy" else [],
                     "acknowledgement": ack,
                     "effective_at": timezone.now() - timedelta(days=2),
                 },

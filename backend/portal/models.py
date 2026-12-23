@@ -432,6 +432,8 @@ class Revision(models.Model):
     announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
     summary = models.CharField(max_length=500)
+    # Policies only: one line that says what the policy is about, shown under its title in lists.
+    description = models.CharField(max_length=140, blank=True)
     # Announcements only. Other posts, and announcements without a choice, use the icon of their kind.
     icon = models.CharField(max_length=20, choices=Icon.choices, blank=True)
     state = models.CharField(

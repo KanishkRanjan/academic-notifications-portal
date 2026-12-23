@@ -101,6 +101,8 @@ def fingerprint(revision):
             "mandatory_reason",
         ]
     }
+    if revision.description:
+        value["description"] = revision.description
     if revision.icon:
         value["icon"] = revision.icon
     if revision.topics:
@@ -206,6 +208,12 @@ def write_revision(actor, data, item=None):
     icon = data.get("icon") or ""
     if icon and (kind != "general" or icon not in Revision.Icon.values):
         raise ValidationError("Choose an icon from the list. Only announcements have their own icon.")
+    description = data.get("description") or ""
+    if not isinstance(description, str) or (description and kind != "policy"):
+        raise ValidationError("Only policies have a short description.")
+    description = " ".join(description.split())
+    if len(description) > 140:
+        raise ValidationError("Keep the short description within 140 characters.")
     reminder = data.get("reminder_of")
     if reminder and (
         kind != "general"
@@ -263,6 +271,7 @@ def write_revision(actor, data, item=None):
         **asks,
         links=list(dict.fromkeys(links)),
         topics=topics,
+        description=description,
         icon=icon,
         action_label=action_label,
         action_url=action_url,

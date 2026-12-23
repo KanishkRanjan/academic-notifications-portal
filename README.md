@@ -50,7 +50,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 ## What works
 
 - Public, searchable general, subject and exam announcements and policies. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
-- Illustrated policy categories. Staff choose whether each category is for announcements, policies or both.
+- Illustrated policy categories, with a short description under each policy that staff can write. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific confirmations and replies.
 - Mandatory notification rules and optional student preferences, recipient snapshots, personal inboxes, reminders, and reports on who opened, responded to or missed each post. Separate signed-out view reports show daily aggregate counts and CSV exports without visitor identities.
 - Visual form editing with add, reorder, remove, field properties and preview; database-backed draft versions, publication, audience eligibility, deadlines, server validation, response receipts and CSV exports.
@@ -75,7 +75,7 @@ Browser validation is separate from these checks. [The demo walkthrough](docs/DE
 
 ## Install Campus and save policies
 
-On a supported browser, use its install or **Add to Home Screen** action. The app opens normally online. Under **Policies**, open a policy to save its text on that device. Choose **Save policy library** to save every current public policy. The **Saved policies** link opens the offline reader.
+On a supported browser, use its install or **Add to Home Screen** action. The app opens normally online. Under **Policies**, open a policy to save its text on that device. Under the list, choose **Save on this device** to save every current public policy. **Open saved** opens the offline reader.
 
 Each copy shows the version and when Campus last checked it. After seven days, Campus prompts readers to reconnect before relying on the policy. Reconnecting verifies saved copies, replaces changed policies, and removes withdrawn policies. Policy history, attachments, responses and personal pages require a connection. The offline reader uses browser storage, which the browser or device user can clear.
 

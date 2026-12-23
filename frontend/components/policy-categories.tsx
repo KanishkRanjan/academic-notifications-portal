@@ -1,11 +1,12 @@
-import type { MouseEvent } from "react";
-import type { Session } from "../lib/api";
-import { ChevronRight } from "lucide-react";
+import { useState, type CSSProperties, type MouseEvent } from "react";
+import type { Post, Session } from "../lib/api";
+import { portalPaths } from "../lib/content-navigation";
+import { plural } from "../lib/reports";
 import { Drawing } from "./drawing";
 
-function CategoryArt({ id }: { id: string }) {
+function CategoryArt({ id, mark }: { id: string; mark: string }) {
   return (
-    <Drawing viewBox="0 0 240 124">
+    <Drawing viewBox="30 8 178 106">
       {id === "attendance" ? (
         <>
           <path
@@ -65,11 +66,7 @@ function CategoryArt({ id }: { id: string }) {
         </>
       ) : (
         <>
-          <path
-            d="m49 82 32-51 49-11 61 49-56 37z"
-            fill="#bddaf7"
-            stroke="none"
-          />
+          <path d="m49 82 32-51 49-11 61 49-56 37z" fill={mark} stroke="none" />
           <path d="m76 47 48-12 24 46-48 13z" fill="white" />
           <path d="m107 35 54 9-7 56-53-10z" fill="#f5faff" />
           <path d="m117 55 31 5m-34 8 31 5m-33 8 18 3" />
@@ -80,36 +77,112 @@ function CategoryArt({ id }: { id: string }) {
   );
 }
 
-export function PolicyCategories({
+type Categories = Session["announcement_topics"];
+type Colour = { tile: string; mark: string };
+
+/** The tile and heading colours that go with each drawing. */
+const DRAWN: Record<string, Colour> = {
+  attendance: { tile: "#d8eaff", mark: "#8fc1ff" },
+  "academic-integrity": { tile: "#e3f3d3", mark: "#a5d67a" },
+  "exams-assessment": { tile: "#ffe8d1", mark: "#ffb070" },
+  clubs: { tile: "#f0e6ff", mark: "#c9a6ff" },
+};
+/** Categories that staff add share one drawing, so they take turns with these. */
+const ADDED: Colour[] = [
+  { tile: "#ffe4ee", mark: "#ffaaca" },
+  { tile: "#d5f4ef", mark: "#7fd6c8" },
+  { tile: "#fdf1c7", mark: "#f0cf5c" },
+  { tile: "#e4e9f2", mark: "#a9bad6" },
+  { tile: "#ffe3dc", mark: "#ffab98" },
+  { tile: "#dff0f8", mark: "#8dcbe8" },
+];
+export const NO_CATEGORY = "#a9bad6";
+
+export function categoryColours(categories: Categories) {
+  const added = categories.filter(({ id }) => !DRAWN[id]);
+  return Object.fromEntries(
+    categories.map((category) => [
+      category.id,
+      DRAWN[category.id] ?? ADDED[added.indexOf(category) % ADDED.length],
+    ]),
+  );
+}
+
+export const inCategory = (post: Post, id: string) =>
+  post.topics.some((topic) => topic.id === id);
+
+/** A phone shows this many categories before it offers the rest. */
+const ON_PHONES = 6;
+
+/** Rows come out as even as they can: four tiles are never three and one. */
+const columns = (count: number) => ({
+  "--wide": count < 4 ? 3 : [5, 6, 9].includes(count) ? 3 : 4,
+  "--middle": [1, 2, 4].includes(count) ? 2 : 3,
+});
+
+/** One coloured tile per category. The chosen tile leads back to every policy. */
+export function PolicyTiles({
   categories,
+  policies,
+  selected,
   onNavigate,
 }: {
-  categories: Session["announcement_topics"];
+  categories: Categories;
+  policies: Post[];
+  selected?: string;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
+  const [opened, setOpened] = useState(false);
   if (!categories.length) return null;
+  const colours = categoryColours(categories);
+  const all =
+    opened ||
+    categories.length <= ON_PHONES ||
+    categories.findIndex(({ id }) => id === selected) >= ON_PHONES;
   return (
-    <section
-      className="policy-categories"
-      aria-labelledby="policy-categories-title"
-    >
-      <h2 id="policy-categories-title">Browse by category</h2>
-      <div className="policy-category-grid">
-        {categories.map((category) => (
-          <a
-            className="policy-category-card"
-            key={category.id}
-            href={`/policies?category=${encodeURIComponent(category.id)}`}
-            onClick={onNavigate}
-          >
-            <CategoryArt id={category.id} />
-            <span>
-              {category.label}
-              <ChevronRight size={17} aria-hidden="true" />
-            </span>
-          </a>
-        ))}
-      </div>
-    </section>
+    <div className="policy-tiles">
+      <ul
+        className={all ? undefined : "some"}
+        style={columns(categories.length) as CSSProperties}
+      >
+        {categories.map(({ id, label }) => {
+          const count = policies.filter((post) => inCategory(post, id)).length;
+          return (
+            <li key={id}>
+              <a
+                className="policy-tile"
+                style={{ background: colours[id].tile }}
+                href={
+                  id === selected
+                    ? portalPaths.policy
+                    : `${portalPaths.policy}?category=${encodeURIComponent(id)}`
+                }
+                aria-current={id === selected ? "true" : undefined}
+                onClick={onNavigate}
+              >
+                <CategoryArt id={id} mark={colours[id].mark} />
+                <span>
+                  <strong>{label}</strong>
+                  <small>
+                    {count
+                      ? plural(count, "policy", "policies")
+                      : "No policies yet"}
+                  </small>
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+      {!all && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setOpened(true)}
+        >
+          Show all {categories.length} categories
+        </button>
+      )}
+    </div>
   );
 }

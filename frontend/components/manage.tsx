@@ -143,6 +143,7 @@ export function Workspace({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [summary, setSummary] = useState("");
+  const [description, setDescription] = useState("");
   const kind = category;
   const [audience, setAudience] = useState<string[]>([]);
   const revisions = workspace.drafts.filter((post) => post.kind === category);
@@ -300,6 +301,7 @@ export function Workspace({
     setMandatory(editingPost?.mandatory ?? false);
     setReason("");
     setSummary("");
+    setDescription(editingPost?.description ?? "");
     setEffective("");
     setSelectedAttachment("");
     setDraftError("");
@@ -663,6 +665,7 @@ export function Workspace({
                   title,
                   body,
                   summary,
+                  description: kind === "policy" ? description : "",
                   kind,
                   icon: kind === "general" ? icon || suggestIcon(title) : "",
                   topics: supportsContentCategories(kind)
@@ -767,6 +770,22 @@ export function Workspace({
               maxLength={200}
             />
           </label>
+          {kind === "policy" && (
+            <label className="field">
+              Short description (optional)
+              <input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                maxLength={140}
+                aria-describedby="policy-description-help"
+              />
+              <small className="muted" id="policy-description-help">
+                One line under the title that says what the policy is about. For
+                example: Time off for a wedding, a death or an emergency at
+                home. Left empty, students see the start of the message.
+              </small>
+            </label>
+          )}
           {kind === "general" && (
             <IconField
               key={editorKey}
@@ -1232,6 +1251,11 @@ export function Workspace({
                                 : "Change summary"}
                               : {r.summary}
                             </p>
+                            {r.description && (
+                              <p className="muted small">
+                                Short description: {r.description}
+                              </p>
+                            )}
                             <PostBody text={r.body} />
                             {r.action_url && (
                               <a href={r.action_url}>{r.action_label}</a>
