@@ -41,6 +41,9 @@ export const meetingsSchema = z.array(
     ),
   }),
 );
+export type GoogleStatus = z.infer<typeof googleStatusSchema>;
+export type Meeting = z.infer<typeof meetingsSchema>[number];
+
 export const attendanceSchema = z.object({
   conference_id: z.number(),
   resource: z.string(),

@@ -216,7 +216,7 @@ class MeetConnectorTests(TestCase):
         )
 
     def ready(self):
-        self.assertEqual(self.connect()[0]["Location"], "/?meet=connected")
+        self.assertEqual(self.connect()[0]["Location"], "/meetings?google=connected")
         response = self.create()
         self.assertEqual(response.status_code, 200, response.content)
         self.assertTrue(meetings.process_one())
@@ -243,7 +243,7 @@ class MeetConnectorTests(TestCase):
 
     def test_oauth_pkce_encryption_refresh_rotation_revocation_and_no_public_secrets(self):
         response, params = self.connect()
-        self.assertEqual(response["Location"], "/?meet=connected")
+        self.assertEqual(response["Location"], "/meetings?google=connected")
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
         self.assertIn("no-store", response["Cache-Control"])
         self.assertEqual(params["code_challenge_method"], ["S256"])
@@ -277,27 +277,28 @@ class MeetConnectorTests(TestCase):
         other = Client()
         other.force_login(self.owner)
         self.assertEqual(
-            other.get("/api/google/callback", {"state": state, "code": "x"})["Location"], "/?meet=failed"
+            other.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
+            "/meetings?google=failed",
         )
         self.assertEqual(len(self.server.requests), 0)
         self.assertEqual(
             self.client.get("/api/google/callback", {"state": state, "error": "access_denied"})["Location"],
-            "/?meet=failed",
+            "/meetings?google=failed",
         )
         self.assertFalse(MeetAuthorization.objects.exists())
         self.assertEqual(
             self.client.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
-            "/?meet=failed",
+            "/meetings?google=failed",
         )
         self.server.info["email"] = "wrong@example.edu"
-        self.assertEqual(self.connect()[0]["Location"], "/?meet=failed")
+        self.assertEqual(self.connect()[0]["Location"], "/meetings?google=failed")
         self.assertFalse(Organizer.objects.exists())
         result = self.post("google/connect", {"purpose": "identity"}).json()
         state = parse_qs(urlsplit(result["url"]).query)["state"][0]
         MeetAuthorization.objects.update(expires=timezone.now() - timedelta(seconds=1))
         self.assertEqual(
             self.client.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
-            "/?meet=failed",
+            "/meetings?google=failed",
         )
 
     def test_student_identity_connection_has_no_meet_scope_or_staff_privileges(self):
@@ -305,7 +306,7 @@ class MeetConnectorTests(TestCase):
         client.force_login(self.student)
         self.server.info.update(sub="222", email=self.student.email)
         response, params = self.connect(client, "identity")
-        self.assertEqual(response["Location"], "/?meet=connected")
+        self.assertEqual(response["Location"], "/meetings?google=connected")
         self.assertEqual(set(params["scope"][0].split()), {"openid", "email"})
         self.assertFalse(Organizer.objects.exists())
         self.assertEqual(self.post("google/connect", {"purpose": "organizer"}, client).status_code, 403)
@@ -460,7 +461,7 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(MeetJob.objects.count(), 2)
         MeetJob.objects.filter(pk=first.json()["id"]).update(status="failed")
         GoogleIdentity.objects.filter(user=self.owner).update(subject="333")
-        self.assertEqual(self.connect()[0]["Location"], "/?meet=failed")
+        self.assertEqual(self.connect()[0]["Location"], "/meetings?google=failed")
         self.assertEqual(GoogleIdentity.objects.get(user=self.owner).subject, "333")
         response = self.create()
         stale = MeetJob.objects.get(meeting_id=response.json()["id"])

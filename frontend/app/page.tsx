@@ -1185,7 +1185,12 @@ export default function Portal() {
               {view === "reports" && session && (
                 <Reports session={session} changed={refresh} />
               )}
-              {view === "meetings" && session && <Meetings session={session} />}
+              {view === "meetings" && session && (
+                <Meetings
+                  session={session}
+                  chosen={routeId(params, "meeting")}
+                />
+              )}
             </>
           )}
         </main>

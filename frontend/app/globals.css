@@ -2819,21 +2819,178 @@ pre {
   gap: 12px;
   margin: 16px 0;
 }
-.meeting-card h3 {
-  font-size: var(--text-18);
-}
-.meeting-card > p {
-  margin-top: 4px;
+.meeting-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  color: var(--muted);
   font-size: var(--text-14);
+}
+.meeting-row + .meeting-row,
+.meeting-call + .meeting-call {
+  border-top: 1px solid var(--line);
+}
+.meeting-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.meeting-row .post-title {
+  font-size: var(--text-16);
+  text-wrap: pretty;
+}
+.meeting-row:hover .post-title {
+  color: var(--accent);
+}
+.meeting-row p {
+  margin-top: 2px;
+}
+/* A leaf of a calendar: the month above the day. */
+.meeting-day {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--neutral-0);
+  text-align: center;
+}
+.meeting-day span {
+  display: block;
+  background: #e0eeff;
+  color: var(--brand-700);
+  font-size: var(--text-12);
+  font-weight: 550;
+  line-height: 18px;
+}
+.meeting-day strong {
+  display: block;
+  color: var(--ink);
+  font-size: var(--text-18);
+  font-weight: 600;
+  line-height: 28px;
+}
+.meeting-time {
+  text-align: right;
+}
+.meeting-time strong {
+  display: block;
+  color: var(--ink);
+  font-size: var(--text-16);
+  font-weight: 600;
+}
+.meeting-trouble {
+  color: var(--error-700);
+  font-weight: 550;
+}
+.first-facts .text-button {
+  min-height: 0;
+  padding: 0;
+}
+.meeting-text {
+  display: grid;
+  gap: 32px;
+}
+.meeting-text h2 {
+  margin: 0;
+  font-size: var(--text-20);
+}
+.meeting-heading,
+.meeting-call {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+}
+.meeting-call {
+  padding: 14px 0;
+}
+.meeting-call > p {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.meeting-call > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.meeting-call small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.meeting-creator {
+  margin-bottom: 32px;
+}
+.fold-body .meeting-actions {
+  margin: 0;
+}
+.meeting-report p {
+  font-size: var(--text-14);
+}
+.meeting-call > .meeting-report {
+  display: grid;
+  flex: 1 1 100%;
+  min-width: 0;
+  gap: 12px;
+  padding: 16px 0 24px;
+}
+.meeting-report h3 {
+  font-size: var(--text-16);
+}
+
+/* One line that opens to show more. */
+.folds {
+  border-top: 1px solid var(--line);
+}
+.fold {
+  border-bottom: 1px solid var(--line);
+}
+.fold > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+.fold > summary strong,
+.fold > summary small {
+  display: block;
+  font-size: var(--text-14);
+}
+.fold > summary strong {
+  font-weight: 550;
+}
+.fold > summary:hover strong {
+  color: var(--accent);
+}
+.fold > summary small {
+  margin-top: 2px;
   color: var(--muted);
 }
-.meeting-conference {
-  border-top: 1px solid var(--border);
-  padding-top: 16px;
-  margin-top: 24px;
+.fold > summary svg {
+  flex: none;
+  color: var(--muted);
 }
-.meeting-conference strong {
-  overflow-wrap: anywhere;
+.fold[open] > summary svg {
+  transform: rotate(90deg);
+}
+.fold-body {
+  display: grid;
+  gap: 12px;
+  padding: 4px 0 20px;
+}
+.fold-body.is-rows {
+  display: block;
+  padding-bottom: 4px;
 }
 
 .upload-status {

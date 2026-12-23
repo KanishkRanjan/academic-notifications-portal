@@ -1079,7 +1079,7 @@ def handle(request, route):
         except (ValidationError, google_meet.ProviderError) as error:
             result = "failed"
             request.session["google_connection_error"] = str(error)[:300]
-        response = HttpResponseRedirect("/?meet=" + result)
+        response = HttpResponseRedirect("/meetings?google=" + result)
         response["Referrer-Policy"] = "no-referrer"
         return response
     if route == "meetings" and method == "GET":
