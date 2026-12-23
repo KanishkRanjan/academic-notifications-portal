@@ -87,6 +87,29 @@ export const requestChoicesSchema = z.object({
   forms: z.array(requestChoice),
   polls: z.array(requestChoice),
 });
+export const postIconSchema = z.enum([
+  "announcement",
+  "lab",
+  "exam",
+  "policy",
+  "library",
+  "subject",
+  "calendar",
+  "holiday",
+  "sport",
+  "award",
+  "transport",
+  "food",
+  "hostel",
+  "fees",
+  "computer",
+  "health",
+  "event",
+  "placement",
+  "important",
+  "form",
+]);
+export type PostIconName = z.infer<typeof postIconSchema>;
 export const postSchema = z.object({
   id: z.number(),
   revision_id: z.number(),
@@ -96,6 +119,7 @@ export const postSchema = z.object({
   title: z.string(),
   body: z.string(),
   summary: z.string(),
+  icon: postIconSchema,
   area_id: z.number(),
   scope_id: z.number(),
   action_label: z.string(),

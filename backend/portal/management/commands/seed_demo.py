@@ -118,9 +118,11 @@ class Command(BaseCommand):
             u for u in User.objects.filter(student__isnull=False).order_by("pk") if u.username != "student"
         ]
         form = Form.objects.get(title="Project checkpoint registration")
-        for title, body, sent, deadline, asks in [
+        for title, icon, summary, body, sent, deadline, asks in [
             (
                 "Confirm your exam registration details",
+                "exam",
+                "Check your name, roll number and subjects before the exam office closes the list.",
                 "Check your name, roll number and subjects on the registration list, then confirm this post.",
                 6,
                 -1,
@@ -128,6 +130,8 @@ class Command(BaseCommand):
             ),
             (
                 "Lab safety briefing: read before Friday’s session",
+                "lab",
+                "Closed shoes, clear benches, and tell the instructor about broken equipment.",
                 "Read the briefing below before you use the lab.\n\nWear closed shoes, keep bags off the "
                 "benches, and report any broken equipment to the lab instructor.",
                 3,
@@ -136,6 +140,8 @@ class Command(BaseCommand):
             ),
             (
                 "Choose your lab demonstration slot",
+                "calendar",
+                "Slots are 15 minutes each. Read the marking guide first.",
                 "Read the marking guide, then choose the slot you can attend. Slots are 15 minutes each.",
                 2,
                 3,
@@ -149,6 +155,8 @@ class Command(BaseCommand):
             ),
             (
                 "How is the new lab timetable working for you?",
+                "announcement",
+                "Your answer helps us plan the second half of the semester.",
                 "Tell us in a sentence or two, so we can plan the second half of the semester.",
                 9,
                 None,
@@ -156,6 +164,8 @@ class Command(BaseCommand):
             ),
             (
                 "Register your project for the checkpoint",
+                "form",
+                "We need your registration to assign a reviewer to your project.",
                 "Fill in the registration form so that we can assign a reviewer to your project.",
                 4,
                 None,
@@ -169,7 +179,8 @@ class Command(BaseCommand):
                     "kind": "general",
                     "title": title,
                     "body": body,
-                    "summary": title,
+                    "summary": summary,
+                    "icon": icon,
                     "effective_at": now - sent * day,
                     "deadline": now + deadline * day if deadline else None,
                     **asks,
@@ -257,7 +268,14 @@ class Command(BaseCommand):
         ]:
             revision = publishing.write_revision(
                 users["publisher"],
-                {"audience": ["college"], "kind": kind, "title": title, "body": body, "summary": title},
+                {
+                    "audience": ["college"],
+                    "kind": kind,
+                    "title": title,
+                    "body": body,
+                    "summary": title,
+                    "icon": "library" if kind == "general" else "",
+                },
             )
             if kind == "policy":
                 publishing.transition(users["publisher"], revision, "review")

@@ -8,7 +8,7 @@ import {
 } from "../lib/portal-location";
 import { Picker, type PickerNode } from "./picker";
 
-const filterKeys = ["for", "type", "from", "to", "topic", "tag-mode"];
+const filterKeys = ["for", "from", "to", "topic", "tag-mode"];
 
 const sortOptions = [
   { value: "newest", label: "Newest first" },
@@ -122,7 +122,7 @@ export function filterUpdates(
             .toLowerCase()
             .includes(term)) &&
         (!audience || concerns(post, audience, related)) &&
-        (!type || post.kind === type) &&
+        (!type || (type === "todo" ? !!post.todo : post.kind === type)) &&
         (!from || date >= from) &&
         (!to || date <= to) &&
         (!topics.length || matchesTopic !== exclude)
@@ -170,8 +170,7 @@ export function UpdateFilters({
   const count =
     Number(!!filters.audience) +
     Number(!!(filters.from || filters.to)) +
-    Number(!!filters.topics.length) +
-    Number(!!filters.type);
+    Number(!!filters.topics.length);
 
   function apply(form: HTMLFormElement) {
     const data = new FormData(form);
@@ -249,7 +248,6 @@ export function UpdateFilters({
         <form
           key={JSON.stringify([
             filters.audience,
-            filters.type,
             filters.from,
             filters.to,
             filters.topics,
@@ -276,17 +274,6 @@ export function UpdateFilters({
                 }
               />
             </>
-          )}
-          {kind === "general" && (
-            <label className="field update-filter-type">
-              Notice type
-              <select name="type" defaultValue={filters.type}>
-                <option value="">All types</option>
-                <option value="general">Staff announcements</option>
-                <option value="policy">Policy notices</option>
-                <option value="exam">Exam notices</option>
-              </select>
-            </label>
           )}
           <fieldset className="update-filter-fields">
             <legend>
