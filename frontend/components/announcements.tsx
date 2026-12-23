@@ -1,0 +1,241 @@
+import type { MouseEvent } from "react";
+import { Check, Clock } from "lucide-react";
+import { dateLabel, POST_KINDS, type Post } from "../lib/api";
+import { updatePortalParams } from "../lib/portal-location";
+import { moment } from "../lib/reports";
+import { PostIcon } from "./post-icon";
+
+/** The most cards above the list. The inbox shows everything that is left to do. */
+const CARDS = 3;
+
+const KINDS = [
+  { type: "", label: "All" },
+  { type: "todo", label: "Needs a response" },
+  { type: "general", label: "Announcements" },
+  { type: "exam", label: "Exams" },
+  { type: "policy", label: "Policies" },
+];
+
+const hrefOf = (post: Post) =>
+  `/announcements?post=${post.id}${
+    post.announcement_notice
+      ? `&revision=${post.revision_id}&source=notice`
+      : ""
+  }`;
+
+/** Opens in the page on a plain click, and in a new tab when the reader asks for one. */
+function plainClick(event: MouseEvent, open: () => void) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  open();
+}
+
+/** One or two lines about a post: its summary, or the start of its message. */
+function excerpt(post: Post) {
+  const summary = post.summary.trim();
+  if (summary && summary !== post.title.trim()) return summary;
+  const text = post.body
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:#+|-)\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text === summary ? "" : text.slice(0, 240);
+}
+
+/** What the first thing left to do is called on its button. */
+function nextStep(post: Post) {
+  const next = post.requests.find((r) => !r.done && !r.closed);
+  switch (next?.kind) {
+    case "confirm":
+      return "Read and confirm";
+    case "reply":
+      return next.options.length ? "Choose an answer" : "Write a reply";
+    case "form":
+      return "Fill in the form";
+    case "poll":
+      return "Answer the poll";
+    default:
+      return "See what to do";
+  }
+}
+
+export function dayName(value: string) {
+  const day = new Date(value);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Today";
+  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return day.toLocaleDateString("en-IN", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
+  });
+}
+
+function Due({ at }: { at: string }) {
+  const late = Date.parse(at) < Date.now();
+  return (
+    <span className="announcement-due">
+      <Clock size={15} aria-hidden="true" />
+      <span>
+        {late ? "Was due" : "Due"} <time dateTime={at}>{moment(at)}</time>
+      </span>
+    </span>
+  );
+}
+
+/** What this student still has to do, soonest first. */
+export function NeedsResponse({
+  posts,
+  open,
+}: {
+  posts: Post[];
+  open: (post: Post) => void;
+}) {
+  if (!posts.length) return null;
+  return (
+    <section className="response-section" aria-labelledby="response-heading">
+      <div className="section-heading">
+        <h2 id="response-heading">Needs your response</h2>
+        {posts.length > CARDS && (
+          <a href="/inbox">See all {posts.length} in your inbox</a>
+        )}
+      </div>
+      <ul className="response-cards">
+        {posts.slice(0, CARDS).map((post) => (
+          <li key={post.revision_id}>
+            <div className="response-card-top">
+              <PostIcon name={post.icon} />
+              {post.due ? (
+                <Due at={post.due} />
+              ) : (
+                <span className="muted">No deadline</span>
+              )}
+            </div>
+            <h3>{post.title}</h3>
+            <p>{excerpt(post)}</p>
+            <a
+              className="button primary"
+              href={hrefOf(post)}
+              aria-label={`${nextStep(post)}: ${post.title}`}
+              onClick={(event) => plainClick(event, () => open(post))}
+            >
+              {nextStep(post)}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Shows only the kinds that are in the list, and nothing when there is one kind. */
+export function AnnouncementKinds({
+  posts,
+  selected,
+}: {
+  posts: Post[];
+  selected: string;
+}) {
+  const kinds = KINDS.filter(
+    ({ type }) =>
+      !type ||
+      type === selected ||
+      posts.some((post) => (type === "todo" ? post.todo : post.kind === type)),
+  );
+  if (kinds.length < 3) return null;
+  return (
+    <div className="announcement-kinds" role="group" aria-label="Show">
+      {kinds.map(({ type, label }) => (
+        <button
+          key={type}
+          type="button"
+          aria-pressed={selected === type}
+          onClick={() => updatePortalParams({ type: type || null })}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function AnnouncementRow({
+  post,
+  highlighted,
+  showDate,
+  open,
+}: {
+  post: Post;
+  highlighted: boolean;
+  showDate: boolean;
+  open: () => void;
+}) {
+  const posted = post.published_at ?? post.effective_at;
+  const mine = post.eligible && !post.excused && post.requests.length > 0;
+  const done = mine && post.requests.every((r) => r.done);
+  const due = post.todo ? post.due : post.deadline;
+  // Someone who has nothing left to do is told only about a deadline that is still ahead.
+  const showDue = !done && !!due && (post.todo || Date.parse(due) > Date.now());
+  const asks =
+    !done && post.requests.length > 0 && (post.todo || !post.eligible);
+  const status = done || showDue || asks;
+  const collegeWide = post.audience_keys.includes("college");
+  const details = [
+    post.mandatory && <strong key="required">Required notification</strong>,
+    post.announcement_notice && (
+      <span key="kind">
+        {POST_KINDS[post.kind as keyof typeof POST_KINDS]}, effective{" "}
+        {dateLabel(post.effective_at)}
+      </span>
+    ),
+    post.reminder_of && <span key="reminder">Reminder</span>,
+    status && !collegeWide && <span key="audience">{post.audience}</span>,
+    showDate && (
+      <span key="date">
+        Posted <time dateTime={posted}>{dateLabel(posted)}</time>
+      </span>
+    ),
+    ...post.topics.map((topic) => (
+      <span className="badge" key={topic.id}>
+        {topic.label}
+      </span>
+    )),
+  ].filter(Boolean);
+  return (
+    <article
+      id={`notice-${post.revision_id}`}
+      className={`announcement-row${highlighted ? " highlighted" : ""}`}
+    >
+      <PostIcon name={post.icon} />
+      <div className="announcement-copy">
+        <a
+          className="post-title"
+          href={hrefOf(post)}
+          onClick={(event) => plainClick(event, open)}
+        >
+          {post.title}
+        </a>
+        <p className="announcement-excerpt">{excerpt(post)}</p>
+        {details.length > 0 && (
+          <p className="announcement-details">{details}</p>
+        )}
+      </div>
+      <div className="announcement-status">
+        {done ? (
+          <span className="ack-done">
+            <Check size={15} aria-hidden="true" /> Done
+          </span>
+        ) : showDue ? (
+          <Due at={due!} />
+        ) : asks ? (
+          <span className="ack-pending">Needs a response</span>
+        ) : (
+          <span>{post.audience}</span>
+        )}
+      </div>
+    </article>
+  );
+}

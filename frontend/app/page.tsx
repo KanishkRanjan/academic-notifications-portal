@@ -39,6 +39,13 @@ import { Dialog, LoadError, PageHeading } from "../components/interaction";
 import { filterUpdates, UpdateFilters } from "../components/update-filters";
 import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
+import {
+  AnnouncementKinds,
+  AnnouncementRow,
+  dayName,
+  NeedsResponse,
+} from "../components/announcements";
+import { PostIcon } from "../components/post-icon";
 import { PostBody } from "../components/post-body";
 import { Checklist, RequestBadge } from "../components/post-requests";
 import { PolicyCategories } from "../components/policy-categories";
@@ -429,7 +436,11 @@ export default function Portal() {
     view === "inbox"
       ? inbox
       : view === "general"
-        ? announcements
+        ? announcements.map((post) => {
+            // The inbox knows what this student still has to do, and by when.
+            const mine = inbox.find((p) => p.revision_id === post.revision_id);
+            return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
+          })
         : posts.filter(
             (post) =>
               post.kind === view &&
@@ -450,6 +461,14 @@ export default function Portal() {
         ...found.filter((post) => !post.todo && !post.reminded_at),
       ]
     : found;
+  const announcementType = view === "general" ? (params.get("type") ?? "") : "";
+  // The cards repeat rows of the full list, so a search or filter shows only the list.
+  const toAnswer =
+    view === "general" && filtered.length === feedPosts.length
+      ? feedPosts
+          .filter((post) => post.todo)
+          .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"))
+      : [];
   const groupByPostedDay =
     view === "general" &&
     !["oldest", "title"].includes(params.get("sort") ?? "");
@@ -854,10 +873,31 @@ export default function Portal() {
                   title={pageTitle}
                   help={FEED_HELP[view]}
                   actions={
-                    view === "policy" && <SavePolicyLibrary offline={offline} />
+                    view === "policy" ? (
+                      <SavePolicyLibrary offline={offline} />
+                    ) : view === "general" && feedPosts.length > 0 ? (
+                      <UpdateFilters
+                        posts={feedPosts}
+                        tree={readingTree}
+                        params={params}
+                        kind={view}
+                      />
+                    ) : null
                   }
                 />
               ) : null}
+              {view === "general" && (
+                <NeedsResponse
+                  posts={toAnswer}
+                  open={(post) =>
+                    openPost(
+                      post.id,
+                      post.announcement_notice ? post.revision_id : undefined,
+                      post.announcement_notice,
+                    )
+                  }
+                />
+              )}
               {view === "policy" &&
                 (policyCategoryId ? (
                   <a
@@ -891,20 +931,29 @@ export default function Portal() {
                         {filtered.length === 1 ? "policy" : "policies"}
                       </span>
                     </div>
+                  ) : view === "general" ? (
+                    <div className="section-heading announcement-heading">
+                      <h2 id="updates-heading">All announcements</h2>
+                      <AnnouncementKinds
+                        posts={feedPosts}
+                        selected={announcementType}
+                      />
+                    </div>
                   ) : (
                     <h2 id="updates-heading" className="visually-hidden">
                       {pageTitle}
                     </h2>
                   )}
-                  {(!policyCategoryId || feedPosts.length > 0) && (
-                    <UpdateFilters
-                      key={view}
-                      posts={feedPosts}
-                      tree={readingTree}
-                      params={params}
-                      kind={view}
-                    />
-                  )}
+                  {view !== "general" &&
+                    (!policyCategoryId || feedPosts.length > 0) && (
+                      <UpdateFilters
+                        key={view}
+                        posts={feedPosts}
+                        tree={readingTree}
+                        params={params}
+                        kind={view}
+                      />
+                    )}
                   {view !== "policy" &&
                     filtered.length > 0 &&
                     filtered.length < feedPosts.length && (
@@ -912,7 +961,11 @@ export default function Portal() {
                         {filtered.length} of {feedPosts.length} updates
                       </p>
                     )}
-                  <div className="feed-list">
+                  <div
+                    className={
+                      view === "general" ? "announcement-list" : "feed-list"
+                    }
+                  >
                     {filtered.map((post, index) => {
                       const postedDay = dateLabel(
                         post.published_at ?? post.effective_at,
@@ -925,8 +978,6 @@ export default function Portal() {
                             dateLabel(
                               previous.published_at ?? previous.effective_at,
                             ));
-                      const collegeWide =
-                        post.audience_keys.includes("college");
                       const group =
                         inboxOrder &&
                         filtered[0]?.todo &&
@@ -939,12 +990,13 @@ export default function Portal() {
                         <Fragment key={post.revision_id}>
                           {group && <h3 className="inbox-group">{group}</h3>}
                           {newDay && (
-                            <h3 className="notice-day">{postedDay}</h3>
+                            <h3 className="notice-day">
+                              {dayName(post.published_at ?? post.effective_at)}
+                            </h3>
                           )}
                           {view === "general" ? (
                             <AnnouncementRow
                               post={post}
-                              collegeWide={collegeWide}
                               highlighted={post.revision_id === focusNotice}
                               showDate={!groupByPostedDay}
                               open={() =>
@@ -1291,125 +1343,10 @@ function RoutedFormStudio({
   );
 }
 
-function AnnouncementRow({
-  post,
-  collegeWide,
-  highlighted,
-  showDate,
-  open,
-}: {
-  post: Post;
-  collegeWide?: boolean;
-  highlighted: boolean;
-  showDate: boolean;
-  open: () => void;
-}) {
-  const posted = post.published_at ?? post.effective_at;
-  const source = post.announcement_notice
-    ? `&revision=${post.revision_id}&source=notice`
-    : "";
-  return (
-    <article
-      id={`notice-${post.revision_id}`}
-      className={`post-card announcement-row${highlighted ? " highlighted" : ""}`}
-    >
-      <div className="post-content announcement-content">
-        <div className="announcement-copy">
-          {post.mandatory && (
-            <p className="announcement-required">Required notification</p>
-          )}
-          <div className="announcement-row-heading">
-            <a
-              className="post-title"
-              href={`/announcements?post=${post.id}${source}`}
-              onClick={(event) => {
-                if (
-                  event.ctrlKey ||
-                  event.metaKey ||
-                  event.shiftKey ||
-                  event.altKey
-                )
-                  return;
-                event.preventDefault();
-                open();
-              }}
-            >
-              {post.title}
-            </a>
-            {showDate && <time dateTime={posted}>{dateLabel(posted)}</time>}
-          </div>
-          <div className="post-foot announcement-byline">
-            <span>{post.author}</span>
-            {!collegeWide && <span>{post.audience}</span>}
-            <RequestBadge post={post} />
-          </div>
-          {(post.announcement_notice ||
-            post.reminder_of ||
-            post.topics.length > 0) && (
-            <div className="announcement-tags">
-              {post.announcement_notice && (
-                <span className={`badge ${post.kind}`}>
-                  {kindLabel[post.kind]}
-                </span>
-              )}
-              {post.reminder_of && <span className="badge">Reminder</span>}
-              {post.topics.map((topic) => (
-                <span className="badge" key={topic.id}>
-                  {topic.label}
-                </span>
-              ))}
-            </div>
-          )}
-          {post.summary.trim() !== post.title.trim() && (
-            <p className="announcement-summary">{post.summary}</p>
-          )}
-        </div>
-        {(post.deadline || post.announcement_notice) && (
-          <div className="announcement-dates">
-            {post.announcement_notice && (
-              <span>Effective {dateLabel(post.effective_at)}</span>
-            )}
-            {post.deadline && (
-              <span className="announcement-deadline">
-                <span>Deadline</span>
-                <time dateTime={post.deadline}>{moment(post.deadline)}</time>
-              </span>
-            )}
-          </div>
-        )}
-        {(post.action_url || post.reminder_of) && (
-          <div className="announcement-actions">
-            {post.action_url && (
-              <a href={post.action_url}>{post.action_label}</a>
-            )}
-            {post.reminder_of && (
-              <a href={`/announcements?post=${post.reminder_of}`}>
-                Original announcement
-              </a>
-            )}
-          </div>
-        )}
-      </div>
-    </article>
-  );
-}
-
 function PostCard({ post, open }: { post: Post; open: () => void }) {
-  const Icon =
-    post.kind === "policy"
-      ? ShieldCheck
-      : post.kind === "exam"
-        ? GraduationCap
-        : post.kind === "subject"
-          ? BookOpen
-          : post.kind === "general"
-            ? Megaphone
-            : CalendarDays;
   return (
     <article className="post-card">
-      <div className={`post-symbol ${post.kind}`}>
-        <Icon size={21} aria-hidden="true" />
-      </div>
+      <PostIcon name={post.icon} />
       <div className="post-content">
         <div className="post-meta">
           <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>

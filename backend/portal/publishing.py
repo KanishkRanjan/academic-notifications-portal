@@ -26,6 +26,13 @@ from .models import (
 
 
 NOTICE_KINDS = ("policy", "exam")
+KIND_ICONS = {
+    "general": Revision.Icon.ANNOUNCEMENT,
+    "subject": Revision.Icon.SUBJECT,
+    "exam": Revision.Icon.EXAM,
+    "policy": Revision.Icon.POLICY,
+    "timetable": Revision.Icon.CALENDAR,
+}
 
 
 def audience(scope, at=None):
@@ -94,6 +101,8 @@ def fingerprint(revision):
             "mandatory_reason",
         ]
     }
+    if revision.icon:
+        value["icon"] = revision.icon
     if revision.topics:
         value["topics"] = revision.topics
     if revision.action_url:
@@ -194,6 +203,9 @@ def write_revision(actor, data, item=None):
         raise ValidationError("An announcement action requires both a label and a URL.")
     if action_url:
         validate_links([action_url])
+    icon = data.get("icon") or ""
+    if icon and (kind != "general" or icon not in Revision.Icon.values):
+        raise ValidationError("Choose an icon from the list. Only announcements have their own icon.")
     reminder = data.get("reminder_of")
     if reminder and (
         kind != "general"
@@ -251,6 +263,7 @@ def write_revision(actor, data, item=None):
         **asks,
         links=list(dict.fromkeys(links)),
         topics=topics,
+        icon=icon,
         action_label=action_label,
         action_url=action_url,
         reminder_of=reminder,

@@ -217,6 +217,38 @@ class PortalTests(TestCase):
         self.assertEqual(entry["action_label"], original.action_label)
         self.assertEqual(entry["action_url"], original.action_url)
 
+    def test_an_announcement_keeps_the_icon_staff_chose(self):
+        staff = self.client_for(self.publisher)
+        payload = {
+            "audience": audience(self.area.pk),
+            "kind": "general",
+            "title": "Library hours",
+            "body": "Open from 9 to 5.",
+            "summary": "Break hours",
+        }
+
+        def save(**changes):
+            return staff.post("/api/posts", {**payload, **changes}, content_type="application/json")
+
+        for wrong in ["rocket", ["library"], {"library": 1}, 7]:
+            self.assertEqual(save(icon=wrong).status_code, 400, wrong)
+        self.assertEqual(save(kind="exam", icon="library").status_code, 400)
+
+        chosen, plain = save(icon="library").json(), save().json()
+        for saved in (chosen, plain):
+            publish = f"/api/revisions/{saved['revision_id']}/publish"
+            self.assertEqual(staff.post(publish, {}, content_type="application/json").status_code, 200)
+        shown = {
+            entry["revision_id"]: entry["icon"]
+            for entry in self.client_for().get("/api/public/announcements").json()
+        }
+        self.assertEqual(shown[chosen["revision_id"]], "library")
+        self.assertEqual(shown[plain["revision_id"]], "announcement")
+        # A post of another kind always uses the icon of its kind.
+        self.assertEqual(
+            self.client_for().get(f"/api/public/posts/{self.rev.item_id}").json()["icon"], "policy"
+        )
+
     def test_year_and_batch_announcements_use_scoped_permissions_and_recipients(self):
         batch = Membership.objects.get(student__user=self.student).batch
         batch_scope = Scope.objects.get(batch=batch)

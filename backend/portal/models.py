@@ -394,6 +394,30 @@ class ContentItem(models.Model):
 
 
 class Revision(models.Model):
+    class Icon(models.TextChoices):
+        """The picture beside an announcement. Drawn in frontend/components/post-icon.tsx."""
+
+        ANNOUNCEMENT = "announcement", "Announcement"
+        LAB = "lab", "Lab"
+        EXAM = "exam", "Exam"
+        POLICY = "policy", "Policy"
+        LIBRARY = "library", "Library"
+        SUBJECT = "subject", "Subject"
+        CALENDAR = "calendar", "Date or timetable"
+        HOLIDAY = "holiday", "Holiday"
+        SPORT = "sport", "Sports"
+        AWARD = "award", "Result or award"
+        TRANSPORT = "transport", "Transport"
+        FOOD = "food", "Food and mess"
+        HOSTEL = "hostel", "Hostel"
+        FEES = "fees", "Fees"
+        COMPUTER = "computer", "Computers and Wi-Fi"
+        HEALTH = "health", "Health"
+        EVENT = "event", "Event"
+        PLACEMENT = "placement", "Placement"
+        IMPORTANT = "important", "Important"
+        FORM = "form", "Form"
+
     item = models.ForeignKey(ContentItem, related_name="revisions", on_delete=models.PROTECT)
     number = models.PositiveIntegerField()
     title = models.CharField(max_length=200)
@@ -408,6 +432,8 @@ class Revision(models.Model):
     announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
     summary = models.CharField(max_length=500)
+    # Announcements only. Other posts, and announcements without a choice, use the icon of their kind.
+    icon = models.CharField(max_length=20, choices=Icon.choices, blank=True)
     state = models.CharField(
         max_length=12, choices=[(x, x) for x in ["draft", "review", "approved", "published"]], default="draft"
     )

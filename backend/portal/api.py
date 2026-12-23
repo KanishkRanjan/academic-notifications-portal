@@ -216,6 +216,7 @@ def _revision_row(revision, request, record, imported, versions):
         "title": revision.title,
         "body": revision.body,
         "summary": revision.summary,
+        "icon": revision.icon or publishing.KIND_ICONS[item.kind],
         "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,

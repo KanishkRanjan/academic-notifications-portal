@@ -12,6 +12,7 @@ import {
   workspaceSchema,
   type Detail,
   type Post,
+  type PostIconName,
   upload,
   type Session,
   type PortalForm,
@@ -22,6 +23,7 @@ import {
 import { AudiencePicker } from "./audience-picker";
 import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
+import { IconField, PostIcon, suggestIcon } from "./post-icon";
 import {
   asking,
   askingProblem,
@@ -222,6 +224,8 @@ export function Workspace({
   const [links, setLinks] = useState("");
   const [deadline, setDeadline] = useState("");
   const [includeAction, setIncludeAction] = useState(false);
+  // Empty until staff pick one. Until then the icon follows the title.
+  const [icon, setIcon] = useState<PostIconName | "">("");
   const [actionLabel, setActionLabel] = useState("");
   const [actionUrl, setActionUrl] = useState("");
   const itemId = editingPost?.id ?? null;
@@ -284,6 +288,7 @@ export function Workspace({
       editingPost?.title ??
         (reminder ? `Reminder: ${reminder.title}`.slice(0, 200) : ""),
     );
+    setIcon((editingPost ?? reminder)?.icon ?? "");
     setBody(editingPost?.body ?? "");
     setTopics((editingPost ?? reminder)?.topics.map((topic) => topic.id) ?? []);
     setDeadline(dateTimeInput((editingPost ?? reminder)?.deadline));
@@ -659,6 +664,7 @@ export function Workspace({
                   body,
                   summary,
                   kind,
+                  icon: kind === "general" ? icon || suggestIcon(title) : "",
                   topics: supportsContentCategories(kind)
                     ? topics.filter((id) =>
                         editorTopics.some((topic) => topic.id === id),
@@ -761,6 +767,14 @@ export function Workspace({
               maxLength={200}
             />
           </label>
+          {kind === "general" && (
+            <IconField
+              key={editorKey}
+              title={title}
+              value={icon}
+              onChange={setIcon}
+            />
+          )}
           <label className="field">
             Message
             <textarea
@@ -876,8 +890,15 @@ export function Workspace({
           {supportsContentCategories(kind) && title && summary && (
             <details className="workspace-post-preview">
               <summary>Preview announcement</summary>
-              <strong>{title}</strong>
-              <p>{summary}</p>
+              <div className="icon-now">
+                {kind === "general" && (
+                  <PostIcon name={icon || suggestIcon(title)} />
+                )}
+                <div>
+                  <strong>{title}</strong>
+                  <p>{summary}</p>
+                </div>
+              </div>
               {deadline && (
                 <p>Deadline {dateLabel(new Date(deadline).toISOString())}</p>
               )}

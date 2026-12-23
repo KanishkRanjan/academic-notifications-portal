@@ -29,7 +29,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 
 - Buttons, fields, dropdowns and pickers are 40px high, and 44px on phones. Controls in one row have the same height.
 - Words never split inside a button, tab, badge or table heading. Use `overflow-wrap: anywhere` only for text that people or files supply, such as names, links and addresses.
-- One main (blue) button per section.
+- One main (blue) button per section. In a row of cards, one per card.
 - In a list, what a row is stands on the left and its buttons on the far right. The buttons go below only when the name has too little room.
 - A result such as "14 students" goes in the summary above a button, not beside the button.
 - A setting that cannot be changed is shown ticked and disabled, with the reason beside it.
@@ -43,6 +43,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `PageHeading`: the title, one line of help and the page's actions. On phones the actions go below.
 - `SectionTabs`: one row that scrolls sideways and fades where more follows. Tabs inside a tab are filled instead of underlined.
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
+- `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
 - `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
@@ -60,6 +61,7 @@ Only the variables. Brown means late or required, red means an error or somethin
 
 - Add a text size, weight, breakpoint or colour that is not listed here.
 - Use the browser's own file button, checkbox or radio button, or a raw `toLocaleString()` date.
+- Put a pale square or circle behind an icon.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
 - Crowd everything to the left while the right side stays empty. Rows use the full width.
 - Show code words or setting names to students. Staff get plain words first; a setting name may follow in a closed "How to" part.

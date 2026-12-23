@@ -16,7 +16,7 @@ Authorized staff can import several batches from a roster with Year, Batch, Name
 ## Publishing and policies
 General, subject and exam announcements plus policies. Search, filters, latest notices on the overview, weekly class cards. Post text, safe links and attachments. Images inline; PDFs preview with PDF.js and fallback; Word/Excel download only. Private AWS S3 storage with separate authorization for public and private file responses. Validate size/type, quarantine and configurable scanning workflow; never mark unscanned files as scanned.
 
-The full announcement card opens the post. Each card exposes one keyboard focus stop, a visible focus outline, and a link to the post's stable URL.
+The full announcement card opens the post. Each card exposes one keyboard focus stop, a visible focus outline, and a link to the post's stable URL. The Announcements page starts with what the signed-in student still has to do, soonest first, then lists everything by day. Staff can give an announcement one of 20 icons; until they pick one, the icon follows the title. Other posts use the icon of their kind.
 
 Class cards come only from published timetables; they cannot be written as posts. The student page shows the week's classes for the student's current batch and lab, with the latest staff note above them. Publishing sends each changed batch a private notice, readable by its current members and by staff.
 
