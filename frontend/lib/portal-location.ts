@@ -57,9 +57,16 @@ export function updatePortalParams(
   updatePortalLocation(url, replace, backSteps);
 }
 
-export function returnToPortalList(fallback: string | URL) {
+const stepsBack = () => {
   const steps = window.history.state?.portalBackSteps;
-  if (Number.isSafeInteger(steps) && steps > 0) window.history.go(-steps);
+  return Number.isSafeInteger(steps) && steps > 0 ? (steps as number) : 0;
+};
+
+/** Whether this address was opened from a page of the portal that `returnToPortalList` returns to. */
+export const openedFromList = () => stepsBack() > 0;
+
+export function returnToPortalList(fallback: string | URL) {
+  if (openedFromList()) window.history.go(-stepsBack());
   else updatePortalLocation(fallback, true);
 }
 

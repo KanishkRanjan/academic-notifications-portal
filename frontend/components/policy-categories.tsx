@@ -111,6 +111,33 @@ export function categoryColours(categories: Categories) {
 export const inCategory = (post: Post, id: string) =>
   post.topics.some((topic) => topic.id === id);
 
+/** The first of the page's categories that a policy is in. */
+export const categoryOf = (post: Post, categories: Categories) =>
+  categories.find(({ id }) => inCategory(post, id));
+
+export function policyColours(post: Post, categories: Categories): Colour {
+  const category = categoryOf(post, categories);
+  return category
+    ? categoryColours(categories)[category.id]
+    : { tile: "#e4e9f2", mark: NO_CATEGORY };
+}
+
+/** The drawing on the tile of a policy's category. */
+export function PolicyArt({
+  post,
+  categories,
+}: {
+  post: Post;
+  categories: Categories;
+}) {
+  return (
+    <CategoryArt
+      id={categoryOf(post, categories)?.id ?? ""}
+      mark={policyColours(post, categories).mark}
+    />
+  );
+}
+
 /** A phone shows this many categories before it offers the rest. */
 const ON_PHONES = 6;
 

@@ -18,8 +18,10 @@ import { PageHeading } from "./interaction";
 import { SavePolicyLibrary } from "./offline-policies";
 import {
   categoryColours,
+  categoryOf,
   inCategory,
   NO_CATEGORY,
+  policyColours,
   PolicyTiles,
 } from "./policy-categories";
 import { filterUpdates } from "./update-filters";
@@ -75,25 +77,20 @@ function PolicyList({
 }
 
 /** The square and name of a policy's category, as on its heading. */
-function PolicyCategory({
+export function PolicyCategory({
   post,
   categories,
 }: {
   post: Post;
   categories: Session["announcement_topics"];
 }) {
-  const category = categories.find(({ id }) => inCategory(post, id));
   return (
     <span className="response-category">
       <span
         className="policy-mark"
-        style={{
-          background: category
-            ? categoryColours(categories)[category.id].mark
-            : NO_CATEGORY,
-        }}
+        style={{ background: policyColours(post, categories).mark }}
       />
-      {category?.label ?? "Other policies"}
+      {categoryOf(post, categories)?.label ?? "Other policies"}
     </span>
   );
 }
