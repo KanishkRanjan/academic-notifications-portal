@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, okSchema } from "../lib/api";
 import {
   addDays,
@@ -130,24 +131,13 @@ export function MySchedule() {
             Your classes ·{" "}
             {week === 0 ? "this week" : week === 1 ? "next week" : "last week"}
           </h2>
-          <div className="document-publish-actions">
-            <button
-              type="button"
-              className="button"
-              disabled={week <= -1}
-              onClick={() => setWeek(week - 1)}
-            >
-              Previous week
-            </button>
-            <button
-              type="button"
-              className="button"
-              disabled={week >= 1}
-              onClick={() => setWeek(week + 1)}
-            >
-              Next week
-            </button>
-          </div>
+          <Steps
+            unit="week"
+            today="This week"
+            back={week <= -1 ? undefined : () => setWeek(week - 1)}
+            reset={() => setWeek(0)}
+            next={week >= 1 ? undefined : () => setWeek(week + 1)}
+          />
         </div>
         <StaffNote note={data.classes.note} />
         {!data.classes.sessions.length ? (
@@ -160,6 +150,49 @@ export function MySchedule() {
           <ClassDays sessions={data.classes.sessions} />
         )}
       </section>
+    </div>
+  );
+}
+
+/** Go one week or day back or forward, or return to now. Leave out `back` or `next` at the end. */
+export function Steps({
+  unit,
+  today,
+  back,
+  reset,
+  next,
+}: {
+  unit: string;
+  today: string;
+  back?: () => void;
+  reset: () => void;
+  next?: () => void;
+}) {
+  return (
+    <div className="week-moves">
+      <button
+        type="button"
+        className="button icon-only"
+        aria-label={`Previous ${unit}`}
+        title={`Previous ${unit}`}
+        disabled={!back}
+        onClick={back}
+      >
+        <ChevronLeft size={18} aria-hidden="true" />
+      </button>
+      <button type="button" className="button" onClick={reset}>
+        {today}
+      </button>
+      <button
+        type="button"
+        className="button icon-only"
+        aria-label={`Next ${unit}`}
+        title={`Next ${unit}`}
+        disabled={!next}
+        onClick={next}
+      >
+        <ChevronRight size={18} aria-hidden="true" />
+      </button>
     </div>
   );
 }

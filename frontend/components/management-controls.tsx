@@ -42,6 +42,11 @@ export function ManagementControls({
       {data.scope_tree.length > 0 && (
         <section className="section-spaced">
           <h2>Area permission overrides</h2>
+          <p className="muted small">
+            Allow or deny single permissions in one place, for a role, a person
+            or everyone signed in. Overrides come after what their roles give
+            them.
+          </p>
           <div className="checker-controls">
             <ScopeSection
               tree={data.scope_tree}
@@ -49,6 +54,12 @@ export function ManagementControls({
               onChange={setPlace}
             />
           </div>
+          {!place.section && (
+            <p className="empty">
+              Choose a scope, such as a year, batch or subject, to see and
+              change its overrides.
+            </p>
+          )}
           {place.section && (
             <AreaControls
               key={`${place.scope}:${place.section}`}

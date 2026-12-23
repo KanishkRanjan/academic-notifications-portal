@@ -188,7 +188,7 @@ export function ScopeSection({
     <>
       <Picker
         label="Scope"
-        placeholder="Choose a year, batch or subject"
+        placeholder="Choose a scope"
         nodes={scopeNodes(tree)}
         selected={singleValue(value.scope)}
         onChange={([id]) => {

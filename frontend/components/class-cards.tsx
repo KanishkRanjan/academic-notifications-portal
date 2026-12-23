@@ -23,7 +23,7 @@ import {
   usePortalTab,
 } from "../lib/portal-location";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
-import { ClassDays, ClassItem, StaffNote } from "./my-schedule";
+import { ClassDays, ClassItem, StaffNote, Steps } from "./my-schedule";
 import { addTimetablePath, changeTimetable } from "./timetables";
 
 /** Loads a route, keeping nothing from the previous one so old classes never sit under a new heading. */
@@ -183,48 +183,47 @@ function BatchWeek({
                   year: "numeric",
                 })}
               </h2>
-              <Steps
-                unit="week"
-                today="This week"
-                back={() => go(addDays(week, -7))}
-                reset={() => go(thisWeek)}
-                next={() => go(addDays(week, 7))}
-              />
+              <div className="week-tools">
+                <Steps
+                  unit="week"
+                  today="This week"
+                  back={() => go(addDays(week, -7))}
+                  reset={() => go(thisWeek)}
+                  next={() => go(addDays(week, 7))}
+                />
+                {found?.can_write &&
+                  (timetable ? (
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => {
+                        setProblem("");
+                        changeTimetable(timetable.id).catch((err: unknown) =>
+                          setProblem(
+                            err instanceof Error
+                              ? err.message
+                              : "Could not open the timetable.",
+                          ),
+                        );
+                      }}
+                    >
+                      <Pencil size={16} aria-hidden="true" /> Change timetable
+                    </button>
+                  ) : (
+                    <a
+                      className="button primary"
+                      href={addTimetablePath(batch.id)}
+                      onClick={navigate}
+                    >
+                      <Plus size={16} aria-hidden="true" /> Add timetable
+                    </a>
+                  ))}
+              </div>
             </div>
             {problem && (
               <p className="notice" role="alert">
                 {problem}
               </p>
-            )}
-            {found?.can_write && (
-              <div className="document-publish-actions class-card-actions">
-                {timetable ? (
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => {
-                      setProblem("");
-                      changeTimetable(timetable.id).catch((err: unknown) =>
-                        setProblem(
-                          err instanceof Error
-                            ? err.message
-                            : "Could not open the timetable.",
-                        ),
-                      );
-                    }}
-                  >
-                    <Pencil size={16} aria-hidden="true" /> Change timetable
-                  </button>
-                ) : (
-                  <a
-                    className="button primary"
-                    href={addTimetablePath(batch.id)}
-                    onClick={navigate}
-                  >
-                    <Plus size={16} aria-hidden="true" /> Add timetable
-                  </a>
-                )}
-              </div>
             )}
             {found && <StaffNote note={found.note} />}
             {loaded.error ? (
@@ -253,34 +252,6 @@ function BatchWeek({
           </section>
         </>
       )}
-    </div>
-  );
-}
-
-function Steps({
-  unit,
-  today,
-  back,
-  reset,
-  next,
-}: {
-  unit: string;
-  today: string;
-  back: () => void;
-  reset: () => void;
-  next: () => void;
-}) {
-  return (
-    <div className="document-publish-actions week-moves">
-      <button type="button" className="button" onClick={back}>
-        Previous {unit}
-      </button>
-      <button type="button" className="button" onClick={reset}>
-        {today}
-      </button>
-      <button type="button" className="button" onClick={next}>
-        Next {unit}
-      </button>
     </div>
   );
 }
