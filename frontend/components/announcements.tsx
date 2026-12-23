@@ -82,13 +82,14 @@ export function dayName(
   });
 }
 
-export function Due({ at }: { at: string }) {
+export function Due({ at, closes }: { at: string; closes?: boolean }) {
   const late = Date.parse(at) < Date.now();
   return (
     <span className="announcement-due">
       <Clock size={15} aria-hidden="true" />
       <span>
-        {late ? "Was due" : "Due"} <time dateTime={at}>{moment(at)}</time>
+        {closes ? (late ? "Closed" : "Closes") : late ? "Was due" : "Due"}{" "}
+        <time dateTime={at}>{moment(at)}</time>
       </span>
     </span>
   );

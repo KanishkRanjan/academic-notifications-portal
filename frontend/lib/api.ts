@@ -226,7 +226,17 @@ export const pollSchema = z.object({
   deadline: z.string(),
   opened: z.boolean(),
   threshold: z.number(),
+  /** Whether this person is asked to vote. */
+  eligible: z.boolean(),
   voted: z.boolean(),
+  /** Only once this person voted or the poll closed. */
+  results: z
+    .object({
+      total: z.number(),
+      suppressed: z.boolean(),
+      counts: z.array(z.number()),
+    })
+    .nullable(),
 });
 export type Poll = z.infer<typeof pollSchema>;
 let csrf = "";

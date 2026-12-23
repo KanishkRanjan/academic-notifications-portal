@@ -78,7 +78,7 @@ Uploads use UUID storage names outside web roots. Public post files and private 
 
 ## Poll privacy
 
-Identified polls link an answer to a participation record. Anonymous-answer polls store participation and answers in separate tables without shared person IDs, tokens or timestamps. Anonymous answer-level records are not exported. Mode is set when opened and has no edit endpoint. Aggregates are withheld until the threshold is reached.
+Identified polls link an answer to a participation record. Anonymous-answer polls store participation and answers in separate tables without shared person IDs, tokens or timestamps. Anonymous answer-level records are not exported. Mode is set when opened and has no edit endpoint. Aggregates are withheld until the threshold is reached. `GET polls` gives a student the aggregate only after voting or once the poll closed, so earlier votes cannot sway theirs, and gives other staff the aggregate only with `poll.answers`.
 
 This is application-level separation. Database administrators, transaction observers and people monitoring a very small group may infer answers. It is not cryptographic anonymity. Keep request-body logging off, and do not add timestamps or transaction-level analytics that join participation to anonymous answers.
 

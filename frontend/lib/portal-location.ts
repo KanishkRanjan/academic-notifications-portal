@@ -57,6 +57,13 @@ export function updatePortalParams(
   updatePortalLocation(url, replace, backSteps);
 }
 
+/** Opens one item of a list, from its top. With `replace`, going back still leads to the list. */
+export function openItem(href: string, replace = false) {
+  updatePortalLocation(href, replace, replace ? undefined : 1);
+  document.querySelector("main")?.focus();
+  window.scrollTo(0, 0);
+}
+
 const stepsBack = () => {
   const steps = window.history.state?.portalBackSteps;
   return Number.isSafeInteger(steps) && steps > 0 ? (steps as number) : 0;

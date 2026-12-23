@@ -31,6 +31,7 @@ Other patterns:
 
 - **Categories to browse:** what needs a response first, in the colour and with the drawing of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
 - **Things to work through:** `/forms` starts the same way, shows every waiting item, then what was sent or closed. Nothing waiting shows the drawing and one line.
+- **Polls:** `/polls` is the same, but each open poll in the list has its own **Vote** button, so that it is clear that all of them can be opened, in any order. A poll opens on its own page, built like the page of one post: the choices, and beside them (at the bottom of a phone) what is chosen and the button. After voting, the results take the place of the choices, and **Next poll** leads on.
 - **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category or of the post's icon. The title has the whole width and the drawing stands beside the details. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
@@ -93,7 +94,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
 - `PostPage` and `Checklist`: one post, and what it asks of the reader.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
-- `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day. `FirstItem` and `PlainRow` are the coloured area and the rows, for any page.
+- `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day. `FirstItem` and `PlainRow` are the coloured area and the rows, for any page. Give a row an `action` when several things can be started.
 - `PostArt`: the drawing and colour that go with each of the 20 icons. A new icon needs both.
 - `PageDrawing`: the drawing that stands for a page, such as Forms.
 - `Steps`: previous, now and next for a week or a day.

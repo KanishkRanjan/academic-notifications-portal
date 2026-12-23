@@ -723,6 +723,45 @@ class PortalTests(TestCase):
         self.assertEqual(anonymous.choice, 1)
         self.assertTrue(polls.aggregate(Poll.objects.get(mode="anonymous"))["suppressed"])
 
+    def test_poll_results_stay_hidden_until_a_student_voted_or_the_poll_closed(self):
+        def listed(username, poll):
+            self.client.force_login(User.objects.get(username=username))
+            found = {p["id"]: p for p in self.client.get("/api/polls").json()}
+            return found[poll.pk]
+
+        identified = Poll.objects.get(mode="identified")
+        anonymous = Poll.objects.get(mode="anonymous")
+        before = listed("student", identified)
+        self.assertEqual((before["eligible"], before["voted"], before["results"]), (True, False, None))
+        polls.vote(self.student, identified, 1)
+        after = listed("student", identified)
+        self.assertEqual((after["voted"], after["results"]["counts"]), (True, [0, 1, 0]))
+        polls.vote(self.student, anonymous, 1)
+        few = listed("student", anonymous)["results"]
+        self.assertEqual((few["suppressed"], few["counts"]), (True, []))
+        # Another student sees them only when the poll is over.
+        other = identified.audience.exclude(pk=self.student.pk).first().username
+        self.assertIsNone(listed(other, identified)["results"])
+        identified.deadline = timezone.now() - timedelta(minutes=1)
+        identified.save()
+        self.assertEqual(listed(other, identified)["results"]["total"], 1)
+
+    def test_staff_who_manage_polls_need_the_answers_permission_for_results(self):
+        poll = Poll.objects.get(mode="identified")
+        polls.vote(self.student, poll, 1)
+        self.client.force_login(self.owner)
+        found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
+        self.assertEqual((found["eligible"], found["results"]["total"]), (False, 1))
+        real = access.resolve
+
+        def without_answers(user, area, *args, **kwargs):
+            found = real(user, area, *args, **kwargs)
+            return {**found, "permissions": set(found["permissions"]) - {"poll.answers"}}
+
+        with patch("portal.api.access.resolve", side_effect=without_answers):
+            found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
+        self.assertIsNone(found["results"])
+
     def test_poll_eligibility_and_invalid_choice(self):
         poll = Poll.objects.get(mode="anonymous")
         with self.assertRaises(ValidationError):
