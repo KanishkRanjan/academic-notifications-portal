@@ -3320,33 +3320,157 @@ pre {
   opacity: 0;
   pointer-events: none;
 }
+.phone-only,
+.search-toggle {
+  display: none;
+}
+/* On a phone, search and filters are icons beside the title, what is left to do is a row to swipe,
+   and every announcement uses the full width. */
 @media (max-width: 600px) {
-  .announcement-kinds button {
+  .wide-only,
+  .page-heading:has(> * > .updates-toolbar) p,
+  .page-heading .updates-sort,
+  .page-heading .filters-label,
+  .page-heading .search-box:not(.in-use),
+  .announcement-list .notice-day {
+    display: none;
+  }
+  .phone-only {
+    display: revert;
+  }
+  .field.phone-only {
+    display: grid;
+    margin-bottom: 16px;
+  }
+  .page-heading:has(> * > .updates-toolbar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 12px 0;
+    margin-bottom: 24px;
+  }
+  .page-heading:has(> * > .updates-toolbar) h1 {
+    /* One word that must fit beside two icons on the narrowest phones. */
+    font-size: clamp(var(--text-20), 7.4vw, var(--text-28));
+  }
+  .page-heading-actions:has(> .updates-toolbar),
+  .page-heading .updates-toolbar {
+    display: contents;
+  }
+  .page-heading .search-toggle,
+  .page-heading .filters-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 44px;
     min-height: 44px;
+    padding: 0 8px;
+    border: 0;
+    color: var(--ink);
+  }
+  .page-heading .filters-button {
+    margin-right: -8px;
+  }
+  .page-heading .filters-button svg {
+    width: 20px;
+    height: 20px;
+  }
+  .page-heading .search-box.in-use {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .response-section {
+    margin-bottom: 32px;
   }
   .response-section .section-heading {
-    gap: 4px 16px;
+    margin-bottom: 16px;
   }
   .response-cards {
+    display: flex;
     gap: 12px;
+    margin-inline: -16px;
+    padding-inline: 16px;
+    overflow-x: auto;
+    scroll-padding-inline: 16px;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+  .response-cards li {
+    flex: 0 0 86%;
+    gap: 12px;
+    border: 0;
+    background: var(--brand-0);
+    scroll-snap-align: start;
+  }
+  .response-cards li:only-child {
+    flex-basis: 100%;
+  }
+  .response-card-top {
+    justify-content: flex-start;
+  }
+  .response-cards h3 {
+    font-size: var(--text-18);
   }
   .response-cards p {
     display: none;
   }
-  .response-cards .button {
-    margin-top: 4px;
+  .announcement-heading {
+    margin-bottom: 8px;
+  }
+  .announcement-kinds {
+    max-width: none;
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+  .announcement-kinds button {
+    min-height: 44px;
   }
   .announcement-row {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 8px 12px;
+    margin-inline: -16px;
+    padding: 24px 16px;
+    border-radius: 0;
   }
-  .announcement-excerpt {
-    white-space: normal;
+  .announcement-row + .announcement-row,
+  .announcement-row + .notice-day + .announcement-row {
+    border-top: 1px solid var(--line);
+  }
+  .announcement-row .post-title::after {
+    border-radius: 0;
+  }
+  .announcement-row .post-icon {
+    width: 24px;
+    height: 24px;
+  }
+  .announcement-when {
+    color: var(--muted);
+    font-size: var(--text-14);
   }
   .announcement-status {
-    grid-column: 2;
+    grid-column: 3;
+    grid-row: 1;
     max-width: 100%;
     text-align: left;
+  }
+  .announcement-copy {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 8px;
+  }
+  .announcement-row .post-title {
+    font-size: var(--text-18);
+  }
+  .announcement-excerpt {
+    display: -webkit-box;
+    font-size: var(--text-16);
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .announcement-details {
+    margin-top: 0;
   }
 }
 .workspace-post-preview {

@@ -59,7 +59,7 @@ function nextStep(post: Post) {
   }
 }
 
-export function dayName(value: string) {
+export function dayName(value: string, length: "long" | "short" = "long") {
   const day = new Date(value);
   const today = new Date();
   const yesterday = new Date();
@@ -67,9 +67,9 @@ export function dayName(value: string) {
   if (day.toDateString() === today.toDateString()) return "Today";
   if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
   return day.toLocaleDateString("en-IN", {
-    weekday: "long",
+    weekday: length,
     day: "numeric",
-    month: "long",
+    month: length,
     ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
   });
 }
@@ -98,9 +98,15 @@ export function NeedsResponse({
   return (
     <section className="response-section" aria-labelledby="response-heading">
       <div className="section-heading">
-        <h2 id="response-heading">Needs your response</h2>
+        <h2 id="response-heading">
+          <span className="wide-only">Needs your response</span>
+          <span className="phone-only">To do</span>
+        </h2>
         {posts.length > CARDS && (
-          <a href="/inbox">See all {posts.length} in your inbox</a>
+          <a href="/inbox" aria-label={`See all ${posts.length} in your inbox`}>
+            See all {posts.length}
+            <span className="wide-only"> in your inbox</span>
+          </a>
         )}
       </div>
       <ul className="response-cards">
@@ -194,7 +200,7 @@ export function AnnouncementRow({
     post.reminder_of && <span key="reminder">Reminder</span>,
     status && !collegeWide && <span key="audience">{post.audience}</span>,
     showDate && (
-      <span key="date">
+      <span className="wide-only" key="date">
         Posted <time dateTime={posted}>{dateLabel(posted)}</time>
       </span>
     ),
@@ -210,6 +216,9 @@ export function AnnouncementRow({
       className={`announcement-row${highlighted ? " highlighted" : ""}`}
     >
       <PostIcon name={post.icon} />
+      <time className="announcement-when phone-only" dateTime={posted}>
+        {dayName(posted, "short")}
+      </time>
       <div className="announcement-copy">
         <a
           className="post-title"
@@ -233,7 +242,9 @@ export function AnnouncementRow({
         ) : asks ? (
           <span className="ack-pending">Needs a response</span>
         ) : (
-          <span>{post.audience}</span>
+          <span className={collegeWide ? "wide-only" : ""}>
+            {post.audience}
+          </span>
         )}
       </div>
     </article>
