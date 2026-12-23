@@ -49,22 +49,27 @@ export function FirstItem({
   );
 }
 
-/** One of the others: its name, a detail below it, and its date or state on the right edge. */
+/**
+ * One of the others: its name, a detail below it, and its date or state on the right edge. With an
+ * `action` that button is on the right, and the date goes below the detail.
+ */
 export function PlainRow({
   title,
   detail,
   state,
+  action,
   href,
   open,
 }: {
   title: string;
   detail: ReactNode;
   state: ReactNode;
+  action?: string;
   href: string;
   open: () => void;
 }) {
   return (
-    <article className="plain-row">
+    <article className={`plain-row${action ? " has-action" : ""}`}>
       <a
         className="post-title"
         href={href}
@@ -74,6 +79,16 @@ export function PlainRow({
       </a>
       <p>{detail}</p>
       <div className="plain-state">{state}</div>
+      {action && (
+        <a
+          className="button"
+          href={href}
+          aria-label={`${action}: ${title}`}
+          onClick={(event) => plainClick(event, open)}
+        >
+          {action}
+        </a>
+      )}
     </article>
   );
 }

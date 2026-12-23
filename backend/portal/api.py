@@ -336,7 +336,14 @@ def _form_row(version, submission):
     }
 
 
-def poll_data(poll, user):
+def poll_data(poll, user, eligible):
+    voted = Participation.objects.filter(poll=poll, user=user).exists()
+    # Seeing how others voted first could sway a vote.
+    shown = (
+        voted or poll.deadline <= timezone.now()
+        if eligible
+        else "poll.answers" in access.resolve(user, poll.area)["permissions"]
+    )
     return {
         "id": poll.pk,
         "title": poll.title,
@@ -348,7 +355,9 @@ def poll_data(poll, user):
         "deadline": poll.deadline.isoformat(),
         "opened": poll.opened,
         "threshold": poll.threshold,
-        "voted": Participation.objects.filter(poll=poll, user=user).exists(),
+        "eligible": eligible,
+        "voted": voted,
+        "results": polls.aggregate(poll) if shown else None,
     }
 
 
@@ -866,12 +875,12 @@ def handle(request, route):
             upload = files.store(request.user, request.FILES["file"], form_version=version)
             return Response({"id": str(upload.pk), "scan": upload.scan})
     if route == "polls" and method == "GET":
+        asked = set(Poll.objects.filter(opened=True, audience=request.user.pk).values_list("pk", flat=True))
         return Response(
             [
-                poll_data(p, request.user)
+                poll_data(p, request.user, p.pk in asked)
                 for p in Poll.objects.filter(opened=True).select_related("area__scope")
-                if p.audience.filter(pk=request.user.pk).exists()
-                or "poll.manage" in access.resolve(request.user, p.area)["permissions"]
+                if p.pk in asked or "poll.manage" in access.resolve(request.user, p.area)["permissions"]
             ]
         )
     if route == "polls" and method == "POST":
@@ -909,10 +918,6 @@ def handle(request, route):
         if parts[2] == "vote" and method == "POST":
             polls.vote(request.user, poll, data.get("choice"))
             return Response({"ok": True})
-        if parts[2] == "results" and method == "GET":
-            if not poll.audience.filter(pk=request.user.pk).exists():
-                access.require(request.user, "poll.answers", poll.area)
-            return Response(polls.aggregate(poll))
     if route == "management" and method == "GET":
         found = management_views.overview(request.user)
         return Response(

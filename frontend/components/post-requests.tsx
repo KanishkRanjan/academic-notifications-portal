@@ -606,7 +606,7 @@ export function Checklist({
           href={
             r.kind === "form"
               ? `/forms?version=${r.target}`
-              : `/polls#poll-${r.target}`
+              : `/polls?poll=${r.target}`
           }
         >
           {r.kind === "form" ? "Open the form" : "Open the poll"}

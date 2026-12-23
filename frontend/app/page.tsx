@@ -14,7 +14,6 @@ import {
   Bell,
   BookOpen,
   CalendarDays,
-  Check,
   ChevronRight,
   FileText,
   GraduationCap,
@@ -43,7 +42,6 @@ import {
 } from "../components/update-filters";
 import { Examinations } from "../components/examinations";
 import { SubjectFilter, subjectFeed } from "../components/subject-updates";
-import { AudiencePicker } from "../components/audience-picker";
 import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import {
   AnnouncementKinds,
@@ -83,6 +81,7 @@ import {
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
 import { FormList } from "../components/form-list";
+import { Polls } from "../components/polls";
 import { Workspace, Preferences } from "../components/manage";
 import { SignedOut } from "../components/signed-out";
 import { RolesManager } from "../components/roles";
@@ -1135,36 +1134,15 @@ export default function Portal() {
                   </>
                 ))}
               {view === "polls" && (
-                <>
-                  <PageHeading
-                    title="Polls"
-                    help="Each poll tells you how your answer is recorded."
-                  />
-                  {can("poll.manage") && (
-                    <PollCreator
-                      session={session}
-                      created={() => void refresh()}
-                    />
-                  )}
-                  <h2 className="visually-hidden">Your polls</h2>
-                  <div className="poll-grid">
-                    {polls.map((p) => (
-                      <PollCard
-                        key={p.id}
-                        poll={p}
-                        changed={() => void refresh()}
-                      />
-                    ))}
-                  </div>
-                  {personalFailed}
-                  {personal === "ready" && !polls.length && (
-                    <div className="empty">
-                      <Vote />
-                      <h3>No polls for you right now</h3>
-                      <p>Polls your college sends you appear here.</p>
-                    </div>
-                  )}
-                </>
+                <Polls
+                  polls={polls}
+                  chosen={routeId(params, "poll")}
+                  ready={personal === "ready"}
+                  failed={personalFailed}
+                  offline={offline}
+                  manage={can("poll.manage")}
+                  changed={refresh}
+                />
               )}
               {view === "workspace" && session && (
                 <Workspace
@@ -1499,218 +1477,5 @@ function LoginDialog({
         signing in.
       </p>
     </Dialog>
-  );
-}
-const hasPassed = (deadline: string) => new Date(deadline) <= new Date();
-function PollCard({ poll, changed }: { poll: Poll; changed: () => void }) {
-  const [choice, setChoice] = useState<number | null>(null);
-  const [message, setMessage] = useState("");
-  const [results, setResults] = useState<{
-    total: number;
-    suppressed: boolean;
-    counts: number[];
-  } | null>(null);
-  const closed = hasPassed(poll.deadline);
-  const card = useRef<HTMLElement>(null);
-  // A post that asks for this poll links straight to it.
-  useEffect(() => {
-    if (window.location.hash !== `#poll-${poll.id}`) return;
-    card.current?.scrollIntoView({ block: "center" });
-    card.current?.focus({ preventScroll: true });
-  }, [poll.id]);
-  return (
-    <article
-      className="panel poll-card"
-      id={`poll-${poll.id}`}
-      tabIndex={-1}
-      ref={card}
-    >
-      <div className="post-meta">
-        <span
-          className={`badge ${poll.mode === "anonymous" ? "purple" : "green"}`}
-        >
-          {poll.mode === "anonymous"
-            ? "Anonymous answers"
-            : "Identified answers"}
-        </span>
-        <span>
-          {closed ? "Closed" : "Closes"} {dateLabel(poll.deadline)}
-        </span>
-      </div>
-      <h3>{poll.title}</h3>
-      <p className="muted small">
-        {poll.mode === "anonymous"
-          ? "Staff can see who participated, but answers are stored separately. Small-group results are withheld."
-          : "Your identity and selected answer are recorded."}
-      </p>
-      {poll.options.map((option, i) => (
-        <label
-          className={`poll-option ${choice === i ? "chosen" : ""}`}
-          key={option}
-        >
-          <input
-            type="radio"
-            name={`poll-${poll.id}`}
-            checked={choice === i}
-            disabled={poll.voted || closed}
-            onChange={() => setChoice(i)}
-          />
-          <span>{option}</span>
-          {results && !results.suppressed && <b>{results.counts[i] ?? 0}</b>}
-        </label>
-      ))}
-      <div className="poll-footer">
-        <button
-          className="button primary"
-          disabled={poll.voted || closed || choice === null}
-          onClick={async () => {
-            try {
-              await api(`polls/${poll.id}/vote`, okSchema, { choice });
-              setMessage("Your vote is recorded.");
-              changed();
-            } catch (e) {
-              setMessage(e instanceof Error ? e.message : "Vote failed.");
-            }
-          }}
-        >
-          {poll.voted ? (
-            <>
-              <Check size={15} />
-              Voted
-            </>
-          ) : closed ? (
-            "Poll closed"
-          ) : (
-            "Submit vote"
-          )}
-        </button>
-        <button
-          className="text-button"
-          onClick={async () => {
-            try {
-              setResults(
-                await api(
-                  `polls/${poll.id}/results`,
-                  z.object({
-                    total: z.number(),
-                    suppressed: z.boolean(),
-                    counts: z.array(z.number()),
-                  }),
-                ),
-              );
-            } catch (e) {
-              setMessage(
-                e instanceof Error ? e.message : "Unable to load results.",
-              );
-            }
-          }}
-        >
-          View results
-        </button>
-      </div>
-      {results && (
-        <p className="notice">
-          {results.suppressed
-            ? `Results withheld until ${poll.threshold} students participate.`
-            : `${results.total} votes recorded.`}
-        </p>
-      )}
-      {message && (
-        <p role="status" className="notice">
-          {message}
-        </p>
-      )}
-    </article>
-  );
-}
-function PollCreator({
-  session,
-  created,
-}: {
-  session: Session | null;
-  created: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [options, setOptions] = useState("");
-  const [mode, setMode] = useState("identified");
-  const [audience, setAudience] = useState<string[]>([]);
-  const [deadline, setDeadline] = useState("");
-  const [message, setMessage] = useState("");
-  return (
-    <div className="poll-creator">
-      <button className="button" onClick={() => setOpen((v) => !v)}>
-        <Plus size={17} />
-        Create a poll
-      </button>
-      {open && (
-        <form
-          className="panel editor"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await api("polls", z.object({ id: z.number() }), {
-                title,
-                options: options.split("\n"),
-                mode,
-                audience,
-                deadline: new Date(deadline).toISOString(),
-              });
-              setOpen(false);
-              created();
-            } catch (e) {
-              setMessage(e instanceof Error ? e.message : "Create failed.");
-            }
-          }}
-        >
-          <label className="field">
-            Question
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              required
-            />
-          </label>
-          <label className="field">
-            Options, one per line
-            <textarea
-              value={options}
-              onChange={(e) => setOptions(e.target.value)}
-              required
-            />
-          </label>
-          <label className="field">
-            Answer privacy
-            <select value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="identified">Identified answers</option>
-              <option value="anonymous">
-                Anonymous answers, participation tracked
-              </option>
-            </select>
-          </label>
-          <AudiencePicker kind="poll" value={audience} onChange={setAudience} />
-          <label className="field">
-            Closes at
-            <input
-              type="datetime-local"
-              value={deadline}
-              onChange={(e) => setDeadline(e.target.value)}
-              onInput={(e) => setDeadline(e.currentTarget.value)}
-              required
-            />
-          </label>
-          <p className="notice">
-            Privacy mode is locked when the poll opens. Students will see the
-            chosen mode before voting.
-          </p>
-          <button className="button primary">Open poll</button>
-          {message && (
-            <p role="alert" className="error">
-              {message}
-            </p>
-          )}
-        </form>
-      )}
-    </div>
   );
 }

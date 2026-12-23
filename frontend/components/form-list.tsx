@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Check } from "lucide-react";
 import type { PortalForm } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
-import { updatePortalLocation } from "../lib/portal-location";
+import { openItem } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { dayName, Due } from "./announcements";
 import { FirstItem, PlainRow, restTitle } from "./first-item";
@@ -10,7 +10,7 @@ import { PageDrawing } from "./signed-out";
 
 const hrefOf = (form: PortalForm) =>
   `${portalPaths.forms}?version=${form.version_id}`;
-const open = (form: PortalForm) => updatePortalLocation(hrefOf(form), false, 1);
+const open = (form: PortalForm) => openItem(hrefOf(form));
 const time = (value: string | null) => (value ? Date.parse(value) : 0);
 const closed = (form: PortalForm) => time(form.deadline) <= Date.now();
 
@@ -119,9 +119,7 @@ export function FormList({ forms }: { forms: PortalForm[] }) {
         )
       )}
       <Rows
-        title={
-          rest.length === 1 ? "Then this one" : `Then these ${rest.length}`
-        }
+        title={restTitle(rest.length)}
         forms={rest}
         detail={size}
         state={(form) => <Due at={form.deadline} />}

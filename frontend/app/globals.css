@@ -381,7 +381,8 @@ main {
   margin: auto;
   --page-side: 40px;
   --page-top: 40px;
-  padding: var(--page-top) var(--page-side) 64px;
+  --page-bottom: 64px;
+  padding: var(--page-top) var(--page-side) var(--page-bottom);
   min-height: calc(100vh - 140px);
   outline: none;
 }
@@ -1140,6 +1141,7 @@ main {
   }
   .post-heading .announcement-due {
     grid-row: 4;
+    font-size: var(--text-14);
     justify-self: start;
   }
   .post-about {
@@ -1204,11 +1206,13 @@ main {
     order: 1;
     margin: auto calc(-1 * var(--page-side)) 0;
     padding: 12px var(--page-side) calc(16px + env(safe-area-inset-bottom, 0px));
-    border-width: 1px 0 0;
     border-style: solid;
     border-color: var(--brand-200);
     border-radius: 0;
     background: var(--brand-0);
+  }
+  .answer.answer-bar {
+    border-width: 1px 0 0;
   }
   .answer-bar .answer-heading {
     display: grid;
@@ -1224,8 +1228,18 @@ main {
   .answer-bar .error {
     grid-column: 1 / -1;
   }
-  main:has(.answer-bar) {
-    padding-bottom: 0;
+  /* The bar meets the footer, without the space that ends other pages. */
+  .post-page:has(.answer-bar) {
+    margin-bottom: calc(-1 * var(--page-bottom));
+  }
+  .post-text:has(.poll-choices) {
+    padding-bottom: 16px;
+  }
+}
+/* On the smallest phones a deadline stays on one line. */
+@container (max-width: 300px) {
+  .post-art svg {
+    width: 80px;
   }
 }
 .prose {
@@ -1586,54 +1600,78 @@ main {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
-.poll-grid {
+.poll-choices {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: 24px;
-}
-.poll-card {
-  display: flex;
-  flex-direction: column;
-}
-.poll-card h3 {
-  margin: 8px 0;
-  font-size: var(--text-18);
-}
-.poll-card .muted {
-  margin-bottom: 16px;
-}
-.poll-option {
-  display: flex;
   gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.poll-choices label,
+.poll-options li {
+  display: flex;
   align-items: center;
+  gap: 12px;
+  min-height: 48px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px;
-  font-size: var(--text-14);
-  margin: 0 0 8px;
+  border-radius: var(--control-radius);
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
 }
-.poll-option.chosen {
-  border-color: var(--brand-200);
-  background: var(--brand-0);
+.poll-choices label {
+  cursor: pointer;
 }
-.poll-option span {
+.poll-choices label:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 550;
+}
+.poll-choices span {
   min-width: 0;
 }
-.poll-option b {
-  margin-left: auto;
-  flex-shrink: 0;
-  color: var(--muted);
+.poll-options,
+.poll-results ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.poll-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: auto;
-  padding-top: 16px;
+.poll-results h2 {
+  margin-bottom: 16px;
+  font-size: var(--text-18);
+}
+.poll-results ul {
+  gap: 20px;
+}
+.poll-results li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  overflow-wrap: anywhere;
+}
+.poll-bar {
+  grid-column: 1 / -1;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--neutral-200);
+}
+.poll-bar > span {
+  display: block;
+  height: 100%;
+  background: #a47ae5;
+}
+/* A long choice keeps the bar at the bottom of a phone low. */
+.poll-chosen {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .poll-creator {
-  margin-bottom: 24px;
+  margin-bottom: 32px;
 }
 .editor {
   display: flex;
@@ -2038,7 +2076,7 @@ pre {
   main {
     --page-side: 24px;
     --page-top: 32px;
-    padding-bottom: 48px;
+    --page-bottom: 48px;
   }
   .topbar,
   .main-footer {
@@ -2108,7 +2146,6 @@ pre {
     display: none;
   }
   .content-grid,
-  .poll-grid,
   .form-meta,
   .two-columns {
     grid-template-columns: minmax(0, 1fr);
@@ -2124,7 +2161,7 @@ pre {
   main {
     --page-side: 16px;
     --page-top: 24px;
-    padding-bottom: 48px;
+    --page-bottom: 48px;
   }
   .topbar,
   .main-footer {
@@ -3483,6 +3520,19 @@ pre {
   grid-area: 1 / 2 / 3;
   text-align: right;
 }
+.plain-row.has-action .plain-state {
+  grid-area: 3 / 1;
+  text-align: left;
+}
+.plain-row .button {
+  grid-area: 1 / 2 / 4;
+  border-color: transparent;
+  background: var(--brand-0);
+  color: var(--brand-700);
+}
+.plain-row .button:hover {
+  border-color: var(--brand-200);
+}
 .plain-state .ack-done {
   display: inline-flex;
   align-items: center;
@@ -3516,7 +3566,7 @@ pre {
     width: 112px;
   }
   /* The name has the whole line, so it stays in one piece. */
-  .plain-row .post-title {
+  .plain-row:not(.has-action) .post-title {
     grid-column: 1 / -1;
   }
   .plain-state {

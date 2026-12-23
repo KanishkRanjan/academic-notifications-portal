@@ -310,7 +310,7 @@ const TODO: Record<RequestKind, string> = {
 const TASKS = {
   post: { button: "Open", href: (id: number) => `/?post=${id}` },
   form: { button: "Fill in", href: (id: number) => `/forms?version=${id}` },
-  poll: { button: "Answer", href: (id: number) => `/polls#poll-${id}` },
+  poll: { button: "Answer", href: (id: number) => `/polls?poll=${id}` },
 } satisfies Record<
   HomeTask["type"],
   { button: string; href: (id: number) => string }
