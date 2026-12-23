@@ -1356,6 +1356,21 @@ export function Workspace({
     </section>
   );
 }
+const preferencesSchema = z.array(
+  z.object({ category_id: z.number(), inbox: z.boolean(), email: z.boolean() }),
+);
+const DELIVERY = [
+  { label: "Inbox and email", inbox: true, email: true },
+  { label: "Inbox only", inbox: true, email: false },
+  { label: "Off", inbox: false, email: false },
+];
+const CATEGORY_ICONS: Record<string, PostIconName> = {
+  Academics: "subject",
+  Policies: "policy",
+};
+const categoryIcon = (name: string) =>
+  CATEGORY_ICONS[name] ?? suggestIcon(name);
+
 export function Preferences({
   session,
   changePassword,
@@ -1363,95 +1378,128 @@ export function Preferences({
   session: Session;
   changePassword: () => void;
 }) {
-  const schema = z.array(
-    z.object({
-      category_id: z.number(),
-      inbox: z.boolean(),
-      email: z.boolean(),
-    }),
+  const [preferences, setPreferences] = useState<z.infer<
+    typeof preferencesSchema
+  > | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const staff = session.user?.category === "management";
+  const always = session.categories.filter(
+    (category) => category.notification_rule === "forced",
   );
-  const [preferences, setPreferences] = useState<z.infer<typeof schema>>([]);
-  const [message, setMessage] = useState("");
   useEffect(() => {
-    void api("preferences", schema)
+    void api("preferences", preferencesSchema)
       .then(setPreferences)
-      .catch((e) => setMessage(errorText(e)));
+      .catch((e) => setError(errorText(e)));
   }, []);
-  async function update(id: number, key: "inbox" | "email", value: boolean) {
-    const current = preferences.find((p) => p.category_id === id) ?? {
-      category_id: id,
-      inbox: true,
-      email: true,
-    };
-    const next = { ...current, [key]: value };
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 2500);
+    return () => clearTimeout(timer);
+  }, [saved]);
+  async function choose(id: number, inbox: boolean, email: boolean) {
+    const next = { category_id: id, inbox, email };
+    setSaved(false);
+    setError("");
     try {
       await api("preferences", okSchema, next);
-      setPreferences((v) => [...v.filter((p) => p.category_id !== id), next]);
-      setMessage("Preferences saved.");
+      setPreferences((all) => [
+        ...(all ?? []).filter((p) => p.category_id !== id),
+        next,
+      ]);
+      setSaved(true);
     } catch (e) {
-      setMessage(errorText(e));
+      setError(errorText(e));
     }
   }
   return (
     <section>
       <PageHeading
         title="Preferences"
-        help="Choose where optional notifications reach you. Required ones always reach your inbox and email."
+        help="Choose how much you want to hear about each one."
         actions={
-          <button className="button" onClick={changePassword}>
-            Change password
-          </button>
+          <span role="status" className="preference-saved">
+            {saved && "Saved"}
+          </span>
         }
       />
-      <div className="panel">
-        <div className="preference-row preference-header">
-          <strong>Category</strong>
-          <span>Inbox</span>
-          <span>Email</span>
-        </div>
-        {session.categories.map((cat) => {
-          const always = cat.notification_rule === "forced";
-          const pref = (!always &&
-            preferences.find((p) => p.category_id === cat.id)) || {
-            inbox: true,
-            email: true,
-          };
-          return (
-            <div className="preference-row" key={cat.id}>
-              <div>
-                <strong>{cat.name}</strong>
-                {always && (
-                  <small className="muted">
-                    Always sent to your inbox and email
-                  </small>
-                )}
-              </div>
-              {(["inbox", "email"] as const).map((key) => (
-                <label key={key}>
-                  <input
-                    aria-label={`${cat.name} ${key}`}
-                    type="checkbox"
-                    checked={pref[key]}
-                    disabled={always}
-                    onChange={(e) => void update(cat.id, key, e.target.checked)}
-                  />
-                </label>
-              ))}
-            </div>
-          );
-        })}
-      </div>
-      {session.user?.category === "management" && (
-        <p className="fine-print">
-          {session.integrations.email.startsWith("local")
-            ? "Email is off on this portal: messages are saved to a folder instead of being sent."
-            : "Email is on. Check that a test message arrives before you rely on it."}
+      {error && (
+        <p role="alert" className="error">
+          {error}
         </p>
       )}
-      {message && (
-        <p role="status" className="preference-saved">
-          {message}
-        </p>
+      {preferences && (
+        <>
+          <div className="preference-list">
+            {session.categories
+              .filter((category) => !always.includes(category))
+              .map(({ id, name }) => {
+                const current = preferences.find(
+                  (p) => p.category_id === id,
+                ) ?? { inbox: true, email: true };
+                return (
+                  <div className="preference-row" key={id}>
+                    <strong>
+                      <PostIcon name={categoryIcon(name)} size={26} />
+                      {name}
+                    </strong>
+                    <div
+                      className="preference-choice"
+                      role="radiogroup"
+                      aria-label={name}
+                    >
+                      {DELIVERY.map(({ label, inbox, email }) => (
+                        <label key={label}>
+                          <input
+                            type="radio"
+                            name={`preference-${id}`}
+                            checked={
+                              current.inbox === inbox && current.email === email
+                            }
+                            onChange={() => void choose(id, inbox, email)}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+          <div className="preference-always">
+            <PostIcon
+              name={always[0] ? categoryIcon(always[0].name) : "important"}
+              size={24}
+            />
+            <div>
+              <strong>
+                Always sent to you:{" "}
+                {always.length
+                  ? always.map((category) => category.name).join(", ")
+                  : "required notices"}
+              </strong>
+              <p>
+                {always.length > 0 && "So is anything marked as required. "}
+                You get these in your inbox and by email.
+              </p>
+            </div>
+          </div>
+        </>
+      )}
+      {staff && (
+        <>
+          <p className="fine-print">
+            {session.integrations.email.startsWith("local")
+              ? "Email is off on this portal: messages are saved to a folder instead of being sent."
+              : "Email is on. Check that a test message arrives before you rely on it."}
+          </p>
+          <div className="preference-password">
+            <h2>Password</h2>
+            <button className="button" onClick={changePassword}>
+              Change password
+            </button>
+          </div>
+        </>
       )}
     </section>
   );

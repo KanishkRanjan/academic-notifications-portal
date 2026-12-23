@@ -607,7 +607,8 @@ class PortalTests(TestCase):
             return client.post("/api/preferences", data, content_type="application/json").status_code
 
         Category.objects.filter(pk=parent.pk).update(notification_rule="choice")
-        self.assertEqual(save(email=False), 200)
+        self.assertEqual([save(email=False), save(inbox=False, email=False)], [200, 200])
+        self.assertEqual(save(inbox=False), 400)
         Category.objects.filter(pk=parent.pk).update(notification_rule="forced")
         self.assertEqual([save(email=False), save(inbox=False), save()], [400, 400, 200])
         rules = {c["id"]: c["notification_rule"] for c in client.get("/api/session").json()["categories"]}

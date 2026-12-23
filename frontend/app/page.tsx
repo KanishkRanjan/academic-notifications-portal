@@ -61,6 +61,7 @@ import {
   api,
   contentAllowed,
   loadSession,
+  SIGNED_OUT,
   sessionSchema,
   postSchema,
   workspaceSchema,
@@ -255,6 +256,11 @@ export default function Portal() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+  useEffect(() => {
+    const onSignedOut = () => void refresh().catch(() => {});
+    window.addEventListener(SIGNED_OUT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT, onSignedOut);
+  }, [refresh]);
   const guestViewsRecorded = useRef(new Set<number>());
   const postRequest = useRef(0);
   const readPost = useCallback(
