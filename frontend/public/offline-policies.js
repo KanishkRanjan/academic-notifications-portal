@@ -6,10 +6,20 @@ const portalLink = document.querySelector("#portal-link");
 const params = new URLSearchParams(location.search);
 const policyId = Number(params.get("post"));
 const revision = params.get("revision");
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
+const day = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
 });
+// The year is shown only when it is not this one, as in the portal.
+const dateTime = (at) =>
+  at.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(at.getFullYear() !== new Date().getFullYear() && { year: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 const warningAge = 7 * 24 * 60 * 60 * 1000;
 let snapshot = null;
 let checking = false;
@@ -36,12 +46,13 @@ function render(confirmedOnline) {
     : "Offline copy. The portal could not be reached.";
   banner.textContent = [
     connection,
-    checked && "Last checked " + dateTime.format(checked) + ".",
+    checked && "Last checked " + dateTime(checked) + ".",
     stale && "Reconnect before relying on this policy for a decision.",
   ]
     .filter(Boolean)
     .join(" ");
   banner.classList.toggle("stale", Boolean(stale));
+  banner.hidden = !policyId && !snapshot?.policies.length;
 
   const policy = snapshot?.policies.find((item) => item.id === policyId);
   content.replaceChildren();
@@ -79,7 +90,7 @@ function render(confirmedOnline) {
       "Version " +
         policy.version +
         " · Effective " +
-        dateTime.format(new Date(policy.effective_at)),
+        day.format(new Date(policy.effective_at)),
       "byline",
     );
     append(article, "div", policy.body, "policy-text");

@@ -118,12 +118,54 @@ textarea {
   resize: vertical;
   min-height: 110px;
 }
-input[type="checkbox"],
+/* Grauity's checkbox and radio button (large), drawn on the browser's own inputs, so labels,
+   the keyboard, "required" and screen readers work as usual. The border is darker than
+   Grauity's, for contrast. */
+input:is([type="checkbox"], [type="radio"]) {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1.5px solid var(--neutral-600);
+  border-radius: 5px;
+  background: var(--neutral-0) center / 100% no-repeat;
+  cursor: pointer;
+}
 input[type="radio"] {
-  accent-color: var(--accent);
-  width: 17px;
-  height: 17px;
-  flex-shrink: 0;
+  border-radius: 50%;
+}
+input:is([type="checkbox"], [type="radio"]):is(:hover, label:hover > *):not(
+    :disabled,
+    :checked,
+    .switch
+  ) {
+  border-color: var(--accent);
+  background-color: var(--brand-0);
+}
+input[type="checkbox"]:is(:checked, :indeterminate) {
+  border-color: var(--accent);
+  background-color: var(--accent);
+}
+input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 17' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 8.8 3 3 6-6.4'/%3E%3C/svg%3E");
+}
+input[type="checkbox"]:indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 17' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4.5 8.5h8'/%3E%3C/svg%3E");
+}
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background-image: radial-gradient(var(--accent) 5px, transparent 5.6px);
+}
+input:is([type="checkbox"], [type="radio"]):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* With the system's own high-contrast colours, the browser draws them. */
+@media (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"]) {
+    appearance: auto;
+  }
 }
 /* The same arrow and spacing as the portal's own pickers. */
 select {
@@ -961,7 +1003,8 @@ main {
 .request-options {
   display: grid;
   gap: 8px;
-  margin-inline-start: 24px;
+  /* Under the words of the choice they belong to. */
+  margin-inline-start: 28px;
 }
 .request-options .field,
 .request-options p {
@@ -1831,9 +1874,6 @@ pre {
   .request-list {
     padding: 16px;
   }
-  .request-options {
-    margin-inline-start: 0;
-  }
   .builder-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2200,12 +2240,6 @@ pre {
 }
 .batch-list label:hover {
   background: var(--neutral-100);
-}
-.batch-list input {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin: 0;
 }
 .batch-person {
   display: grid;
@@ -2748,7 +2782,6 @@ pre {
 }
 
 .student-picker-results .choice {
-  align-items: flex-start;
   min-height: 44px;
   gap: 12px;
   padding: 8px 4px;
@@ -2757,11 +2790,6 @@ pre {
 
 .student-picker-results .choice + .choice {
   border-top: 1px solid var(--line);
-}
-
-.student-picker-results input {
-  flex: none;
-  margin-top: 3px;
 }
 
 .student-picker-detail {
@@ -2849,11 +2877,6 @@ pre {
 .picker-option,
 .picker-group-label {
   padding: 8px 8px;
-}
-
-.picker-option input[type="checkbox"] {
-  width: auto;
-  margin: 0;
 }
 
 .picker-option[aria-pressed="true"],
@@ -3414,6 +3437,7 @@ input.switch {
   width: 40px;
   height: 24px;
   margin: 0;
+  border: 0;
   border-radius: 12px;
   background: var(--neutral-700);
   transition: background 0.16s;
@@ -3440,10 +3464,13 @@ input.switch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.content-grid-table {
+  table-layout: fixed;
+}
 .content-grid-table th,
 .content-grid-table td {
   text-align: center;
-  padding: 12px 8px;
+  padding: 12px 0;
 }
 .content-grid-table th[scope="row"] {
   text-align: left;
@@ -3453,6 +3480,7 @@ input.switch:focus-visible {
   white-space: nowrap;
 }
 .content-grid-table thead th:first-child {
+  width: 28%;
   text-align: left;
 }
 .content-grid-table td {
@@ -3462,10 +3490,6 @@ input.switch:focus-visible {
   display: grid;
   place-items: center;
   min-height: 44px;
-}
-.content-grid-table input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
 }
 .unsaved-bar {
   position: sticky;
@@ -4892,6 +4916,16 @@ dialog .document-editor-grid + .field {
   .content-grid-table :is(th, td) {
     border: 0;
     padding: 0;
+  }
+  /* The headings stay in view, so each tick can be told apart. */
+  .table-wrap:has(> .content-grid-table) {
+    overflow: visible;
+  }
+  .content-grid-table thead {
+    position: sticky;
+    top: 64px;
+    z-index: 1;
+    background: var(--neutral-0);
   }
   .content-grid-table thead th {
     padding: 8px 0;
