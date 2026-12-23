@@ -2,7 +2,8 @@
  * What this device saw last, so that the portal can be read without a connection.
  *
  * Copies belong to one person. They go when that person signs out, when somebody else or nobody is
- * signed in, and after two weeks. Answers, files and everything only staff see are never kept.
+ * signed in, and after two weeks. Answers that were sent, files and everything only staff see are
+ * never kept. Answers to a form that is not sent yet stay until it is, under the same rules.
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -188,6 +189,7 @@ export async function save(path: string, data: unknown, asked: number | null) {
       const before = await cache?.match(key(path));
       if (!before || meta(before)?.owner !== next) await clear();
       owner = next;
+      dropDrafts(next);
       student = user?.category === "student";
       asked = next;
       void tidy();
@@ -228,11 +230,73 @@ export async function copyOf(path: string) {
   }
 }
 
+// --- a form that is not sent yet ----------------------------------------------------------------
+
+const DRAFT = "campus-form-";
+const draftSchema = z.object({
+  owner: z.number(),
+  at: z.number(),
+  values: z.record(z.string(), z.unknown()),
+});
+
+function readDraft(name: string) {
+  const parsed = draftSchema.safeParse(
+    JSON.parse(localStorage.getItem(name) ?? "null"),
+  );
+  return parsed.success && Date.now() - parsed.data.at < LONGEST
+    ? parsed.data
+    : null;
+}
+
+/** Removes every form that was not sent, except those of one person that are not too old. */
+function dropDrafts(keep?: number) {
+  try {
+    for (const name of Object.keys(localStorage))
+      if (
+        name.startsWith(DRAFT) &&
+        (keep === undefined || readDraft(name)?.owner !== keep)
+      )
+        localStorage.removeItem(name);
+  } catch {
+    // Without a store nothing was kept.
+  }
+}
+
+/** The answers this person gave to a form before leaving its page, or null. */
+export function draftOf(version: number, person: number) {
+  try {
+    const draft = readDraft(DRAFT + version);
+    return draft?.owner === person ? draft.values : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps the answers given so far. Says whether they are kept. Null removes them. */
+export function keepDraft(
+  version: number,
+  person: number,
+  values: Record<string, unknown> | null,
+) {
+  try {
+    if (!values) localStorage.removeItem(DRAFT + version);
+    else
+      localStorage.setItem(
+        DRAFT + version,
+        JSON.stringify({ owner: person, at: Date.now(), values }),
+      );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Removes everything kept on this device. */
 export async function forget() {
   owner = null;
   student = false;
   read.clear();
+  dropDrafts();
   await clear().catch(() => {});
 }
 

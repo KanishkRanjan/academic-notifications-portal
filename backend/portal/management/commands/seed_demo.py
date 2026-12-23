@@ -294,6 +294,8 @@ class Command(BaseCommand):
                 audience_label="All students",
             ),
             number=1,
+            description="Choose the kind of room you would like next year.",
+            icon="hostel",
             deadline=timezone.now() + timedelta(days=21),
             schema={
                 "fields": [{"id": "room", "type": "text", "label": "Preferred room type", "required": True}]
@@ -519,6 +521,9 @@ class Command(BaseCommand):
             form=form,
             number=1,
             published=True,
+            published_at=timezone.now() - timedelta(days=3),
+            description="Tell us where your project stands, so that we can plan the checkpoint meetings.",
+            icon="computer",
             deadline=timezone.now() + timedelta(days=14),
             schema={
                 "fields": [

@@ -296,7 +296,7 @@ def inbox_rows(request):
 def allowed_forms(request):
     return [
         v
-        for v in FormVersion.objects.filter(published=True).select_related("form__area")
+        for v in FormVersion.objects.filter(published=True).select_related("form__area", "form__author")
         if not FormVersion.objects.filter(form=v.form, published=True, number__gt=v.number).exists()
         and (
             v.audience.filter(pk=request.user.pk).exists()
@@ -329,11 +329,15 @@ def _form_row(version, submission):
         "version_id": version.pk,
         "number": version.number,
         "title": version.title or version.form.title,
+        "description": version.description,
+        "icon": version.icon,
+        "author": version.form.author.get_full_name() or version.form.author.username,
         "area_id": version.form.area_id,
         "audience": version.form.audience_label,
         "audience_keys": version.form.audience_keys,
         "schema": version.schema,
         "published": version.published,
+        "published_at": version.published_at.isoformat() if version.published_at else None,
         "deadline": version.deadline.isoformat(),
         "editable": version.editable,
         "submitted": bool(submission),
@@ -699,7 +703,7 @@ def handle(request, route):
         versions = [
             v
             for v in FormVersion.objects.select_related(
-                "form__area__scope__batch", "form__area__scope__offering"
+                "form__area__scope__batch", "form__area__scope__offering", "form__author"
             ).order_by("pk")
             if resolver.allows("form.manage", v.form.area)
         ]
@@ -842,6 +846,10 @@ def handle(request, route):
         return Response([form_data(v, request.user) for v in allowed_forms(request)])
     if route == "forms" and method == "POST":
         schema = forms.validate_schema(data.get("schema"))
+        about = text(data, "description", 500) if data.get("description") else ""
+        icon = data.get("icon") or Revision.Icon.FORM
+        if icon not in Revision.Icon.values:
+            raise ValidationError({"icon": "Choose an icon from the list."})
         with transaction.atomic():
             access.lock_portal()
             if data.get("form_id"):
@@ -862,6 +870,8 @@ def handle(request, route):
             version = FormVersion.objects.create(
                 form=form,
                 title=text(data, "title"),
+                description=about,
+                icon=icon,
                 number=previous.number + 1 if previous else 1,
                 schema=schema,
                 deadline=moment(data.get("deadline")),

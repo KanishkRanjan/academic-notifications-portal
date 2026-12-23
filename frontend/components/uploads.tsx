@@ -189,8 +189,8 @@ export function ResponseUpload({
         }}
       />
       <small>
-        PDF, image, Word or Excel · 10 MB maximum. Wait for a passed scan before
-        submitting.
+        PDF, image, Word or Excel, 10 MB at most. Send the form once the file
+        has passed its scan.
       </small>
       {busy && <p role="status">Uploading securely…</p>}
       {error && (

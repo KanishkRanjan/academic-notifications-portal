@@ -613,14 +613,23 @@ class FormVersion(models.Model):
     form = models.ForeignKey(Form, related_name="versions", on_delete=models.PROTECT)
     number = models.PositiveIntegerField()
     title = models.CharField(max_length=200, blank=True, default="")
+    # What the form is for, in one or two sentences above its questions.
+    description = models.CharField(max_length=500, blank=True)
+    icon = models.CharField(max_length=20, choices=Revision.Icon.choices, default=Revision.Icon.FORM)
     schema = models.JSONField()
     published = models.BooleanField(default=False)
+    published_at = models.DateTimeField(null=True, blank=True)
     deadline = models.DateTimeField()
     editable = models.BooleanField(default=False)
     audience = models.ManyToManyField(USER, related_name="eligible_forms")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["form", "number"], name="unique_form_version")]
+
+    def save(self, *args, **kwargs):
+        if self.published and not self.published_at:
+            self.published_at = timezone.now()
+        super().save(*args, **kwargs)
 
 
 class Submission(models.Model):

@@ -587,7 +587,8 @@ class Command(BaseCommand):
 
     # --- forms, polls and meetings ----------------------------------------------------------------
 
-    def form(self, title, audience, days, fields, editable=False):
+    def form(self, title, line, icon, audience, sent, days, fields, editable=False):
+        """A form that went out `sent` days ago and closes in `days` days."""
         chosen = audiences.plan(self.publisher, "form", audience)
         record = Form.objects.create(
             title=title,
@@ -599,8 +600,11 @@ class Command(BaseCommand):
         version = FormVersion.objects.create(
             form=record,
             title=title,
+            description=line,
+            icon=icon,
             number=1,
             published=True,
+            published_at=self.now - timedelta(days=sent),
             editable=editable,
             deadline=self.due(days),
             schema=forms.validate_schema({"fields": fields}),
@@ -636,7 +640,10 @@ class Command(BaseCommand):
 
         hackathon = self.form(
             "Winter hackathon: register your team",
+            "Teams of two to four. One person fills this in for the whole team.",
+            "event",
             [self.year3],
+            1.2,
             3,
             [
                 field("team", "text", "Team name"),
@@ -648,13 +655,43 @@ class Command(BaseCommand):
         )
         hostel = self.form(
             "Leaving the hostel for the weekend",
+            "Fill this in before you go, so that the warden knows who is away.",
+            "hostel",
             ["college"],
+            0.1,
             9,
             [
                 field("leaving", "date", "Day you leave"),
                 field("back", "date", "Day you come back"),
                 field("contact", "text", "Who can we call?"),
             ],
+        )
+        mess = self.form(
+            "Mess menu for next semester",
+            "The mess committee chooses the new menu from your answers.",
+            "food",
+            ["college"],
+            4,
+            14,
+            [
+                field(
+                    "meal",
+                    "radio",
+                    "Which meal needs the most work?",
+                    options=["Breakfast", "Lunch", "Dinner"],
+                ),
+                field("add", "multi", "What should we add?", options=["Dosa", "Salad", "Fruit", "Pasta"]),
+                field("other", "textarea", "Anything else?", False),
+            ],
+        )
+        self.form(
+            "Sports day: choose your events",
+            "Choose at most two events. The teams are put up on the board.",
+            "sport",
+            ["college"],
+            16,
+            -5,
+            [field("events", "multi", "Events", options=["Relay", "Chess", "Football", "Badminton"])],
         )
         self.forms = [
             (
@@ -673,6 +710,7 @@ class Command(BaseCommand):
                     "contact": "A parent",
                 },
             ),
+            (mess, lambda i: {"meal": ["Breakfast", "Dinner"][i % 2], "add": ["Fruit"]}),
         ]
         self.polls = [
             self.poll(

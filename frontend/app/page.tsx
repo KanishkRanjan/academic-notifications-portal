@@ -23,7 +23,6 @@ import {
   Megaphone,
   Menu,
   Plus,
-  Search,
   Settings2,
   ShieldCheck,
   Users,
@@ -44,7 +43,7 @@ import { readingNodeSchema, type ReadingNode } from "../lib/audiences";
 import {
   AnnouncementKinds,
   AnnouncementRow,
-  dayName,
+  DayList,
   NeedsResponse,
 } from "../components/announcements";
 import { PostPage } from "../components/post-page";
@@ -76,11 +75,11 @@ import {
   type Detail,
   type PortalForm,
   type Poll,
-  dateLabel,
 } from "../lib/api";
 import { Meetings } from "../components/meetings";
-import { FormBuilder, ResponseForm } from "../components/forms";
-import { FormList } from "../components/form-list";
+import { FormBuilder } from "../components/forms";
+import { FormsPage, waitingForms } from "../components/form-list";
+import { FormPage } from "../components/form-page";
 import { Polls } from "../components/polls";
 import { Workspace, Preferences } from "../components/manage";
 import { SignedOut } from "../components/signed-out";
@@ -533,7 +532,7 @@ export default function Portal() {
     const mine = inbox.find((p) => p.revision_id === post.revision_id);
     return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
   };
-  const byDay = listsByDay(view);
+  const byDay = view !== "forms" && listsByDay(view);
   const subjects = view === "subject" ? subjectFeed(posts, params) : null;
   const feedPosts =
     view === "general"
@@ -1096,56 +1095,29 @@ export default function Portal() {
                         {filtered.length} of {feedPosts.length} updates
                       </p>
                     )}
-                  <div
-                    className={`announcement-list${subjects ? " subject-list" : ""}`}
-                  >
-                    {filtered.map((post, index) => {
-                      const postedDay = dateLabel(
-                        post.published_at ?? post.effective_at,
-                      );
-                      const previous = filtered[index - 1];
-                      const newDay =
-                        groupByPostedDay &&
-                        (!previous ||
-                          postedDay !==
-                            dateLabel(
-                              previous.published_at ?? previous.effective_at,
-                            ));
-                      return (
-                        <Fragment key={post.revision_id}>
-                          {newDay && (
-                            <h3 className="notice-day">
-                              {dayName(post.published_at ?? post.effective_at)}
-                            </h3>
-                          )}
-                          <AnnouncementRow
-                            post={post}
-                            highlighted={post.revision_id === focusNotice}
-                            showDate={!groupByPostedDay}
-                            open={() =>
-                              openPost(
-                                post.id,
-                                post.announcement_notice
-                                  ? post.revision_id
-                                  : undefined,
-                                post.announcement_notice,
-                              )
-                            }
-                          />
-                        </Fragment>
-                      );
-                    })}
-                    {filtered.length === 0 && (
-                      <div className="empty">
-                        <Search size={28} />
-                        <h3>No updates found</h3>
-                        <p>
-                          Change the search or clear a filter to see more
-                          updates.
-                        </p>
-                      </div>
+                  <DayList
+                    className={subjects ? " subject-list" : ""}
+                    items={filtered}
+                    byDay={groupByPostedDay}
+                    posted={(post) => post.published_at ?? post.effective_at}
+                    nothing="updates"
+                    row={(post) => (
+                      <AnnouncementRow
+                        post={post}
+                        highlighted={post.revision_id === focusNotice}
+                        showDate={!groupByPostedDay}
+                        open={() =>
+                          openPost(
+                            post.id,
+                            post.announcement_notice
+                              ? post.revision_id
+                              : undefined,
+                            post.announcement_notice,
+                          )
+                        }
+                      />
                     )}
-                  </div>
+                  />
                 </section>
               )}
               {view === "timetable" &&
@@ -1156,21 +1128,15 @@ export default function Portal() {
                 session?.user?.category === "student" && <MySchedule />}
               {view === "forms" &&
                 (activeForm ? (
-                  <>
-                    <button
-                      className="text-button back"
-                      onClick={() => returnToPortalList("/forms")}
-                    >
-                      <ArrowLeft size={17} aria-hidden="true" />
-                      Back to forms
-                    </button>
-                    <ResponseForm
-                      // A copy on this device has no answers, so the form starts again with them.
-                      key={`${activeForm.version_id}:${activeForm.submitted && !activeForm.answers}`}
-                      form={activeForm}
-                      done={() => void refresh()}
-                    />
-                  </>
+                  <FormPage
+                    key={activeForm.version_id}
+                    form={activeForm}
+                    person={userId ?? 0}
+                    next={waitingForms(forms).filter(
+                      (form) => form !== activeForm,
+                    )}
+                    changed={refresh}
+                  />
                 ) : (
                   <>
                     {formVersion && (
@@ -1178,22 +1144,18 @@ export default function Portal() {
                         This form version is no longer available to you.
                       </p>
                     )}
-                    <PageHeading
-                      title="Forms"
-                      actions={
-                        can("form.manage") && (
-                          <button
-                            className="button primary"
-                            onClick={() => navigate("builder")}
-                          >
-                            <Plus size={17} />
-                            Create a form
-                          </button>
-                        )
+                    <FormsPage
+                      forms={forms}
+                      ready={personal === "ready"}
+                      failed={personalFailed}
+                      params={params}
+                      tree={readingTree}
+                      create={
+                        can("form.manage")
+                          ? () => navigate("builder")
+                          : undefined
                       }
                     />
-                    {personalFailed}
-                    {personal === "ready" && <FormList forms={forms} />}
                   </>
                 ))}
               {view === "polls" && (
