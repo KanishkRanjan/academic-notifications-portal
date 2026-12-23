@@ -71,6 +71,18 @@ Run delivery about once a minute and reminders once a day, in the morning. `queu
 
 Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under supervision and schedule official ClamAV signature updates. The adapter distinguishes clean, rejected and operational-error outcomes. Local real-engine verification passed; production scanner service deployment remains separate. See [upload operations](UPLOADS.md).
 
+## Phone notifications
+
+Notifications go through the push service of each phone's browser: Google, Apple, Mozilla or Microsoft. No account with them is needed. The portal signs every message with its own key and encrypts the text for the phone, so the service cannot read it. The service does see the phone's address, the time and the portal's contact.
+
+```sh
+./scripts/manage push_key
+```
+
+Put the printed `PUSH_PRIVATE_KEY` line in the private `.env`, and set `PUSH_CONTACT` to a `mailto:` or `https:` address where those services can reach the operator. Both are needed; without them the feature is off. Keep the key: after a change every phone has to be turned on again. The portal must be served over HTTPS, and the server must be able to reach `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`. No other address is accepted or called, and redirects are not followed.
+
+`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
+
 ## Account invitations and recovery
 
 `accounts.provision` controls student roster import and Management invitations and status. Students have unusable passwords and no Management role assignments. The owner bootstraps Management roles and may delegate role management within the assigned hierarchy and scope. Only the Super Admin edits the separate Student and Management email-domain lists. They default to `adypu.edu.in` and `newtonschool.co`.

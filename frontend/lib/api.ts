@@ -48,7 +48,12 @@ export const sessionSchema = z.object({
       notification_rule: z.string(),
     }),
   ),
-  integrations: z.object({ email: z.string(), meet: z.string() }),
+  integrations: z.object({
+    email: z.string(),
+    meet: z.string(),
+    /** The key a phone needs to accept notifications, or empty when they are off. */
+    phone: z.string(),
+  }),
 });
 export type Session = z.infer<typeof sessionSchema>;
 /** One thing a post asks for, with the reader's own progress. Others get only the request. */

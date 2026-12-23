@@ -22,36 +22,55 @@ type Question = Event & { prompt: () => Promise<unknown> };
 type Way = "ask" | "iphone" | "android" | null;
 
 let question: Question | null = null;
+// Android's browser and the installed app share this storage, so the browser knows about the app too.
+const INSTALLED = "campus-installed";
 let installed = false;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());
 
+function remember(now: boolean) {
+  installed = now;
+  try {
+    if (now) localStorage.setItem(INSTALLED, "yes");
+    else localStorage.removeItem(INSTALLED);
+  } catch {
+    // Without storage the browser only offers to install once more.
+  }
+}
+
+const asApp = () =>
+  window.matchMedia("(display-mode: standalone)").matches ||
+  ("standalone" in navigator && !!navigator.standalone);
+
 if (typeof window !== "undefined") {
+  try {
+    installed = localStorage.getItem(INSTALLED) === "yes";
+  } catch {
+    // As above.
+  }
+  if (asApp()) remember(true);
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     question = event as Question;
+    // Chrome asks only where the app is missing, also after somebody removed it.
+    remember(false);
     changed();
   });
   window.addEventListener("appinstalled", () => {
-    installed = true;
+    remember(true);
     changed();
   });
 }
 
+// An iPad says that it is a Mac, but no Mac has a touch screen.
+const isApple = () =>
+  /iPhone|iPad/.test(navigator.userAgent) ||
+  (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+export const isPhone = () => isApple() || /Android/.test(navigator.userAgent);
+
 function way(): Way {
-  if (
-    installed ||
-    window.matchMedia("(display-mode: standalone)").matches ||
-    ("standalone" in navigator && navigator.standalone)
-  )
-    return null;
-  // An iPad says that it is a Mac, but no Mac has a touch screen.
-  if (
-    /iPhone|iPad/.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  )
-    return "iphone";
-  if (!/Android/.test(navigator.userAgent)) return null;
+  if (!isPhone() || installed || asApp()) return null;
+  if (isApple()) return "iphone";
   return question ? "ask" : "android";
 }
 

@@ -548,8 +548,23 @@ class Preference(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "category"], name="unique_preference")]
 
 
+class Phone(models.Model):
+    """A phone that shows notifications. Its address lets anyone who has it send to it: keep it private."""
+
+    user = models.ForeignKey(USER, on_delete=models.CASCADE)
+    endpoint = models.CharField(max_length=1000, unique=True)
+    p256dh = models.CharField(max_length=100)
+    auth = models.CharField(max_length=40)
+    added_at = models.DateTimeField(default=timezone.now)
+
+
 class Outbox(models.Model):
+    class Channel(models.TextChoices):
+        EMAIL = "email"
+        PHONE = "phone"
+
     recipient = models.ForeignKey(Recipient, on_delete=models.PROTECT)
+    channel = models.CharField(max_length=5, choices=Channel, default=Channel.EMAIL)
     reason = models.CharField(max_length=80, default="publication")
     status = models.CharField(max_length=12, default="queued")
     attempts = models.PositiveIntegerField(default=0)
@@ -557,7 +572,9 @@ class Outbox(models.Model):
     error = models.CharField(max_length=200, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["recipient", "reason"], name="unique_delivery")]
+        constraints = [
+            models.UniqueConstraint(fields=["recipient", "reason", "channel"], name="unique_delivery")
+        ]
 
 
 class DeliveryAttempt(models.Model):

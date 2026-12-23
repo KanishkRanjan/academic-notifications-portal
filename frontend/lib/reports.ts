@@ -125,6 +125,7 @@ const recipientSchema = z.object({
   exempt_reason: z.string(),
   groups: z.array(groupSchema),
   email: z.string(),
+  phone: z.string(),
   reason: z.string().nullable(),
   reminded_at: z.string().nullable(),
   can_remind: z.boolean(),

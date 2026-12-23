@@ -76,13 +76,19 @@ Browser validation is separate from these checks. [The demo walkthrough](docs/DE
 
 ## Install Campus and read without a connection
 
-On a phone, open **Preferences**, or **More** at the bottom of the screen, and choose **Put Campus on your phone**. Android asks to install it. An iPhone shows the steps, because Apple has no install button. An iPhone keeps the installed app apart from Safari, so sign in once more there.
+On a phone, open **Preferences**, or **More** at the bottom of the screen, and choose **Put Campus on your phone**. Both disappear once it is installed; Safari on an iPhone cannot tell, so there they stay outside the app. Android asks to install it. An iPhone shows the steps, because Apple has no install button. An iPhone keeps the installed app apart from Safari, so sign in once more there.
 
 Everything a student saw last opens without a connection: the overview, this and next week's class card, exams and seats, posts, the inbox, and the lists of forms, polls and meetings. A grey line says so and gives the time of the content. After seven days it also says to reconnect before relying on it. Sending answers needs a connection, and so do files. The page updates by itself when the portal can be reached again. Staff can read public posts without a connection; everything else they use needs one.
 
 The content is kept in the browser's storage on that device, for one person. It is removed when that person signs out, and the next time Campus opens for somebody else, after the sign-in has ended, or after 14 days. Answers, files, sign-in keys and staff pages are never kept.
 
 This works only in a production build (`npm run build`, `npm run start`), not with `scripts/dev`. Phones need HTTPS. Loopback addresses such as `127.0.0.1` work for testing on the same computer.
+
+## Phone notifications
+
+On a phone, open **Preferences** and set **Phone notifications** to **On**. The phone then asks once. An iPhone offers this only after Campus is on its Home Screen. Whatever reaches the inbox then also shows up on the phone, reminders too, with its title and what kind of post it is. Tapping one opens the post. A category that is **Off** stays quiet on the phone as well.
+
+Signing out turns the phone off, and so does somebody else signing in on it. A sign-in that ends by itself does not. The portal needs a key for this, see [phone notifications](docs/OPERATIONS.md#phone-notifications). Without one it is off and the row is not shown. It works only in a production build.
 
 ## Academic administration
 

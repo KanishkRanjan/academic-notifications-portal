@@ -1922,6 +1922,14 @@ td small {
     min-height: 44px;
     padding: 0 8px;
   }
+  /* On and Off are short enough to stay beside the name. */
+  .preference-row.short {
+    display: flex;
+    gap: 8px;
+  }
+  .preference-row.short label {
+    min-width: 48px;
+  }
 }
 @media (forced-colors: active) {
   .preference-choice label:has(:checked) {

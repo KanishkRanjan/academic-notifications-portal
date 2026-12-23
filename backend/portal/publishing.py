@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
-from . import audiences, post_requests
+from . import audiences, phones, post_requests
 from .access import audit, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
@@ -345,6 +345,7 @@ def transition(actor, revision, action, targets=None):
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         revision.fingerprint = fingerprint(revision)
         targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets
+        recipients = []
         for user_id, batch_id in targets.items():
             preference = Preference.objects.filter(
                 user_id=user_id, category=revision.item.area.category
@@ -357,6 +358,8 @@ def transition(actor, revision, action, targets=None):
             )
             if mandatory_delivery or preference is None or preference.email:
                 Outbox.objects.create(recipient=recipient)
+            recipients.append(recipient)
+        phones.queue(recipients, "publication")
         publish_files(revision)
         if revision.item.kind == "general":
             queue_scan_alerts(revision, actor)

@@ -280,7 +280,7 @@ def failed_emails(viewer, allowed):
         return []
     rows = [
         {"id": row.pk, "reason": row.reason}
-        for row in Outbox.objects.filter(status="failed").select_related(
+        for row in Outbox.objects.filter(status="failed", channel=Outbox.Channel.EMAIL).select_related(
             *(f"recipient__revision__{field}" for field in reports.REPORT_FIELDS)
         )
         if viewer.resolver.allows("notification.retry", row.recipient.revision.item.area)

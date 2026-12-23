@@ -41,6 +41,41 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(file(request, pathname));
 });
 
+/** A new post or a reminder. The browser requires that every message from the portal is shown. */
+self.addEventListener("push", (event) => {
+  let notice = {};
+  try {
+    notice = event.data.json();
+  } catch {
+    // Shown without its words rather than not at all.
+  }
+  const { title = "Campus", body = "Something new for you", url, tag } = notice;
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: !!tag,
+      icon: "/campus-192.png",
+      data: { url: url ?? "/inbox" },
+    }),
+  );
+});
+
+/** Opens the post, in the portal that is open already or in a new one. */
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const { url } = event.notification.data;
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window" });
+      const portal = windows.find((one) => one.focused) ?? windows[0];
+      const shown = await portal?.focus().catch(() => null);
+      if (shown) shown.postMessage({ open: url });
+      else await self.clients.openWindow(url);
+    })(),
+  );
+});
+
 /** The page from the portal, or the kept one when the portal does not answer in time. */
 async function page(event) {
   const cache = await caches.open(CACHE);

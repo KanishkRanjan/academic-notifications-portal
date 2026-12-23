@@ -40,6 +40,7 @@ from . import (
     reminders,
     reports,
     overview,
+    phones,
 )
 from .models import (
     AnnouncementTopic,
@@ -434,6 +435,8 @@ def handle(request, route):
                     "meet": "configured; Google account verification required"
                     if google_meet.configured()
                     else "not configured",
+                    # The key a phone needs to accept notifications from this portal, or empty when off.
+                    "phone": phones.public_key(),
                 },
             }
         )
@@ -753,6 +756,14 @@ def handle(request, route):
         Preference.objects.update_or_create(
             user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
         )
+        return Response({"ok": True})
+    if route == "phones" and method == "POST":
+        phones.register(request.user, data)
+        return Response({"ok": True})
+    if route == "phones/check" and method == "POST":
+        return Response({"on": phones.check(request.user, data)})
+    if route == "phones/remove" and method == "POST":
+        phones.remove(data)
         return Response({"ok": True})
     if route == "announcement-topics" and method == "POST":
         topic = publishing.create_announcement_topic(

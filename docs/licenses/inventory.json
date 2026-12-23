@@ -666,6 +666,27 @@
   },
   {
     "ecosystem": "python",
+    "name": "aiohappyeyeballs",
+    "version": "2.7.1",
+    "license": "PSF-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "aiohttp",
+    "version": "3.14.5",
+    "license": "Apache-2.0 AND MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "aiosignal",
+    "version": "1.4.0",
+    "license": "Apache 2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "anyio",
     "version": "4.16.0",
     "license": "MIT",
@@ -676,6 +697,13 @@
     "name": "asgiref",
     "version": "3.13.0",
     "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "attrs",
+    "version": "26.1.0",
+    "license": "MIT",
     "installed": true
   },
   {
@@ -757,6 +785,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "frozenlist",
+    "version": "1.8.0",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "google-auth",
     "version": "2.63.3",
     "license": "Apache 2.0",
@@ -773,6 +808,13 @@
     "ecosystem": "python",
     "name": "h11",
     "version": "0.16.0",
+    "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "http_ece",
+    "version": "1.2.3",
     "license": "MIT",
     "installed": true
   },
@@ -827,6 +869,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "multidict",
+    "version": "7.3.0",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "openpyxl",
     "version": "3.1.5",
     "license": "MIT",
@@ -869,6 +918,13 @@
   },
   {
     "ecosystem": "python",
+    "name": "propcache",
+    "version": "0.5.4",
+    "license": "Apache-2.0",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
     "name": "psycopg",
     "version": "3.3.9",
     "license": "LGPL-3.0-only",
@@ -886,6 +942,13 @@
     "name": "py-partiql-parser",
     "version": "0.6.3",
     "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "py-vapid",
+    "version": "1.9.6",
+    "license": "MPL-2.0",
     "installed": true
   },
   {
@@ -949,6 +1012,13 @@
     "name": "python-dotenv",
     "version": "1.2.4",
     "license": "BSD-3-Clause",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "pywebpush",
+    "version": "2.5.0",
+    "license": "MPL-2.0",
     "installed": true
   },
   {
@@ -1033,6 +1103,13 @@
     "name": "xmltodict",
     "version": "1.1.1",
     "license": "MIT",
+    "installed": true
+  },
+  {
+    "ecosystem": "python",
+    "name": "yarl",
+    "version": "1.25.1",
+    "license": "Apache-2.0",
     "installed": true
   }
 ]
