@@ -8,6 +8,7 @@ from django.utils import timezone
 from portal.account_recovery import link
 from portal import access, account_domains, student_signin
 from portal.onboarding import stamp
+from portal.ses_mail import Postponed
 from portal.models import AccountMail, AccountSecurity
 
 
@@ -81,6 +82,8 @@ class Command(BaseCommand):
                     row.status = "sent"
                     row.error = ""
                     sent += 1
+                except Postponed:
+                    break
                 except Exception:
                     row.status = "failed" if row.attempts >= 5 else "retry"
                     row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)

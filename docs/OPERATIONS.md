@@ -48,7 +48,8 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | `SECURE_SSL_REDIRECT` | Set `1` behind a correctly configured HTTPS proxy |
 | `UPLOAD_S3_BUCKET`, `UPLOAD_S3_REGION` | Private S3 upload bucket and AWS region |
 | `UPLOAD_SCAN_COMMAND` | Trusted scanner executable path; zero exit means clean |
-| `EMAIL_BACKEND` | Defaults to file transport; use Django SMTP backend deliberately |
+| `EMAIL_BACKEND` | Defaults to file transport. `portal.ses_mail.EmailBackend` sends through Amazon SES; Django's SMTP backend works with other providers |
+| `EMAIL_SES_REGION` | SES region; defaults to the one for uploads |
 | `EMAIL_HOST`, `EMAIL_PORT` | SMTP transport |
 | `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` | Provider credentials and TLS |
 | `DEFAULT_FROM_EMAIL` | Authorized sender address |
@@ -56,20 +57,35 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 
 The optional `MEET_*` connector is implemented locally; see [Meet setup and unverified real-account acceptance](MEET.md).
 
-Do not put real student email addresses in a demo database configured to use SMTP. File transport is the tested default. Live SMTP delivery has not been verified.
+Do not put real student email addresses in a demo database configured to use SES or SMTP. File transport is the tested default. See [email through Amazon SES](#email-through-amazon-ses).
 
 ## Background work
 
-Schedule these commands using your deployment scheduler. No scheduler is automatically installed.
-
 ```sh
-./scripts/manage queue_reminders
-./scripts/manage deliver_notifications
+./scripts/manage run_jobs --watch
 ```
 
-Run delivery about once a minute and reminders once a day, in the morning. `queue_reminders` first asks students who joined after a policy was published for the current policies; signing in does the same for one student at once. `queue_reminders` finds posts that ask students for something: to open a link or file, confirm reading, reply, or fill in a form or poll. It reminds the students who have not done it the day before the deadline and once after it, or weekly without a deadline. A form or poll is reminded by its own deadline and only the day before, because it cannot be answered late. A missed day is caught up on the next run. A student is never reminded about the same post twice in a day, whether staff or the portal sent it. Staff reminders use the same delivery command. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies.
+This runs every job on time until it is stopped: account mail, notifications, Calendar and Meet jobs every minute; reminders and the cleanup of old limits once a day, from seven in the morning at the college. The production containers start it as the `jobs` service. Each job can also be run alone, such as `./scripts/manage deliver_notifications`. A job with a problem is logged by its name and does not hold up the others.
+
+`queue_reminders` first asks students who joined after a policy was published for the current policies; signing in does the same for one student at once. `queue_reminders` finds posts that ask students for something: to open a link or file, confirm reading, reply, or fill in a form or poll. It reminds the students who have not done it the day before the deadline and once after it, or weekly without a deadline. A form or poll is reminded by its own deadline and only the day before, because it cannot be answered late. A missed day is caught up on the next run. A student is never reminded about the same post twice in a day, whether staff or the portal sent it. Staff reminders use the same delivery command. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies.
 
 Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under supervision and schedule official ClamAV signature updates. The adapter distinguishes clean, rejected and operational-error outcomes. Local real-engine verification passed; production scanner service deployment remains separate. See [upload operations](UPLOADS.md).
+
+## Email through Amazon SES
+
+```dotenv
+EMAIL_BACKEND=portal.ses_mail.EmailBackend
+EMAIL_SES_REGION=ap-southeast-2
+DEFAULT_FROM_EMAIL=Campus <notices@college.example>
+```
+
+SES uses the same AWS sign-in as the file storage, so there is no mail password. The server's role needs `ses:SendEmail`, `ses:SendRawEmail` and `ses:GetAccount`. SES must have confirmed the sender, an address or preferably the college's domain, in the same region.
+
+A new SES account is in the sandbox: 200 emails in 24 hours, one a second, and only to confirmed addresses. That cannot serve a college. An operator asks for production access in the SES console, after confirming the domain, and AWS decides on the limits. Count one email for each student, post and reminder: 1,000 students and three posts a day are 3,000 emails.
+
+`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
+
+Try it with `./scripts/manage sendtestemail name@college.example`.
 
 ## Phone notifications
 
@@ -104,7 +120,7 @@ Use a trusted configured origin for recovery links. `ACCOUNT_PUBLIC_ORIGIN` must
 
 Limits use hashed identifiers and PostgreSQL transactions across workers. They count requests, including successful API logins. Review these limits for shared college networks. The application uses `REMOTE_ADDR` and ignores untrusted forwarding headers; configure the proxy and edge limits deliberately. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
 
-Schedule the account-mail worker about once a minute and prune expired rate counters daily:
+`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters. To run them alone:
 
 ```sh
 ./scripts/manage deliver_account_mail
@@ -132,14 +148,35 @@ docker compose -f deploy/compose.yml run --rm backend python backend/manage.py b
 
 Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider.
 
-Enable `--profile scanning` with `up -d --build` to add the ClamAV worker and FreshClam updater. Both use a shared signature volume. The worker reads uploads from S3 and mounts signatures read-only, and failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. Schedule the email, reminder, account mail and optional Meet commands separately using the college's scheduler. Keep the demo seed and test credentials confined to isolated rehearsal environments.
+Enable `--profile scanning` with `up -d --build` to add the ClamAV worker and FreshClam updater. Both use a shared signature volume. The worker reads uploads from S3 and mounts signatures read-only, and failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. The `jobs` service runs the email, reminder, account mail, Calendar and Meet jobs. Keep the demo seed and test credentials confined to isolated rehearsal environments.
+
+### One server on AWS
+
+`deploy/aws-server.yml` describes a small public server for a demonstration: the portal, its database, the file scanner and the jobs, with an HTTPS certificate that renews itself. It has no SSH; use Session Manager. The server gets its rights from its own role, so no AWS key is stored on it. It may use only its own bucket and send only from the address `Sender`.
+
+1. In SES, in the same region, confirm the domain or address of `Sender`.
+2. Put the provider settings, one `NAME=value` on each line, in the encrypted parameter `/campus/env`: `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET`, and if wanted `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET`, `MEET_TOKEN_KEY`, `PUSH_PRIVATE_KEY`, `PUSH_CONTACT`. Never put them in the template.
+3. Create the stack:
+
+   ```sh
+   aws cloudformation deploy --stack-name campus-demo --template-file deploy/aws-server.yml \
+     --capabilities CAPABILITY_IAM --parameter-overrides Host=campus.college.example Sender=notices@campus.college.example
+   ```
+
+4. Point the name to the stack's `Address` with an A record. Register `https://HOST/api/student-google/callback` and `https://HOST/api/google/callback` with Google.
+
+The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. With `Demo=--demo`, the default, it fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Use `Demo=''` for a real college and create the owner with `bootstrap_college`.
+
+To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
+
+Deleting the stack deletes the server with its database. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
 
 ## Backup and restore
 
 Use a maintenance window. Stop the gateway, backend and scanner, and suspend external jobs and other database writers. Leave PostgreSQL running. Run the commands from the repository root with the same Compose environment and project name as the source deployment.
 
 ```sh
-docker compose -f deploy/compose.yml --profile scanning stop gateway backend scanner
+docker compose -f deploy/compose.yml --profile scanning stop gateway backend jobs scanner
 python3 deploy/snapshot.py backup /absolute/private/backups/portal-2026-12-07
 ```
 

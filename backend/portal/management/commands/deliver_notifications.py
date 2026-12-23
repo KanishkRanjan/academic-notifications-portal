@@ -8,6 +8,7 @@ from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
 from portal.access import class_card_batch_id, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message
 from portal.documents import personal_lines
+from portal.ses_mail import Postponed
 
 
 class Command(BaseCommand):
@@ -15,11 +16,13 @@ class Command(BaseCommand):
 
     def handle(self, *args, **kwargs):
         delivered = 0
+        channels = list(Outbox.Channel)
         while True:
             with transaction.atomic():
                 row = (
                     Outbox.objects.select_for_update(skip_locked=True)
                     .filter(
+                        channel__in=channels,
                         status__in=["queued", "retry"],
                         next_attempt__lte=timezone.now(),
                         recipient__revision__effective_at__lte=timezone.now(),
@@ -64,6 +67,10 @@ class Command(BaseCommand):
                     row.status = "sent"
                     row.error = ""
                     delivered += 1
+                except Postponed:
+                    # The emails stay as they are for a later run. Phones do not have to wait.
+                    channels.remove(Outbox.Channel.EMAIL)
+                    continue
                 except Exception:
                     row.status = "failed" if row.attempts >= 5 else "retry"
                     row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
@@ -72,7 +79,10 @@ class Command(BaseCommand):
                     )
                 row.save()
                 DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
-        delivered += self.deliver_scan_alerts()
+        if Outbox.Channel.EMAIL in channels:
+            delivered += self.deliver_scan_alerts()
+        else:
+            self.stdout.write("The email service asks to wait. The other emails stay queued.")
         self.stdout.write(
             f"{delivered} messages accepted by the configured transport. This does not confirm inbox arrival."
         )
@@ -127,6 +137,8 @@ class Command(BaseCommand):
                     send_mail(subject, body, None, [user.email], fail_silently=False)
                     alert.status, alert.error, alert.sent_at = "sent", "", timezone.now()
                     delivered += 1
+                except Postponed:
+                    return delivered
                 except Exception:
                     alert.status = "failed" if alert.attempts >= 5 else "retry"
                     alert.next_attempt = timezone.now() + timedelta(minutes=2**alert.attempts)

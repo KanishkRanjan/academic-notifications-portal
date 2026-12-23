@@ -1,0 +1,7 @@
+# On top of compose.yml, for a server on the internet:
+#   docker compose -f deploy/compose.yml -f deploy/compose.public.yml up -d --build --wait
+services:
+  gateway:
+    ports: !override ['80:80', '443:443', '443:443/udp']
+    volumes:
+      - ./Caddyfile.public:/etc/caddy/Caddyfile:ro

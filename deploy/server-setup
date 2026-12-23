@@ -1,0 +1,72 @@
+#!/bin/sh
+# Installs or updates the portal on the server from deploy/aws-server.yml. Run as root, any number of times.
+#   deploy/server-setup HOST REGION BUCKET SENDER [--demo]
+# The provider keys come from the parameter /campus/env. The server makes its own other secrets once.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+host=$1 region=$2 bucket=$3 sender=$4 demo=${5:-}
+data=/srv/portal
+
+if [ ! -e /swapfile ]; then
+    # Building the pages and scanning files need more memory than a small server has.
+    fallocate -l 4G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile
+    echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    swapon /swapfile
+fi
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -qy docker.io docker-compose-v2 docker-buildx python3
+command -v aws >/dev/null || snap install aws-cli --classic
+
+mkdir -p "$data/postgres" "$data/static" "$data/mail"
+chmod 755 "$data" "$data/static"
+chmod 711 "$data/postgres"
+chown 10001:10001 "$data/static" "$data/mail"
+if [ ! -e "$data/own.env" ]; then
+    python3 -c 'import secrets; print("SECRET_KEY=" + secrets.token_hex(40))' > "$data/own.env"
+    python3 -c 'import secrets; print("POSTGRES_PASSWORD=" + secrets.token_hex(24))' > "$data/compose.env"
+    cat >> "$data/compose.env" <<EOF
+PORTAL_HOST=$host
+PORTAL_ORIGIN=https://$host
+PORTAL_DATA_ROOT=$data
+PORTAL_ENV_FILE=$data/portal.env
+COMPOSE_PROJECT_NAME=portal
+EOF
+fi
+{
+    cat "$data/own.env"
+    aws ssm get-parameter --region "$region" --name /campus/env --with-decryption --query Parameter.Value --output text
+    cat <<EOF
+AWS_DEFAULT_REGION=$region
+UPLOAD_S3_BUCKET=$bucket
+UPLOAD_S3_REGION=$region
+EMAIL_BACKEND=portal.ses_mail.EmailBackend
+EMAIL_SES_REGION=$region
+DEFAULT_FROM_EMAIL=$sender
+GOOGLE_SIGNIN_REDIRECT_URI=https://$host/api/student-google/callback
+MEET_REDIRECT_URI=https://$host/api/google/callback
+UPLOAD_SCAN_COMMAND=/app/scripts/clamav-scan
+EOF
+} > "$data/portal.env.new"
+mv "$data/portal.env.new" "$data/portal.env"
+
+compose() {
+    docker compose --env-file "$data/compose.env" -f deploy/compose.yml -f deploy/compose.public.yml --profile scanning "$@"
+}
+# One at a time: two builds together do not fit in the memory.
+for service in backend frontend scanner; do compose build "$service"; done
+compose up -d --wait --wait-timeout 300
+if [ "$demo" = --demo ] && [ ! -e "$data/demo" ]; then
+    # Invented people and posts. DEBUG is on for this one command only, never for the website.
+    compose run --rm --no-deps -T -e DEBUG=1 backend sh -ec \
+        'python backend/manage.py seed_demo >&2 && cat .runtime/demo-credentials.txt' > "$data/logins"
+    aws ssm put-parameter --region "$region" --name /campus/logins --type SecureString --overwrite \
+        --value "file://$data/logins" >/dev/null
+    rm "$data/logins"
+    touch "$data/demo"
+fi
+docker image prune -f >/dev/null
+echo "The portal runs at https://$host once that name points to this server."

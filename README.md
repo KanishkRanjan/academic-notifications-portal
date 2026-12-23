@@ -123,7 +123,7 @@ Run the separate account-mail worker to process invitations and recovery request
 ./scripts/manage deliver_account_mail
 ```
 
-The default transport writes private local mail files, not real email. Configure `ACCOUNT_PUBLIC_ORIGIN` and verified SMTP before deployment. See [account operations](docs/OPERATIONS.md#account-invitations-and-recovery) for limits, workers and security details.
+The default transport writes private local mail files, not real email. Configure `ACCOUNT_PUBLIC_ORIGIN` and [Amazon SES](docs/OPERATIONS.md#email-through-amazon-ses) or another mail service before deployment. See [account operations](docs/OPERATIONS.md#account-invitations-and-recovery) for limits, workers and security details.
 
 ## Asking students for something
 
