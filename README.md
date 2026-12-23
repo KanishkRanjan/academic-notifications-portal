@@ -6,6 +6,8 @@ This repository is developed directly. The software factory has been disabled fo
 
 **Current state:** a working local demonstration with persistent PostgreSQL data. The portal runs locally in development mode. See [feature status and verification](docs/STATUS.md) for the exact implemented scope and remaining work. This is not yet a production release of the entire specification.
 
+**For staff:** the [Campus staff guide](<docs/staff-guide/Campus staff guide.pdf>) explains every task with pictures, from setting up the first year to starting the next one. `scripts/staff-guide` makes it again.
+
 ## Run locally
 
 Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer in the 22.x series and PostgreSQL 18. The Python and npm dependencies are locked. On the owner's Mac, the checkout, dependencies, database and build caches must be on mounted `/Volumes/Shared`.

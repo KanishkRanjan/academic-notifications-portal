@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Make the staff guide.
+
+scripts/staff-guide portal                   Refill this checkout's demo and run it, with uploads kept
+                                             in .runtime. Whatever its database held is removed.
+scripts/staff-guide pictures [CHAPTER ...]   Take the pictures from that portal.
+scripts/staff-guide                          Make docs/staff-guide/Campus staff guide.pdf.
+"""
+
+import html
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GUIDE = ROOT / "docs" / "staff-guide"
+WORK = ROOT / ".runtime" / "staff-guide"
+PDF = GUIDE / "Campus staff guide.pdf"
+PYTHON = ROOT / ".venv" / "bin" / "python"
+CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+SIGN_IN = """
+from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
+from django.contrib.sessions.backends.db import SessionStore
+from portal.models import PortalState
+assert settings.DEBUG, "Only a local demo can be pictured."
+owner = PortalState.objects.get().owner
+session = SessionStore()
+session[SESSION_KEY] = str(owner.pk)
+session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
+session[HASH_SESSION_KEY] = owner.get_session_auth_hash()
+session.set_expiry(1800)
+session.create()
+print(session.session_key)
+"""
+
+
+def port(name, usual):
+    for line in (ROOT / ".env").read_text().splitlines():
+        if line.startswith(name + "="):
+            return line.partition("=")[2].strip() or usual
+    return usual
+
+
+def portal():
+    """The web server, the upload scanner and the pages. They share one group, so they stop together."""
+    backend = f"127.0.0.1:{port('PORTAL_BACKEND_PORT', '8100')}"
+    frontend = port("PORTAL_FRONTEND_PORT", "3100")
+    (ROOT / ".runtime" / "tmp").mkdir(parents=True, exist_ok=True)
+    # Google sign-in is on at a real college. These invented values only show its button.
+    google = {"GOOGLE_SIGNIN_" + name: "guide" for name in ("CLIENT_ID", "CLIENT_SECRET")}
+    google["GOOGLE_SIGNIN_REDIRECT_URI"] = f"http://localhost:{frontend}/api/student-google/callback"
+    env = {
+        **os.environ,
+        **google,
+        "DJANGO_ORIGIN": f"http://{backend}",
+        "TMPDIR": str(ROOT / ".runtime" / "tmp"),
+    }
+    manage = [PYTHON, GUIDE / "local_files.py"]
+    commands = [
+        ([*manage, "runserver", backend, "--noreload"], ROOT),
+        ([*manage, "scan_uploads", "--watch"], ROOT),
+        (["node_modules/.bin/next", "dev", "--hostname", "127.0.0.1", "--port", frontend], ROOT / "frontend"),
+    ]
+    for command in (["seed_demo", "--reset"], ["fill_demo"]):
+        subprocess.run([ROOT / "scripts" / "manage", *command], check=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+    running = []
+    try:
+        for command, folder in commands:
+            running.append(subprocess.Popen(command, cwd=folder, env=env))
+        while all(process.poll() is None for process in running):
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for process in running:
+            process.terminate()
+
+
+def pictures(chapters):
+    subprocess.run([PYTHON, GUIDE / "sample_sheets.py", WORK / "sheets"], check=True)
+    signed_in = subprocess.run(
+        [ROOT / "scripts" / "manage", "shell", "-v0", "-c", SIGN_IN],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    env = {
+        **os.environ,
+        "GUIDE_URL": f"http://localhost:{port('PORTAL_FRONTEND_PORT', '3100')}",
+        "GUIDE_SESSION": signed_in.stdout.strip().splitlines()[-1],
+        "GUIDE_CHROME": CHROME,
+        "GUIDE_WORK": str(WORK),
+    }
+    return subprocess.run(["node", GUIDE / "pictures.mjs", *chapters], env=env).returncode
+
+
+def chapters():
+    """Every chapter that the contents lead to: its id and its title."""
+    text = (GUIDE / "guide.html").read_text()
+    return {
+        id: html.unescape(title)
+        for id, title in re.findall(r'<section[^>]* id="([a-z-]+)">.*?<h2>(.*?)</h2>', text, re.S)
+    }
+
+
+def check_names():
+    """Every name in <b> must be on a screen: a button, a page, a field, a message or a permission."""
+    names = {
+        html.unescape(name) for name in re.findall(r"<b>(.*?)</b>", (GUIDE / "guide.html").read_text(), re.S)
+    }
+    # A name that a page puts together, such as New policy, counts once pictures.mjs has pressed it.
+    folders = ["frontend/app", "frontend/components", "frontend/lib", "backend/portal"]
+    sources = [
+        p for folder in folders for p in (ROOT / folder).rglob("*.*") if p.suffix in (".ts", ".tsx", ".py")
+    ]
+    sources.append(GUIDE / "pictures.mjs")
+    screens = " ".join(html.unescape(" ".join(p.read_text().split())) for p in sources)
+    permissions = subprocess.run(
+        [
+            *(ROOT / "scripts" / "manage", "shell", "-v0", "-c"),
+            "from portal.access import CATALOGUE\nfor entry in CATALOGUE: print(entry['key'], entry['label'])",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    permissions = dict(line.split(" ", 1) for line in permissions)
+    missing = [
+        label for key, label in permissions.items() if not key.startswith("content.") and label not in names
+    ]
+    if missing:
+        sys.exit("These permissions are not in the guide: " + ", ".join(missing))
+    unknown = sorted(
+        name
+        for name in names
+        if name not in permissions.values() and re.sub(r"^\d\. ", "", name) not in screens
+    )
+    if unknown:
+        sys.exit("These names are not on any screen: " + ", ".join(unknown))
+    print(f"All {len(names)} names in the guide are on a screen.")
+
+
+def print_pdf(pages):
+    page = WORK / "guide.html"
+    subprocess.run(["node", GUIDE / "build.mjs", page, json.dumps(pages)], check=True)
+    PDF.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=WORK) as profile:
+        subprocess.run(
+            [
+                CHROME,
+                "--headless=new",
+                "--no-first-run",
+                "--allow-file-access-from-files",
+                f"--user-data-dir={profile}",
+                "--no-pdf-header-footer",
+                "--generate-pdf-document-outline",
+                f"--print-to-pdf={PDF}",
+                page.as_uri(),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+
+def page_numbers():
+    """The page each chapter starts on, by its title in the size of a chapter title."""
+    import logging
+
+    import pdfplumber
+
+    logging.getLogger("pdfminer").setLevel(logging.ERROR)
+
+    found = {}
+    with pdfplumber.open(PDF) as pdf:
+        for number, page in enumerate(pdf.pages, 1):
+            large = page.filter(lambda item: item["object_type"] != "char" or item["size"] > 20)
+            title = " ".join((large.extract_text() or "").split())
+            found.update({id: number for id, name in chapters().items() if name == title})
+    missing = chapters().keys() - found.keys()
+    if missing:
+        sys.exit(f"No page starts with: {', '.join(sorted(missing))}")
+    return found
+
+
+def pdf():
+    WORK.mkdir(parents=True, exist_ok=True)
+    check_names()
+    print_pdf({})
+    numbers = page_numbers()
+    print_pdf(numbers)
+    if page_numbers() != numbers:
+        sys.exit("The contents moved the chapters. Shorten the contents.")
+    print(f"{PDF.relative_to(ROOT)}: {', '.join(f'{id} {page}' for id, page in numbers.items())}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["portal"]:
+        portal()
+    elif sys.argv[1:2] == ["pictures"]:
+        sys.exit(pictures(sys.argv[2:]))
+    elif len(sys.argv) == 1:
+        if Path(sys.prefix) != ROOT / ".venv":
+            os.execv(PYTHON, [PYTHON, __file__])
+        pdf()
+    else:
+        sys.exit(__doc__)

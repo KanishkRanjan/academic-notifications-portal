@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from portal import academic, access, audiences, batches, documents, forms, meetings, polls, publishing
@@ -165,7 +166,9 @@ class Command(BaseCommand):
             self.staff()
             self.answers()
             # Invented people have no mailbox, and a real student should not start with a pile of emails.
-            Outbox.objects.filter(pk__gt=before).delete()
+            # That includes what the smaller demo left waiting. Its one failed email stays as an example.
+            made_up = Q(recipient__user__email__endswith="@example.invalid") & ~Q(status="failed")
+            Outbox.objects.filter(Q(pk__gt=before) | made_up).delete()
         self.stdout.write(f"The demo now has {Student.objects.count()} students.")
 
     def at(self, day, clock):

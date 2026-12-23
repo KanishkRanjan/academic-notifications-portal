@@ -13,7 +13,8 @@ from portal.models import Membership, Outbox, Poll, Seat
 class FillDemoTests(TestCase):
     def test_the_named_student_has_something_everywhere(self):
         call_command("seed_demo", no_credentials=True, verbosity=0)
-        before = Outbox.objects.count()
+        failed = Outbox.objects.first()
+        Outbox.objects.filter(pk=failed.pk).update(status="failed")
         call_command("fill_demo", student="Guest@adypu.edu.in", name="Guest Person", verbosity=0)
         guest = User.objects.get(email="guest@adypu.edu.in")
         placed = Membership.objects.get(student__user=guest)
@@ -22,7 +23,8 @@ class FillDemoTests(TestCase):
         self.assertEqual({t["type"] for t in seen["tasks"]}, {"post", "form", "poll"})
         self.assertTrue(seen["classes"]["covered"] and seen["meetings"])
         self.assertEqual(Seat.objects.filter(student__user=guest).count(), 2)
-        self.assertEqual(Outbox.objects.count(), before)
+        # Nothing waits for an invented address. One failed email stays, so that staff can see one.
+        self.assertEqual(Outbox.objects.get(), failed)
         # Only the invented students answered.
         self.assertFalse(Poll.objects.filter(participation__user=guest).exists())
         with self.assertRaisesMessage(CommandError, "full already"):
