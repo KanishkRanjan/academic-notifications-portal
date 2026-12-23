@@ -387,7 +387,7 @@ const homeNotice = z.object({
   kind,
   audience: z.string(),
   at: z.string(),
-  unopened: z.boolean(),
+  unread: z.boolean(),
 });
 export type HomeNotice = z.infer<typeof homeNotice>;
 const homeWaiting = z.object({

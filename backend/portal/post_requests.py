@@ -198,6 +198,20 @@ def deadline(revision, recipient):
 NOT_THEIRS = Q(added_at__gte=F("revision__deadline"))
 
 
+def opened(user, revision):
+    """Record that this person opened a version they could see. Older versions of it are then read too."""
+    now = timezone.now()
+    mine = Recipient.objects.filter(
+        user=user,
+        revision__item=revision.item_id,
+        revision__number__lte=revision.number,
+        revision__state="published",
+        revision__effective_at__lte=now,
+    )
+    mine.update(read_at=now)
+    mine.filter(revision=revision, opened_at=None).update(opened_at=now)
+
+
 STAMPS = {"confirm": "acknowledged_at", "link": "link_opened_at", "file": "file_opened_at"}
 
 

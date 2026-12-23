@@ -29,9 +29,7 @@ import {
   Users,
   Vote,
   X,
-  ExternalLink,
   BarChart3,
-  History,
   Inbox,
 } from "lucide-react";
 import { Dialog, LoadError, PageHeading } from "../components/interaction";
@@ -49,9 +47,8 @@ import {
   dayName,
   NeedsResponse,
 } from "../components/announcements";
-import { PostIcon } from "../components/post-icon";
 import { PostPage } from "../components/post-page";
-import { RequestBadge } from "../components/post-requests";
+import { InboxPage } from "../components/inbox";
 import { Policies, WaitingPolicies } from "../components/policies";
 import { useOfflinePolicies } from "../components/offline-policies";
 import {
@@ -63,7 +60,6 @@ import {
   contentAllowed,
   loadSession,
   SIGNED_OUT,
-  sessionSchema,
   postSchema,
   workspaceSchema,
   detailSchema,
@@ -76,7 +72,6 @@ import {
   type PortalForm,
   type Poll,
   dateLabel,
-  POST_KINDS,
 } from "../lib/api";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
@@ -109,7 +104,7 @@ import {
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
-import { moment, plural } from "../lib/reports";
+import { plural } from "../lib/reports";
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -122,11 +117,9 @@ const navigation = [
   { id: "polls", label: "Polls", icon: Vote },
   { id: "meetings", label: "Meetings", icon: CalendarDays },
 ] satisfies { id: View; label: string; icon: typeof Bell }[];
-const kindLabel: Record<string, string> = POST_KINDS;
 const FEED_HELP: Partial<Record<View, string>> = {
   general: "News and notices from your college.",
   subject: "Notices about your college's subjects.",
-  inbox: "Notifications sent to you. What you still have to do comes first.",
 };
 function takeRecoveryLink(): RecoveryMode | null {
   const params = new URLSearchParams(window.location.hash.slice(1));
@@ -278,8 +271,15 @@ export default function Portal() {
         }
         if (post.upcoming) return;
         const s = await loadSession();
-        if (s.user && !s.user.must_change_password)
+        if (s.user && !s.user.must_change_password) {
           await api(`revisions/${post.revision_id}/open`, okSchema, {});
+          if (!post.historical)
+            setInbox((rows) =>
+              rows.map((row) =>
+                row.id === post.id ? { ...row, unread: false } : row,
+              ),
+            );
+        }
         if (!s.user && !guestViewsRecorded.current.has(post.revision_id)) {
           guestViewsRecorded.current.add(post.revision_id);
           void api(
@@ -302,6 +302,21 @@ export default function Portal() {
     },
     [],
   );
+
+  async function markRead(rows: Post[]) {
+    setError("");
+    const revisions = rows.map((row) => row.revision_id);
+    try {
+      await api("inbox/read", okSchema, { revisions });
+      setInbox((all) =>
+        all.map((row) =>
+          revisions.includes(row.revision_id) ? { ...row, unread: false } : row,
+        ),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not mark them as read.");
+    }
+  }
 
   function openPost(id: number, revision?: number, notice = false) {
     setError("");
@@ -329,6 +344,12 @@ export default function Portal() {
   }, [announcements, focusNotice, postId, view]);
 
   const userId = session?.user?.id;
+  useEffect(() => {
+    if (view !== "inbox" || !userId || postId || loading) return;
+    void api("inbox", z.array(postSchema))
+      .then(setInbox)
+      .catch(() => {});
+  }, [view, userId, postId, loading]);
   useEffect(() => {
     postRequest.current++;
     setReading(null);
@@ -408,8 +429,10 @@ export default function Portal() {
     go(`${workspacePath(category, "published")}?edit=${post.id}`);
   }
 
-  const pending = inbox.filter((p) => p.todo);
-  const pendingPolicies = pending.filter((p) => p.kind === "policy").length;
+  const unread = inbox.filter((p) => p.unread).length;
+  const pendingPolicies = inbox.filter(
+    (p) => p.todo && p.kind === "policy",
+  ).length;
   const can = (permission: string) =>
     session?.areas.some(
       (a) =>
@@ -436,26 +459,12 @@ export default function Portal() {
   const byDay = listsByDay(view);
   const subjects = view === "subject" ? subjectFeed(posts, params) : null;
   const feedPosts =
-    view === "inbox"
-      ? inbox
-      : view === "general"
-        ? announcements.map(withTodo)
-        : subjects
-          ? subjects.posts.map(withTodo)
-          : [];
-  const found = filterUpdates(feedPosts, params, view, readingTree);
-  // The inbox starts with what is left to do, soonest deadline first, then reminders, unless the
-  // student picks another order.
-  const inboxOrder = view === "inbox" && !params.get("sort");
-  const filtered = inboxOrder
-    ? [
-        ...found
-          .filter((post) => post.todo)
-          .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999")),
-        ...found.filter((post) => !post.todo && post.reminded_at),
-        ...found.filter((post) => !post.todo && !post.reminded_at),
-      ]
-    : found;
+    view === "general"
+      ? announcements.map(withTodo)
+      : subjects
+        ? subjects.posts.map(withTodo)
+        : [];
+  const filtered = filterUpdates(feedPosts, params, view, readingTree);
   const announcementType = view === "general" ? (params.get("type") ?? "") : "";
   // "See all" shows everything that needs a response, without the rest of the page.
   const waiting =
@@ -602,9 +611,7 @@ export default function Portal() {
             >
               <Inbox size={19} />
               <span>Your inbox</span>
-              {pending.length > 0 && (
-                <span className="nav-count">{pending.length}</span>
-              )}
+              {unread > 0 && <span className="nav-count">{unread}</span>}
             </a>
             <a
               className="nav-item"
@@ -748,13 +755,17 @@ export default function Portal() {
             </span>
             <button
               className="icon-button"
-              aria-label="Open your inbox"
+              aria-label={
+                unread > 0
+                  ? `Open your inbox, ${unread} unread`
+                  : "Open your inbox"
+              }
               onClick={() =>
                 session?.user ? navigate("inbox") : setLoginOpen(true)
               }
             >
               <Bell size={20} />
-              {pending.length > 0 && <i />}
+              {unread > 0 && <i />}
             </button>
           </div>
         </header>
@@ -906,7 +917,7 @@ export default function Portal() {
                     open={(post) => openPost(post.id)}
                   />
                 </>
-              ) : ["general", "subject", "inbox"].includes(view) ? (
+              ) : byDay ? (
                 <PageHeading
                   title={pageTitle}
                   help={
@@ -915,7 +926,7 @@ export default function Portal() {
                       : FEED_HELP[view]
                   }
                   actions={
-                    byDay && feedPosts.length > 0 ? (
+                    feedPosts.length > 0 ? (
                       <UpdateFilters
                         posts={feedPosts}
                         tree={readingTree}
@@ -958,36 +969,28 @@ export default function Portal() {
                   navigate={followNavigation}
                 />
               )}
-              {!waiting && ["general", "subject", "inbox"].includes(view) && (
-                <section aria-labelledby="updates-heading">
-                  {byDay ? (
-                    <div className="section-heading announcement-heading">
-                      <h2 id="updates-heading">
-                        All {pageTitle.toLowerCase()}
-                      </h2>
-                      {subjects ? (
-                        <SubjectFilter {...subjects} />
-                      ) : (
-                        <AnnouncementKinds
-                          posts={feedPosts}
-                          selected={announcementType}
-                        />
-                      )}
-                    </div>
-                  ) : (
-                    <h2 id="updates-heading" className="visually-hidden">
-                      {pageTitle}
-                    </h2>
-                  )}
-                  {!byDay && (
-                    <UpdateFilters
-                      key={view}
-                      posts={feedPosts}
-                      tree={readingTree}
-                      params={params}
-                      kind={view}
+              {view === "inbox" &&
+                (personalFailed ||
+                  (personal === "ready" && (
+                    <InboxPage
+                      posts={inbox}
+                      open={(post) => openPost(post.id)}
+                      markRead={markRead}
                     />
-                  )}
+                  )))}
+              {!waiting && byDay && (
+                <section aria-labelledby="updates-heading">
+                  <div className="section-heading announcement-heading">
+                    <h2 id="updates-heading">All {pageTitle.toLowerCase()}</h2>
+                    {subjects ? (
+                      <SubjectFilter {...subjects} />
+                    ) : (
+                      <AnnouncementKinds
+                        posts={feedPosts}
+                        selected={announcementType}
+                      />
+                    )}
+                  </div>
                   {filtered.length > 0 &&
                     filtered.length < feedPosts.length && (
                       <p role="status" className="count-label">
@@ -995,11 +998,7 @@ export default function Portal() {
                       </p>
                     )}
                   <div
-                    className={
-                      byDay
-                        ? `announcement-list${subjects ? " subject-list" : ""}`
-                        : "feed-list"
-                    }
+                    className={`announcement-list${subjects ? " subject-list" : ""}`}
                   >
                     {filtered.map((post, index) => {
                       const postedDay = dateLabel(
@@ -1013,67 +1012,40 @@ export default function Portal() {
                             dateLabel(
                               previous.published_at ?? previous.effective_at,
                             ));
-                      const group =
-                        inboxOrder &&
-                        filtered[0]?.todo &&
-                        (!previous || (previous.todo && !post.todo))
-                          ? post.todo
-                            ? "Needs your response"
-                            : "Everything else"
-                          : "";
                       return (
                         <Fragment key={post.revision_id}>
-                          {group && <h3 className="inbox-group">{group}</h3>}
                           {newDay && (
                             <h3 className="notice-day">
                               {dayName(post.published_at ?? post.effective_at)}
                             </h3>
                           )}
-                          {byDay ? (
-                            <AnnouncementRow
-                              post={post}
-                              highlighted={post.revision_id === focusNotice}
-                              showDate={!groupByPostedDay}
-                              open={() =>
-                                openPost(
-                                  post.id,
-                                  post.announcement_notice
-                                    ? post.revision_id
-                                    : undefined,
-                                  post.announcement_notice,
-                                )
-                              }
-                            />
-                          ) : (
-                            <PostCard
-                              post={post}
-                              open={() => openPost(post.id)}
-                            />
-                          )}
+                          <AnnouncementRow
+                            post={post}
+                            highlighted={post.revision_id === focusNotice}
+                            showDate={!groupByPostedDay}
+                            open={() =>
+                              openPost(
+                                post.id,
+                                post.announcement_notice
+                                  ? post.revision_id
+                                  : undefined,
+                                post.announcement_notice,
+                              )
+                            }
+                          />
                         </Fragment>
                       );
                     })}
-                    {filtered.length === 0 &&
-                      (view !== "inbox" || inbox.length > 0) && (
-                        <div className="empty">
-                          <Search size={28} />
-                          <h3>No updates found</h3>
-                          <p>
-                            Change the search or clear a filter to see more
-                            updates.
-                          </p>
-                        </div>
-                      )}
-                    {view === "inbox" && personalFailed}
-                    {view === "inbox" &&
-                      personal === "ready" &&
-                      !inbox.length && (
-                        <div className="empty">
-                          <Inbox />
-                          <h3>You’re all caught up</h3>
-                          <p>Your next notifications will appear here.</p>
-                        </div>
-                      )}
+                    {filtered.length === 0 && (
+                      <div className="empty">
+                        <Search size={28} />
+                        <h3>No updates found</h3>
+                        <p>
+                          Change the search or clear a filter to see more
+                          updates.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </section>
               )}
@@ -1303,62 +1275,6 @@ function RoutedFormStudio({
   );
 }
 
-function PostCard({ post, open }: { post: Post; open: () => void }) {
-  return (
-    <article className="post-card">
-      <PostIcon name={post.icon} />
-      <div className="post-content">
-        <div className="post-meta">
-          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
-          {post.reminded_at && <span className="badge">Reminder</span>}
-          {post.topics.map((topic) => (
-            <span className="badge" key={topic.id}>
-              {topic.label}
-            </span>
-          ))}
-          {post.mandatory && (
-            <span className="mandatory-label">Required notification</span>
-          )}
-          <time dateTime={post.effective_at}>
-            {dateLabel(post.effective_at)}
-          </time>
-        </div>
-        <a
-          className="post-title"
-          href={`/?post=${post.id}`}
-          onClick={(event) => {
-            if (
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            open();
-          }}
-        >
-          {post.title}
-        </a>
-        {post.reminder_note && (
-          <p className="reminder-note">Note from staff: {post.reminder_note}</p>
-        )}
-        <p>
-          {post.body.slice(0, 150)}
-          {post.body.length > 150 ? "…" : ""}
-        </p>
-        <div className="post-foot">
-          <span>
-            <Users size={13} aria-hidden="true" />
-            {post.audience}
-          </span>
-          <RequestBadge post={post} />
-        </div>
-      </div>
-      <ChevronRight className="post-open" size={20} aria-hidden="true" />
-    </article>
-  );
-}
 function LoginDialog({
   googleEnabled,
   forgot,

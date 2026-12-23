@@ -41,7 +41,7 @@ def read(user):
 
 
 def inbox(user, *related):
-    """This person's notices with what is left to do: by deadline first, then reminders, then the rest."""
+    """This person's notices, newest first, with what is left to do and whether each one is unread."""
     now = timezone.now()
     batch_id = access.class_card_batch_id(user)
     visible = ~Q(revision__item__kind="timetable")
@@ -71,8 +71,11 @@ def inbox(user, *related):
         record.reminder = sent.get(record.pk) if missing else None
         record.todo = missing and bool(record.left) and record.current
         record.due = min((s.due for s in record.left if s.due), default=None) if record.todo else None
-    records.sort(key=lambda r: r.reminder.at.timestamp() if r.reminder else 0, reverse=True)
-    records.sort(key=lambda r: (not r.todo, r.due is None, r.due.timestamp() if r.due else 0))
+        # A reminder brings the post back to the top as unread.
+        shown = reports.shown_to(record, record.revision)
+        record.at = max(shown, record.reminder.at) if record.reminder else shown
+        record.unread = record.read_at is None or bool(record.reminder and record.read_at < record.at)
+    records.sort(key=lambda r: (r.at, r.pk), reverse=True)
     return records
 
 
@@ -163,7 +166,7 @@ def notices(records):
             "kind": r.revision.item.kind,
             "audience": r.revision.item.audience_label,
             "at": reports.visible_from(r.revision).isoformat(),
-            "unopened": r.opened_at is None,
+            "unread": r.unread,
         }
         for r in found[:SHOWN]
     ]

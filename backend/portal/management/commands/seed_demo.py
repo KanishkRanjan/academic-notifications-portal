@@ -212,7 +212,8 @@ class Command(BaseCommand):
                     recipient.link_opened_at = acted
                 if revision.acknowledgement and (index + turn) % 4:
                     recipient.acknowledged_at = acted
-                recipient.save(update_fields=["opened_at", "link_opened_at", "acknowledged_at"])
+                recipient.read_at = recipient.opened_at
+                recipient.save(update_fields=["opened_at", "read_at", "link_opened_at", "acknowledged_at"])
                 if revision.question and (index + turn) % 4:
                     words = ["More time at the benches, please.", "The morning slots work well. Keep them."]
                     Reply.objects.create(
@@ -232,8 +233,9 @@ class Command(BaseCommand):
         reminder.recipients.set(waiting)
         for recipient in waiting[:2]:
             recipient.opened_at = recipient.opened_at or reminder.at + timedelta(hours=3)
+            recipient.read_at = reminder.at + timedelta(hours=3)
             recipient.acknowledged_at = reminder.at + timedelta(hours=4)
-            recipient.save(update_fields=["opened_at", "acknowledged_at"])
+            recipient.save(update_fields=["opened_at", "read_at", "acknowledged_at"])
         Outbox.objects.filter(recipient=waiting[-1]).update(
             status="failed", attempts=5, error="Synthetic delivery failure for the demo."
         )

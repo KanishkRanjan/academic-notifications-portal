@@ -275,11 +275,18 @@ def _revision_row(revision, request, record, imported, versions):
 
 
 def inbox_rows(request):
-    """This person's notices: what is left to do by its deadline, then reminders, then the rest."""
+    """This person's notices, newest first: the latest version of each post that was sent to them."""
+    latest = {}
     records = overview.inbox(request.user, *REVISION_FIELDS)
+    for record in records:
+        known = latest.get(record.revision.item_id)
+        if not known or known.revision.number < record.revision.number:
+            latest[record.revision.item_id] = record
+    records = [record for record in records if latest[record.revision.item_id] is record]
     rows = revision_rows((r.revision for r in records), request)
     for row, record in zip(rows, records):
         row["todo"], row["due"] = record.todo, record.due.isoformat() if record.due else None
+        row["at"], row["unread"] = record.at.isoformat(), record.unread
         if record.reminder:
             row["reminded_at"], row["reminder_note"] = record.reminder.at.isoformat(), record.reminder.note
     return rows
@@ -720,6 +727,15 @@ def handle(request, route):
         raise Http404
     if route == "inbox" and method == "GET":
         return Response(inbox_rows(request))
+    if route == "inbox/read" and method == "POST":
+        # Only what the student had on the page, so a post that has just arrived stays unread.
+        shown = data.get("revisions")
+        if not isinstance(shown, list):
+            raise ValidationError("Choose the notifications to mark as read.")
+        Recipient.objects.filter(user=request.user, revision__in=[number(pk) for pk in shown]).update(
+            read_at=timezone.now()
+        )
+        return Response({"ok": True})
     if route == "overview" and method == "GET":
         return Response(overview.read(request.user))
     if route == "preferences":
@@ -793,13 +809,7 @@ def handle(request, route):
         elif action == "reply":
             post_requests.reply(request.user, rev, data)
         elif action == "open":
-            Recipient.objects.filter(
-                revision=rev,
-                user=request.user,
-                opened_at=None,
-                revision__state="published",
-                revision__effective_at__lte=timezone.now(),
-            ).update(opened_at=timezone.now())
+            post_requests.opened(request.user, rev)
         elif action in {"upload", "upload-without-scan"}:
             access.require_content(request.user, "write", rev.item.area, rev.item.kind)
             if rev.state != "draft":

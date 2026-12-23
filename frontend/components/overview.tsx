@@ -163,7 +163,7 @@ export function Overview({
         kind: post.kind as HomeNotice["kind"],
         audience: post.audience,
         at: post.published_at ?? post.effective_at,
-        unopened: false,
+        unread: false,
       }));
   const line = current ? summary(current, now) : "";
   const latest = (
@@ -794,7 +794,7 @@ function Notices({
                   {KINDS[row.kind]} · {dateLabel(row.at)} · {row.audience}
                 </span>
               </div>
-              {row.unopened && <span className="badge">New</span>}
+              {row.unread && <span className="badge">New</span>}
             </li>
           ))}
         </ul>
