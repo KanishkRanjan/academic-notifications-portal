@@ -198,7 +198,9 @@ def revision_rows(revisions, request, detail=False, editing=False):
         for r in revisions
     ]
     written = post_requests.for_editor(revisions, now) if editing else {}
+    subjects = audiences.subjects({r.item_id: r.item.audience_keys for r in revisions})
     for revision, row in zip(revisions, rows):
+        row["subjects"] = subjects[revision.item_id]
         row["requests"] = asks.get(revision.pk, [])
         if editing:
             row["asks"] = written[revision.pk]

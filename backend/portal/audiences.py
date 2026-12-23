@@ -342,6 +342,27 @@ def tree(user, kind):
     return roots
 
 
+def subjects(audience_keys):
+    """The subjects each audience is about, by the same ids. An audience without a subject has none."""
+    offerings = {
+        key: {int(k.split("/")[0].split(":")[1]) for k in keys if k.startswith("offering:")}
+        for key, keys in audience_keys.items()
+    }
+    wanted = set().union(*offerings.values())
+    found = (
+        {o.pk: o.subject for o in Offering.objects.filter(pk__in=wanted).select_related("subject")}
+        if wanted
+        else {}
+    )
+    return {
+        key: [
+            {"code": code, "name": name}
+            for name, code in sorted({(found[i].name, found[i].code) for i in ids if i in found})
+        ]
+        for key, ids in offerings.items()
+    }
+
+
 def reading_tree():
     """Every current audience, for readers who filter published posts. Shows no counts or permissions."""
     catalogue = Catalogue()

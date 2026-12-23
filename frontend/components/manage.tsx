@@ -259,6 +259,13 @@ export function Workspace({
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
     );
   const canWrite = availableKinds.includes(category);
+  // Staff choose the icon of these posts. The value is the icon when no word in the title fits.
+  const ownIcon =
+    kind === "general"
+      ? "announcement"
+      : kind === "subject"
+        ? "subject"
+        : undefined;
   const editorLabel = {
     general: "announcement",
     exam: "exam notice",
@@ -667,7 +674,7 @@ export function Workspace({
                   summary,
                   description: kind === "policy" ? description : "",
                   kind,
-                  icon: kind === "general" ? icon || suggestIcon(title) : "",
+                  icon: ownIcon ? icon || suggestIcon(title, ownIcon) : "",
                   topics: supportsContentCategories(kind)
                     ? topics.filter((id) =>
                         editorTopics.some((topic) => topic.id === id),
@@ -786,11 +793,12 @@ export function Workspace({
               </small>
             </label>
           )}
-          {kind === "general" && (
+          {ownIcon && (
             <IconField
               key={editorKey}
               title={title}
               value={icon}
+              fallback={ownIcon}
               onChange={setIcon}
             />
           )}
@@ -910,8 +918,8 @@ export function Workspace({
             <details className="workspace-post-preview">
               <summary>Preview announcement</summary>
               <div className="icon-now">
-                {kind === "general" && (
-                  <PostIcon name={icon || suggestIcon(title)} />
+                {ownIcon && (
+                  <PostIcon name={icon || suggestIcon(title, ownIcon)} />
                 )}
                 <div>
                   <strong>{title}</strong>

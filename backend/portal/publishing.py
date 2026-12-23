@@ -33,6 +33,8 @@ KIND_ICONS = {
     "policy": Revision.Icon.POLICY,
     "timetable": Revision.Icon.CALENDAR,
 }
+# Staff choose the icon of these posts. Every other post uses the icon of its kind.
+CHOSEN_ICON_KINDS = {"general", "subject"}
 
 
 def audience(scope, at=None):
@@ -206,8 +208,10 @@ def write_revision(actor, data, item=None):
     if action_url:
         validate_links([action_url])
     icon = data.get("icon") or ""
-    if icon and (kind != "general" or icon not in Revision.Icon.values):
-        raise ValidationError("Choose an icon from the list. Only announcements have their own icon.")
+    if icon and (kind not in CHOSEN_ICON_KINDS or icon not in Revision.Icon.values):
+        raise ValidationError(
+            "Choose an icon from the list. Only announcements and subject updates have their own icon."
+        )
     description = data.get("description") or ""
     if not isinstance(description, str) or (description and kind != "policy"):
         raise ValidationError("Only policies have a short description.")

@@ -233,6 +233,7 @@ class PortalTests(TestCase):
         for wrong in ["rocket", ["library"], {"library": 1}, 7]:
             self.assertEqual(save(icon=wrong).status_code, 400, wrong)
         self.assertEqual(save(kind="exam", icon="library").status_code, 400)
+        self.assertEqual(save(kind="subject", icon="rocket").status_code, 400)
 
         chosen, plain = save(icon="library").json(), save().json()
         for saved in (chosen, plain):
@@ -247,6 +248,38 @@ class PortalTests(TestCase):
         # A post of another kind always uses the icon of its kind.
         self.assertEqual(
             self.client_for().get(f"/api/public/posts/{self.rev.item_id}").json()["icon"], "policy"
+        )
+
+    def test_a_subject_update_names_its_subject_and_keeps_its_icon(self):
+        batch = Membership.objects.get(student__user=self.student).batch
+        offering = academic.create_offering(
+            self.owner,
+            {
+                "subject": Subject.objects.create(code="CS201", name="Data Structures"),
+                "period": batch.period,
+                "batches": [batch],
+            },
+        )
+        keys = [f"offering:{offering.pk}", f"offering:{offering.pk}/batch:{batch.pk}"]
+        for number, (audience_keys, icon) in enumerate([(keys[:1], "lab"), (keys[1:], "")]):
+            revision = publishing.write_revision(
+                self.owner,
+                {
+                    "audience": audience_keys,
+                    "kind": "subject",
+                    "title": f"Lab moved {number}",
+                    "body": "Bring your laptop.",
+                    "summary": "New room",
+                    "icon": icon,
+                },
+            )
+            publishing.transition(self.owner, revision, "publish")
+            row = self.client_for().get(f"/api/public/posts/{revision.item_id}").json()
+            self.assertEqual(row["subjects"], [{"code": "CS201", "name": "Data Structures"}])
+            self.assertEqual(row["icon"], icon or "subject")
+        # A post for the whole college is about no subject.
+        self.assertEqual(
+            self.client_for().get(f"/api/public/posts/{self.rev.item_id}").json()["subjects"], []
         )
 
     def test_a_policy_keeps_its_short_description(self):

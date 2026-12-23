@@ -2,22 +2,23 @@ import type { MouseEvent } from "react";
 import { Check, Clock } from "lucide-react";
 import { dateLabel, POST_KINDS, type Post } from "../lib/api";
 import { updatePortalParams } from "../lib/portal-location";
+import { portalPaths } from "../lib/content-navigation";
 import { moment } from "../lib/reports";
 import { PostIcon } from "./post-icon";
+import { subjectNames } from "./subject-updates";
 
-/** The most cards above the list. The inbox shows everything that is left to do. */
+/** The most cards above the list. "See all" opens the rest on their own. */
 const CARDS = 3;
 
 const KINDS = [
   { type: "", label: "All" },
-  { type: "todo", label: "Needs a response" },
   { type: "general", label: "Announcements" },
   { type: "exam", label: "Exams" },
   { type: "policy", label: "Policies" },
 ];
 
 const hrefOf = (post: Post) =>
-  `/announcements?post=${post.id}${
+  `${post.kind === "subject" ? portalPaths.subject : portalPaths.general}?post=${post.id}${
     post.announcement_notice
       ? `&revision=${post.revision_id}&source=notice`
       : ""
@@ -92,53 +93,82 @@ function Due({ at }: { at: string }) {
   );
 }
 
-/** What this student still has to do, soonest first. */
+/**
+ * What this student still has to answer, soonest first: up to three cards on a wide screen and one
+ * short list on a phone. With `all` it is every one of them, as rows like the page's own list.
+ */
 export function NeedsResponse({
   posts,
+  all = false,
   open,
 }: {
   posts: Post[];
+  all?: boolean;
   open: (post: Post) => void;
 }) {
   if (!posts.length) return null;
+  if (all)
+    return (
+      <section
+        className={`announcement-list${posts[0].kind === "subject" ? " subject-list" : ""}`}
+        aria-label="Needs your response"
+      >
+        {posts.map((post) => (
+          <AnnouncementRow
+            key={post.revision_id}
+            post={post}
+            highlighted={false}
+            showDate={false}
+            open={() => open(post)}
+          />
+        ))}
+      </section>
+    );
   return (
     <section className="response-section" aria-labelledby="response-heading">
-      <div className="section-heading">
-        <h2 id="response-heading">
-          <span className="wide-only">Needs your response</span>
-          <span className="phone-only">To do</span>
-        </h2>
-        {posts.length > CARDS && (
-          <a href="/inbox" aria-label={`See all ${posts.length} in your inbox`}>
-            See all {posts.length}
-            <span className="wide-only"> in your inbox</span>
-          </a>
-        )}
-      </div>
-      <ul className="response-cards">
-        {posts.slice(0, CARDS).map((post) => (
-          <li key={post.revision_id}>
-            <div className="response-card-top">
-              <PostIcon name={post.icon} />
-              {post.due ? (
-                <Due at={post.due} />
-              ) : (
-                <span className="muted">No deadline</span>
-              )}
-            </div>
-            <h3>{post.title}</h3>
-            <p>{excerpt(post)}</p>
-            <a
-              className="button primary"
-              href={hrefOf(post)}
-              aria-label={`${nextStep(post)}: ${post.title}`}
-              onClick={(event) => plainClick(event, () => open(post))}
+      <div className="response-box">
+        <div className="section-heading">
+          <h2 id="response-heading">Needs your response</h2>
+          {posts.length > CARDS && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                updatePortalParams({ type: "todo" });
+                window.scrollTo(0, 0);
+              }}
             >
-              {nextStep(post)}
-            </a>
-          </li>
-        ))}
-      </ul>
+              See all {posts.length}
+            </button>
+          )}
+        </div>
+        <ul className="response-cards">
+          {posts.slice(0, CARDS).map((post) => {
+            const subject = subjectNames(post);
+            return (
+              <li key={post.revision_id}>
+                <PostIcon name={post.icon} />
+                {post.due ? (
+                  <Due at={post.due} />
+                ) : (
+                  <span className="muted small">No deadline</span>
+                )}
+                {subject && <span className="response-subject">{subject}</span>}
+                <h3>{post.title}</h3>
+                <p>{excerpt(post)}</p>
+                <a
+                  className="button primary"
+                  href={hrefOf(post)}
+                  aria-label={`${nextStep(post)}: ${post.title}`}
+                  onClick={(event) => plainClick(event, () => open(post))}
+                >
+                  <span>{nextStep(post)}</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </section>
   );
 }
@@ -153,9 +183,7 @@ export function AnnouncementKinds({
 }) {
   const kinds = KINDS.filter(
     ({ type }) =>
-      !type ||
-      type === selected ||
-      posts.some((post) => (type === "todo" ? post.todo : post.kind === type)),
+      !type || type === selected || posts.some((post) => post.kind === type),
   );
   if (kinds.length < 3) return null;
   return (
@@ -194,7 +222,10 @@ export function AnnouncementRow({
   const asks =
     !done && post.requests.length > 0 && (post.todo || !post.eligible);
   const status = done || showDue || asks;
+  const subject = post.kind === "subject" ? subjectNames(post) : "";
   const collegeWide = post.audience_keys.includes("college");
+  // A subject's own name already says who the post is for, unless it is for some of its batches.
+  const narrow = post.audience_keys.some((key) => key.includes("/"));
   const details = [
     post.mandatory && <strong key="required">Required notification</strong>,
     post.announcement_notice && (
@@ -204,9 +235,11 @@ export function AnnouncementRow({
       </span>
     ),
     post.reminder_of && <span key="reminder">Reminder</span>,
-    status && !collegeWide && <span key="audience">{post.audience}</span>,
+    (subject ? narrow : status && !collegeWide) && (
+      <span key="audience">{post.audience}</span>
+    ),
     showDate && (
-      <span className="wide-only" key="date">
+      <span className={subject ? undefined : "wide-only"} key="date">
         Posted <time dateTime={posted}>{dateLabel(posted)}</time>
       </span>
     ),
@@ -219,7 +252,7 @@ export function AnnouncementRow({
   return (
     <article
       id={`notice-${post.revision_id}`}
-      className={`announcement-row${highlighted ? " highlighted" : ""}`}
+      className={`announcement-row${subject ? " with-subject" : ""}${highlighted ? " highlighted" : ""}`}
     >
       <PostIcon name={post.icon} />
       <time className="announcement-when phone-only" dateTime={posted}>
@@ -239,6 +272,7 @@ export function AnnouncementRow({
         )}
       </div>
       <div className="announcement-status">
+        {subject && <span>{subject}</span>}
         {done ? (
           <span className="ack-done">
             <Check size={15} aria-hidden="true" /> Done
@@ -248,9 +282,11 @@ export function AnnouncementRow({
         ) : asks ? (
           <span className="ack-pending">Needs a response</span>
         ) : (
-          <span className={collegeWide ? "wide-only" : ""}>
-            {post.audience}
-          </span>
+          !subject && (
+            <span className={collegeWide ? "wide-only" : ""}>
+              {post.audience}
+            </span>
+          )
         )}
       </div>
     </article>
