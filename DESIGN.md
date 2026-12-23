@@ -38,6 +38,9 @@ Other patterns:
 - **A week of classes:** `/class-card` is a calendar that works like Google Calendar. The timeline is always 08:00 to 20:00 with hours of the same height, and only a class outside those hours makes it longer. Every class is exactly as long as it lasts, in the colour of its subject; exams are yellow and the class that is on now is solid blue. Day columns have the same width. Classes that clash share the column: beside each other, or the later one over the earlier one where that is too narrow. An orange line marks the time now. Pressing a class shows all its details. A phone shows one day, with a button for each day of the week above it.
 - **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category or of the post's icon. The title has the whole width and the drawing stands beside the details. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
+- **Moving around on a phone:** a bar at the bottom has the four pages used most and **More**, which opens the rest as a list that comes up from the bottom. The top bar has only the school's mark, the name and the bell. The bar goes on the page of one post, where the answer needs that place.
+- **No connection:** the page stays as it was, with one grey line under the top bar: **No connection**, and when it was updated. Never a red error, and never another page instead. What is not on the device shows a drawing, one sentence and no button, because it opens by itself. A button that sends something is off and says **Reconnect to reply**.
+- **Installing:** a blue band in Preferences and a line in the menu, only on a phone that does not have the app. Nothing pops up by itself.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
 - **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.
 - **Sign in needed:** a drawing, what the page is for, and **Sign in**. See `components/signed-out.tsx`.
@@ -97,7 +100,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
 - `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
 - `PostPage` and `Checklist`: one post, and what it asks of the reader.
-- `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
+- `Dialog`, `LoadError`, `Picker`: use these instead of new ones. `Dialog` with `sheet` comes up from the bottom of a phone. `LoadError` also knows what to show without a connection.
 - `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day. `FirstItem` and `PlainRow` are the coloured area and the rows, for any page. Give a row an `action` when several things can be started.
 - `PostArt`: the drawing and colour that go with each of the 20 icons. A new icon needs both.
 - `PageDrawing`: the drawing that stands for a page, such as Forms. `ClassArt` and `ExamArt` are the timetable in blue and the exam paper in yellow, for a class and an exam.
@@ -107,7 +110,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 
 ## Screen widths
 
-Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs, filter buttons and wide tables, inside their own box.
+Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone, with the bar at the bottom). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs, filter buttons and wide tables, inside their own box.
 
 ## Colour
 
@@ -117,7 +120,7 @@ Only the variables. Brown means late or required, red means an error or somethin
 
 - Add a text size, weight, breakpoint or colour that is not listed here.
 - Use the browser's own file button, checkbox or radio button, or a raw `toLocaleString()` date.
-- Round the corners of something that touches the edges of the screen.
+- Round the corners of something that touches the edges of the screen. Only a list that comes up from the bottom has 12px corners at its top.
 - Put a pale square or circle behind an icon.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
 - Crowd everything to the left while the right side stays empty. Rows use the full width.

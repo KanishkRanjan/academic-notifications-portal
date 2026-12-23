@@ -115,6 +115,7 @@ export function PostPage({
   session,
   categories,
   offline,
+  partial,
   backLabel,
   login,
   back,
@@ -126,6 +127,8 @@ export function PostPage({
   session: Session | null;
   categories: Session["announcement_topics"];
   offline: boolean;
+  /** Only the text is on this device, without files, links and earlier versions. */
+  partial: boolean;
   /** The page that `back` returns to. */
   backLabel: string;
   login: () => void;
@@ -137,6 +140,9 @@ export function PostPage({
 }) {
   const [error, setError] = useState("");
   const [versions, setVersions] = useState(false);
+  // A picture or PDF that is already open stays when the connection goes.
+  const [reached, setReached] = useState(!offline);
+  if (!offline && !reached) setReached(true);
   const policy = post.kind === "policy";
   const answerable = !post.historical && !post.upcoming;
   const mine = !!session?.user && post.eligible && !post.excused && answerable;
@@ -265,7 +271,7 @@ export function PostPage({
               {file.scan === "bypassed" && (
                 <p className="mandatory-label">Malware scan skipped</p>
               )}
-              {file.mime.startsWith("image/") ? (
+              {!reached ? null : file.mime.startsWith("image/") ? (
                 <img
                   className="inline-image"
                   alt={file.filename}
@@ -290,6 +296,12 @@ export function PostPage({
               </a>
             </div>
           ))}
+          {offline && (partial || files.length > 0) && (
+            <p className="muted small offline-files">
+              {partial ? "Files and links show" : "Files open"} when you’re back
+              online.
+            </p>
+          )}
           {error && (
             <p className="error" role="alert">
               {error}

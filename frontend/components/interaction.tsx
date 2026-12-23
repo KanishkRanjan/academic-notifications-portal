@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -7,16 +8,21 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import { UNREACHABLE } from "../lib/api";
+import { NotHere } from "./connection";
 
 export function Dialog({
   heading,
   onDismiss,
   dismissOnBackdrop = false,
+  sheet = false,
   children,
 }: {
   heading: string;
   onDismiss?: () => void;
   dismissOnBackdrop?: boolean;
+  /** On a phone it comes up from the bottom. */
+  sheet?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -31,7 +37,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className="modal panel"
+      className={`modal panel${sheet ? " sheet" : ""}`}
       aria-labelledby={heading}
       onCancel={(event) => {
         event.preventDefault();
@@ -283,6 +289,12 @@ export function LoadError({
   message: string;
   retry: () => void;
 }) {
+  const latest = useRef(retry);
+  useEffect(() => {
+    latest.current = retry;
+  });
+  const again = useCallback(() => latest.current(), []);
+  if (message === UNREACHABLE) return <NotHere retry={again} />;
   return (
     <div className="load-error">
       <p role="alert" className="error">

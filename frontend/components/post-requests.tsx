@@ -747,6 +747,11 @@ function ReplyForm({
         )}
       </div>
     );
+  // A copy on this device says that a reply was sent, never what it said.
+  if (request.done && !saved)
+    return (
+      <p className="muted small">Your reply shows when you’re back online.</p>
+    );
   return (
     <form
       ref={form}

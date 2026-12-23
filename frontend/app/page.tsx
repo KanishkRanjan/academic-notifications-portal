@@ -50,16 +50,20 @@ import {
 import { PostPage } from "../components/post-page";
 import { InboxPage } from "../components/inbox";
 import { Policies, WaitingPolicies } from "../components/policies";
-import { useOfflinePolicies } from "../components/offline-policies";
+import { NoConnection } from "../components/connection";
 import {
-  offlinePolicies,
-  supportsOfflinePolicies,
-} from "../lib/offline-policies";
+  InstallItem,
+  useIconCount,
+  useOfflinePages,
+} from "../components/install";
+import { isOffline, keepReady, onReturn, useConnection } from "../lib/saved";
+import { addDays, collegeToday, mondayOf } from "../lib/documents";
 import {
   api,
   contentAllowed,
   loadSession,
   SIGNED_OUT,
+  UNREACHABLE,
   postSchema,
   workspaceSchema,
   detailSchema,
@@ -121,6 +125,27 @@ const FEED_HELP: Partial<Record<View, string>> = {
   general: "News and notices from your college.",
   subject: "Notices about your college's subjects.",
 };
+/** The pages at the bottom of a phone. The others are behind More. */
+const MAIN_PAGES = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "timetable", label: "Class card", icon: CalendarDays },
+  { id: "exam", label: "Exams", icon: GraduationCap },
+  { id: "inbox", label: "Inbox", icon: Inbox },
+] satisfies { id: View; label: string; icon: typeof Bell }[];
+const isMainPage = (view: View) => MAIN_PAGES.some(({ id }) => id === view);
+
+/** What a post's page shows when only its row in a list is on this device. */
+const textOnly = (post: Post): Detail => ({
+  ...post,
+  personal: [],
+  links: [],
+  current_revision: post.revision_id,
+  historical: false,
+  upcoming: false,
+  history: [],
+  attachments: [],
+});
+
 function takeRecoveryLink(): RecoveryMode | null {
   const params = new URLSearchParams(window.location.hash.slice(1));
   const uid = params.get("reset_uid"),
@@ -140,7 +165,8 @@ function takeRecoveryLink(): RecoveryMode | null {
 }
 
 export default function Portal() {
-  const offline = useOfflinePolicies();
+  const { offline } = useConnection();
+  useOfflinePages();
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [announcements, setAnnouncements] = useState<Post[]>([]);
@@ -165,6 +191,7 @@ export default function Portal() {
   const [reading, setReading] = useState<{
     key: string;
     post: Detail | null;
+    partial?: boolean;
   } | null>(null);
   const readingKey = postId
     ? `${postId}:${revisionId ?? "current"}:${sourceNotice}`
@@ -176,13 +203,22 @@ export default function Portal() {
   const mustChangePassword = session?.user?.must_change_password ?? false;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  // Whether there is anything to show: from the portal, or kept on this device.
+  const [loaded, setLoaded] = useState(false);
+  // Goes up when the portal can be reached again, so that the page reads its own part again.
+  const [visit, setVisit] = useState(0);
   const [mobile, setMobile] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
     if (mobile)
-      sidebar.current?.querySelector<HTMLAnchorElement>("nav a")?.focus();
+      Array.from(
+        sidebar.current?.querySelectorAll<HTMLAnchorElement>("nav a") ?? [],
+      )
+        .find((link) => link.getClientRects().length > 0)
+        ?.focus({ preventScroll: true });
   }, [mobile]);
   useEffect(() => {
     const onPopState = () => {
@@ -194,7 +230,9 @@ export default function Portal() {
   }, []);
   function closeMenu() {
     setMobile(false);
+    // Only one of the two is on the screen, and focusing the other does nothing.
     menuButton.current?.focus();
+    moreButton.current?.focus();
   }
   const refresh = useCallback(async () => {
     const current = await loadSession();
@@ -208,6 +246,7 @@ export default function Portal() {
     setPosts(currentPosts);
     setReadingTree(audienceTree);
     setAnnouncements(notices);
+    setLoaded(true);
     if (current.user && !current.user.must_change_password) {
       const [i, f, p] = await Promise.all([
         api("inbox", z.array(postSchema)),
@@ -221,6 +260,16 @@ export default function Portal() {
       setForms(f);
       setPolls(p);
       setPersonal("ready");
+      if (current.user.category === "student")
+        void keepReady([
+          "overview",
+          "my-schedule",
+          `my-schedule?week=${mondayOf(collegeToday())}`,
+          `my-schedule?week=${addDays(mondayOf(collegeToday()), 7)}`,
+          "meetings",
+          "google/status",
+          "preferences",
+        ]);
     } else {
       setInbox([]);
       setForms([]);
@@ -248,6 +297,11 @@ export default function Portal() {
     window.addEventListener(SIGNED_OUT, onSignedOut);
     return () => window.removeEventListener(SIGNED_OUT, onSignedOut);
   }, [refresh]);
+  // Every post that some list holds, for reading one without a connection.
+  const known = useRef<Post[]>([]);
+  useEffect(() => {
+    known.current = [...inbox, ...posts, ...announcements];
+  }, [inbox, posts, announcements]);
   const guestViewsRecorded = useRef(new Set<number>());
   const postRequest = useRef(0);
   const readPost = useCallback(
@@ -261,15 +315,7 @@ export default function Portal() {
         );
         if (requestId !== postRequest.current) return;
         setReading({ key, post });
-        if (
-          post.kind === "policy" &&
-          !revision &&
-          !post.historical &&
-          supportsOfflinePolicies()
-        ) {
-          void offlinePolicies({ type: "save-policy", id }).catch(() => {});
-        }
-        if (post.upcoming) return;
+        if (post.upcoming || isOffline()) return;
         const s = await loadSession();
         if (s.user && !s.user.must_change_password) {
           await api(`revisions/${post.revision_id}/open`, okSchema, {});
@@ -292,9 +338,21 @@ export default function Portal() {
         }
       } catch (e) {
         if (requestId !== postRequest.current) return;
+        const unreachable = e instanceof Error && e.message === UNREACHABLE;
+        const row = unreachable
+          ? known.current.find((post) =>
+              revision ? post.revision_id === revision : post.id === id,
+            )
+          : undefined;
         setReading((current) =>
-          current?.key === key && current.post ? current : { key, post: null },
+          current?.key === key && current.post
+            ? current
+            : row
+              ? { key, post: textOnly(row), partial: true }
+              : { key, post: null },
         );
+        // Without a connection the page itself says what is missing.
+        if (unreachable) return;
         setError(
           e instanceof Error ? e.message : "Could not open announcement.",
         );
@@ -392,14 +450,17 @@ export default function Portal() {
       }
     })();
   }, [refresh]);
-  const currentPolicyId =
-    detail?.kind === "policy" && !detail.historical ? detail.id : null;
-  useEffect(() => {
-    if (currentPolicyId === null) return;
-    const reconnect = () => window.location.reload();
-    window.addEventListener("online", reconnect);
-    return () => window.removeEventListener("online", reconnect);
-  }, [currentPolicyId]);
+  useEffect(
+    () =>
+      onReturn((own) => {
+        setError("");
+        setPersonal((state) => (state === "failed" ? "none" : state));
+        void refresh().catch(() => {});
+        if (own) setVisit((count) => count + 1);
+        if (postId) void readPost(postId, revisionId, sourceNotice);
+      }),
+    [refresh, readPost, postId, revisionId, sourceNotice],
+  );
   function go(destination: string, replace = false) {
     setError("");
     setMobile(false);
@@ -431,6 +492,7 @@ export default function Portal() {
   }
 
   const unread = inbox.filter((p) => p.unread).length;
+  useIconCount(unread);
   const pendingPolicies = inbox.filter(
     (p) => p.todo && p.kind === "policy",
   ).length;
@@ -496,7 +558,7 @@ export default function Portal() {
   };
   const personalFailed = personal === "failed" && (
     <LoadError
-      message="This could not be loaded."
+      message={offline ? UNREACHABLE : "This could not be loaded."}
       retry={() => {
         setError("");
         void refresh().catch((e) =>
@@ -559,12 +621,24 @@ export default function Portal() {
             mobile &&
             event.relatedTarget &&
             !event.currentTarget.contains(event.relatedTarget) &&
-            event.relatedTarget !== menuButton.current
+            event.relatedTarget !== menuButton.current &&
+            event.relatedTarget !== moreButton.current
           )
             setMobile(false);
         }}
         className={`sidebar ${mobile ? "mobile-open" : ""}`}
       >
+        <div className="menu-heading">
+          <h2>More</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close"
+            onClick={closeMenu}
+          >
+            <X size={22} />
+          </button>
+        </div>
         <a
           className="brand"
           href="/"
@@ -583,13 +657,13 @@ export default function Portal() {
             of Technology
           </span>
         </a>
-        <div className="nav-label">YOUR CAMPUS</div>
+        <div className="nav-label own">YOUR CAMPUS</div>
         <nav>
           {navigation.map((n) => (
             <a
               key={n.id}
               aria-current={view === n.id && !detail ? "page" : undefined}
-              className={`nav-item ${view === n.id && !detail ? "active" : ""}`}
+              className={`nav-item ${view === n.id && !detail ? "active" : ""}${isMainPage(n.id) ? " main-page" : ""}`}
               href={portalPaths[n.id]}
               onClick={followNavigation}
             >
@@ -603,10 +677,10 @@ export default function Portal() {
         </nav>
         {session?.user && (
           <>
-            <div className="nav-label">PERSONAL</div>
+            <div className="nav-label own">PERSONAL</div>
             <a
               aria-current={view === "inbox" && !detail ? "page" : undefined}
-              className={`nav-item ${view === "inbox" ? "active" : ""}`}
+              className={`nav-item main-page ${view === "inbox" ? "active" : ""}`}
               href={portalPaths.inbox}
               onClick={followNavigation}
             >
@@ -695,6 +769,7 @@ export default function Portal() {
             )}
           </>
         )}
+        <InstallItem />
         <div className="sidebar-bottom">
           {session?.user ? (
             <div className="account">
@@ -705,15 +780,17 @@ export default function Portal() {
               </div>
               <button
                 className="icon-button"
-                title="Sign out"
+                title={offline ? "Reconnect to sign out" : "Sign out"}
                 aria-label="Sign out"
+                disabled={offline}
                 onClick={async () => {
                   await api("logout", okSchema, {});
                   await refresh();
                   navigate("overview");
                 }}
               >
-                <LogOut size={17} />
+                <LogOut size={17} aria-hidden="true" />
+                <span>Sign out</span>
               </button>
             </div>
           ) : (
@@ -730,6 +807,15 @@ export default function Portal() {
       {mobile && <div className="menu-backdrop" onClick={closeMenu} />}
       <div className="main-shell">
         <header className="topbar">
+          <a className="phone-brand" href="/" onClick={followNavigation}>
+            <Image
+              src="/newton-school-mark.svg"
+              width={25}
+              height={32}
+              alt=""
+            />
+            Campus
+          </a>
           <div className="breadcrumb">
             <button
               className="mobile-menu"
@@ -770,37 +856,11 @@ export default function Portal() {
             </button>
           </div>
         </header>
+        <NoConnection />
         <main id="main" ref={main} tabIndex={-1}>
-          {offline && (
-            <div role="status" className="notice policy-offline-status">
-              <span>
-                You’re offline. Open a saved copy to check when it was last
-                verified.
-              </span>
-              <a
-                href={
-                  detail?.kind === "policy"
-                    ? `/offline-policies.html?post=${detail.id}`
-                    : "/offline-policies.html"
-                }
-              >
-                {detail?.kind === "policy"
-                  ? "Open saved copy"
-                  : "Saved policies"}
-              </a>
-            </div>
-          )}
-          {error && (
+          {error && loaded && !(offline && error === UNREACHABLE) && (
             <div role="alert" className="error alert">
-              <span>
-                {error}
-                {!offline && error.startsWith("Could not reach the portal") && (
-                  <>
-                    {" "}
-                    <a href="/offline-policies.html">Saved policies</a>
-                  </>
-                )}
-              </span>
+              <span>{error}</span>
               <button
                 className="icon-button"
                 aria-label="Dismiss error"
@@ -815,12 +875,33 @@ export default function Portal() {
               <span className="spinner" />
               Opening your campus…
             </div>
+          ) : !loaded ? (
+            <>
+              <PageHeading title={pageTitle} />
+              <LoadError
+                message={error || UNREACHABLE}
+                retry={() => {
+                  setError("");
+                  void refresh().catch((e) =>
+                    setError(
+                      e instanceof Error ? e.message : "Could not load.",
+                    ),
+                  );
+                }}
+              />
+            </>
+          ) : postId && !detail && offline ? (
+            <LoadError
+              message={UNREACHABLE}
+              retry={() => void readPost(postId, revisionId, sourceNotice)}
+            />
           ) : detail ? (
             <PostPage
               key={detail.revision_id}
               post={detail}
               session={session}
               offline={offline}
+              partial={!!reading?.partial}
               edit={
                 !detail.historical &&
                 session?.areas.some(
@@ -860,7 +941,7 @@ export default function Portal() {
               />
             </>
           ) : (
-            <>
+            <Fragment key={visit}>
               {view === "overview" ? (
                 <Overview
                   key={userId ?? "guest"}
@@ -967,7 +1048,6 @@ export default function Portal() {
                   categories={policyCategories}
                   params={params}
                   tree={readingTree}
-                  offline={offline}
                   openPost={(id) => openPost(id)}
                   navigate={followNavigation}
                 />
@@ -1069,7 +1149,8 @@ export default function Portal() {
                       Back to forms
                     </button>
                     <ResponseForm
-                      key={activeForm.version_id}
+                      // A copy on this device has no answers, so the form starts again with them.
+                      key={`${activeForm.version_id}:${activeForm.submitted && !activeForm.answers}`}
                       form={activeForm}
                       done={() => void refresh()}
                     />
@@ -1157,13 +1238,45 @@ export default function Portal() {
                   chosen={routeId(params, "meeting")}
                 />
               )}
-            </>
+            </Fragment>
           )}
         </main>
         <footer className="main-footer">
           <span>Campus · Academic notifications</span>
         </footer>
       </div>
+      <nav className="tab-bar" aria-label="Main pages">
+        {MAIN_PAGES.map(({ id, label, icon: Icon }) => (
+          <a
+            key={id}
+            href={portalPaths[id]}
+            aria-current={!mobile && section === id ? "page" : undefined}
+            aria-label={
+              id === "inbox" && unread > 0
+                ? `${label}, ${unread} unread`
+                : undefined
+            }
+            onClick={followNavigation}
+          >
+            <Icon size={24} aria-hidden="true" />
+            {label}
+            {id === "inbox" && unread > 0 && (
+              <b aria-hidden="true">{unread > 99 ? "99+" : unread}</b>
+            )}
+          </a>
+        ))}
+        <button
+          type="button"
+          ref={moreButton}
+          className={mobile || !isMainPage(section) ? "current" : undefined}
+          aria-expanded={mobile}
+          aria-controls="campus-navigation"
+          onClick={() => (mobile ? closeMenu() : setMobile(true))}
+        >
+          <Menu size={24} aria-hidden="true" />
+          More
+        </button>
+      </nav>
       {loginOpen && (
         <LoginDialog
           googleEnabled={session?.google_signin ?? false}

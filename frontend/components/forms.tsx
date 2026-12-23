@@ -37,6 +37,7 @@ import { AudiencePicker } from "./audience-picker";
 import { PageHeading } from "./interaction";
 import { ResponseUpload } from "./uploads";
 import { moment } from "../lib/reports";
+import { useConnection } from "../lib/saved";
 
 const fieldLabels: Record<Field["type"], string> = {
   text: "Short answer",
@@ -203,6 +204,9 @@ export function ResponseForm({
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const uploadingAny = Object.values(uploading).some(Boolean);
   const closed = new Date(form.deadline) < new Date();
+  const { offline } = useConnection();
+  // A copy on this device says that it was sent, never what was answered.
+  const kept = form.submitted && !form.answers;
   return (
     <section className="form-response">
       <h1>{form.title}</h1>
@@ -235,7 +239,9 @@ export function ResponseForm({
           only your latest answers.
         </p>
       )}
-      {!receipt || form.editable ? (
+      {kept && form.editable ? (
+        <p className="muted">Your answers show when you’re back online.</p>
+      ) : !receipt || form.editable ? (
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -279,16 +285,18 @@ export function ResponseForm({
             </p>
           )}
           <button
-            disabled={busy || closed || uploadingAny}
+            disabled={busy || closed || uploadingAny || offline}
             className="button primary"
           >
             {closed
               ? "Form closed"
-              : busy
-                ? "Submitting…"
-                : receipt
-                  ? "Update response"
-                  : "Submit response"}
+              : offline
+                ? "Reconnect to submit"
+                : busy
+                  ? "Submitting…"
+                  : receipt
+                    ? "Update response"
+                    : "Submit response"}
           </button>
           <p className="fine-print">
             Your response is linked to your college account and visible to

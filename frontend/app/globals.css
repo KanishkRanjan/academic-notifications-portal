@@ -17,6 +17,8 @@ body {
   /* A word too long for its box breaks; every other word stays whole. */
   overflow-wrap: break-word;
   margin: 0;
+  /* Beside the camera of a phone that is held sideways. */
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   background: var(--canvas);
   color: var(--ink);
   font: 16px/1.55 var(--font-ui);
@@ -1991,8 +1993,97 @@ pre {
   border-radius: 8px;
 }
 .mobile-menu,
-.menu-backdrop {
+.menu-backdrop,
+.menu-heading,
+.phone-brand,
+.tab-bar,
+.account button span {
   display: none;
+}
+.no-connection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px max(40px, (100% - 1440px) / 2);
+  background: var(--neutral-200);
+  font-size: var(--text-14);
+}
+.no-connection strong {
+  font-weight: 550;
+}
+.no-connection span {
+  margin-left: auto;
+}
+.no-connection p {
+  flex-basis: 100%;
+  margin: 0;
+}
+/* The page that is missing has no age. */
+.main-shell:has(.not-here) .no-connection span {
+  display: none;
+}
+.post-text > .offline-files {
+  margin-bottom: 24px;
+}
+.not-here {
+  display: grid;
+  justify-items: center;
+  padding: 32px 0;
+  text-align: center;
+}
+.not-here svg {
+  width: min(250px, 80%);
+}
+.not-here h2 {
+  margin-top: 24px;
+}
+.not-here p {
+  max-width: 320px;
+  margin: 8px 0 0;
+  text-wrap: pretty;
+}
+.not-here p.small {
+  margin-top: 16px;
+}
+.install-band {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 20px 24px;
+  border-radius: 12px;
+  background: #d8eaff;
+}
+.install-band > svg {
+  flex: none;
+  width: 136px;
+}
+.install-band h2 {
+  font-size: var(--text-18);
+  text-wrap: balance;
+}
+.install-band p {
+  margin: 4px 0 12px;
+  font-size: var(--text-14);
+}
+.install-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.install-steps li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-16);
+}
+.install-steps svg {
+  flex: none;
+  color: var(--accent);
 }
 .skip-link {
   position: fixed;
@@ -2012,6 +2103,7 @@ pre {
     --page-bottom: 48px;
   }
   .topbar,
+  .no-connection,
   .main-footer {
     padding-inline: 24px;
   }
@@ -2094,14 +2186,189 @@ pre {
     --page-bottom: 48px;
   }
   .topbar,
-  .main-footer {
+  .no-connection {
     padding-inline: 16px;
+  }
+  /* The pages used most are at the bottom of the screen. More opens the menu as a list above them. */
+  .app-shell {
+    --tab-bar: calc(61px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: var(--tab-bar);
+  }
+  main {
+    min-height: calc(100dvh - 64px - var(--tab-bar));
+  }
+  .main-footer,
+  .topbar .breadcrumb,
+  .sidebar .brand,
+  .sidebar .main-page,
+  .nav-label.own {
+    display: none;
+  }
+  .phone-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    color: var(--ink);
+    font-size: var(--text-16);
+    font-weight: 650;
+  }
+  .tab-bar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 0 4px env(safe-area-inset-bottom, 0px);
+    border-top: 1px solid var(--line);
+    background: var(--neutral-0);
+  }
+  .tab-bar > * {
+    position: relative;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 4px;
+    min-height: 60px;
+    padding: 0;
+    color: var(--muted);
+    font-size: var(--text-12);
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .tab-bar :is([aria-current], .current) {
+    color: var(--accent);
+    font-weight: 650;
+  }
+  .tab-bar b {
+    position: absolute;
+    top: 4px;
+    left: calc(50% + 4px);
+    min-width: 20px;
+    padding: 0 4px;
+    border: 2px solid var(--neutral-0);
+    border-radius: 12px;
+    background: var(--accent);
+    color: var(--neutral-0);
+    font-weight: 650;
+    line-height: 16px;
+    text-align: center;
+  }
+  /* A single post keeps the bottom of the screen for its answer. */
+  .app-shell:has(.post-page) {
+    --tab-bar: 0px;
+  }
+  .app-shell:has(.post-page) .tab-bar {
+    display: none;
+  }
+  .menu-backdrop {
+    inset: 0;
+    z-index: 45;
+  }
+  .sidebar.mobile-open {
+    inset: auto 0 var(--tab-bar);
+    z-index: 50;
+    width: 100%;
+    max-height: calc(100dvh - 64px - var(--tab-bar));
+    padding: 16px 16px 0;
+    border: 0;
+    border-radius: 12px 12px 0 0;
+  }
+  .menu-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 40px;
+  }
+  .menu-heading button {
+    margin-right: -8px;
+  }
+  .nav-label {
+    padding: 24px 0 4px;
+  }
+  .sidebar .nav-item {
+    flex: none;
+    gap: 16px;
+    min-height: 52px;
+    padding: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    color: var(--ink);
+    font-size: var(--text-16);
+  }
+  .sidebar .nav-item > svg {
+    width: 24px;
+    height: 24px;
+    color: var(--muted);
+  }
+  .sidebar .nav-item[aria-current="page"] {
+    color: var(--accent-dark);
+  }
+  .sidebar .nav-item::before {
+    content: none;
+  }
+  .sidebar .nav-item::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin: 0 4px 0 auto;
+    border: solid var(--muted);
+    border-width: 2px 2px 0 0;
+    transform: rotate(45deg);
+  }
+  .sidebar .nav-item:has(.nav-count)::after {
+    margin-left: 0;
+  }
+  .sidebar-bottom {
+    margin: 0;
+    padding: 0;
+  }
+  .account {
+    min-height: 52px;
+    padding: 0;
+    border: 0;
+  }
+  .account :is(.avatar, small) {
+    display: none;
+  }
+  .account strong {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .account button {
+    display: flex;
+    order: -1;
+    gap: 16px;
+    min-height: 52px;
+    margin: 0 auto 0 0;
+    color: var(--ink);
+    font-size: var(--text-16);
+    font-weight: 550;
+  }
+  .account button svg {
+    width: 24px;
+    height: 24px;
+    color: var(--muted);
+  }
+  .account button span {
+    display: inline;
+  }
+  .sign-in {
+    margin: 16px 0;
+  }
+  .install-band {
+    margin: 0 calc(-1 * var(--page-side)) 8px;
+    padding: 20px var(--page-side);
+    border-radius: 0;
+  }
+  .install-band > svg {
+    width: 104px;
   }
   .topbar-actions {
     gap: 8px;
   }
-  .public-badge,
-  .main-footer span + span {
+  .public-badge {
     display: none;
   }
   .page-heading {
@@ -2123,6 +2390,19 @@ pre {
   }
   .modal {
     width: calc(100% - 24px);
+  }
+  .modal.sheet {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    border: 0;
+    border-radius: 12px 12px 0 0;
+  }
+  .modal.sheet .modal-close {
+    top: 8px;
+    right: 8px;
   }
   .builder-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2983,17 +3263,6 @@ pre {
   margin-top: 16px;
   font-size: var(--text-14);
   overflow-wrap: anywhere;
-}
-
-.policy-offline-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-}
-.policy-offline-status a {
-  color: var(--brand-700);
-  text-underline-offset: 3px;
 }
 
 .group-setup-fields {
@@ -4594,24 +4863,6 @@ h2 + .policy-tiles {
   min-height: 44px;
   margin-top: 4px;
 }
-.policy-offline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 16px;
-  margin-top: 32px;
-  color: var(--muted);
-  font-size: var(--text-14);
-}
-.policy-offline p {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-.policy-offline .text-button {
-  min-height: 44px;
-}
 .category-manager-list {
   display: grid;
   max-height: 12rem;
@@ -4862,7 +5113,7 @@ input.switch:focus-visible {
 }
 .unsaved-bar {
   position: sticky;
-  bottom: 16px;
+  bottom: calc(16px + var(--tab-bar, 0px));
   z-index: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

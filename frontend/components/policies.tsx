@@ -10,7 +10,6 @@ import {
 } from "../lib/portal-location";
 import { Due, NeedsResponse, nextStep, opening } from "./announcements";
 import { PageHeading } from "./interaction";
-import { SavePolicyLibrary } from "./offline-policies";
 import {
   categoryColours,
   categoryName,
@@ -130,7 +129,6 @@ export function Policies({
   categories,
   params,
   tree,
-  offline,
   openPost,
   navigate,
 }: {
@@ -141,7 +139,6 @@ export function Policies({
   categories: Session["announcement_topics"];
   params: URLSearchParams;
   tree: ReadingNode[];
-  offline: boolean;
   openPost: (id: number) => void;
   navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
@@ -301,7 +298,6 @@ export function Policies({
           )}
         </>
       )}
-      <SavePolicyLibrary offline={offline} />
     </div>
   );
 }
