@@ -233,16 +233,19 @@ const weekState = {
 };
 export type WeekNote = z.infer<z.ZodObject<typeof weekState>>["note"];
 
+const seatSchema = z.object({
+  exam: z.string(),
+  room: z.string(),
+  position: z.string(),
+  starts: z.string(),
+  ends: z.string(),
+});
+
 export const scheduleSchema = z.object({
-  seats: z.array(
-    z.object({
-      exam: z.string(),
-      room: z.string(),
-      position: z.string(),
-      starts: z.string(),
-      ends: z.string(),
-    }),
-  ),
+  /** Exams that are still to come. */
+  seats: z.array(seatSchema),
+  /** Exams in the week that was asked for, also when they are over. */
+  exams: z.array(seatSchema),
   classes: z.object({
     week_start: z.string().nullable(),
     sessions: z.array(classSchema),

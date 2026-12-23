@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, okSchema } from "../lib/api";
 import {
@@ -10,12 +10,13 @@ import {
   dayLabel,
   mondayOf,
   scheduleSchema,
-  ZONE,
   type ClassRow,
   type Schedule,
   type WeekNote,
 } from "../lib/documents";
-import { LoadError } from "./interaction";
+import { LoadError, PageHeading } from "./interaction";
+import { PageDrawing } from "./signed-out";
+import { WeekCalendar, weekEntries } from "./week-calendar";
 
 /** Classes grouped under the day they fall on. */
 export function ClassDays<T extends ClassRow>({
@@ -69,88 +70,121 @@ export function ClassItem({
 export function StaffNote({ note }: { note: WeekNote }) {
   if (!note) return null;
   return (
-    <div className="staff-note">
-      <strong>
-        Note from staff ·{" "}
-        {new Date(note.published_at).toLocaleDateString("en-IN", {
-          day: "numeric",
-          month: "short",
-          timeZone: ZONE,
-        })}
-      </strong>
-      <p>{note.text}</p>
-    </div>
+    <p className="staff-note">
+      <strong>Note from staff</strong> {note.text}
+    </p>
   );
 }
 
-/** The signed-in student's exam seats and this week's classes from published documents. */
+const WEEKS = ["Last week", "This week", "Next week"];
+
+/** The signed-in student's classes and exams for a week, from published documents. */
 export function MySchedule() {
-  const [week, setWeek] = useState(0);
-  const [data, setData] = useState<Schedule | null>(null);
+  const [week, setWeek] = useState(1);
+  const [shown, setShown] = useState<{ monday: string; data: Schedule }>();
   const [error, setError] = useState("");
-  async function load() {
-    setError("");
-    const monday = addDays(mondayOf(collegeToday()), week * 7);
-    try {
-      setData(await api(`my-schedule?week=${monday}`, scheduleSchema));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load.");
-      return;
-    }
-    // Seeing the week counts as opening its timetable post. Reading still works if this fails.
-    await api("my-schedule/open", okSchema, { week: monday }).catch(() => {});
-  }
+  const [attempt, setAttempt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const entries = useMemo(
+    () => (shown ? weekEntries(shown.data) : []),
+    [shown],
+  );
   useEffect(() => {
-    void load();
-  }, [week]);
-  if (error) return <LoadError message={error} retry={() => void load()} />;
-  if (!data) return <p role="status">Loading your schedule…</p>;
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const monday = addDays(mondayOf(collegeToday()), (week - 1) * 7);
+    setError("");
+    api(`my-schedule?week=${monday}`, scheduleSchema).then(
+      (data) => {
+        if (!active) return;
+        setShown({ monday, data });
+        // Seeing the week counts as opening its timetable post. Reading still works if this fails.
+        void api("my-schedule/open", okSchema, { week: monday }).catch(
+          () => {},
+        );
+      },
+      (err: unknown) =>
+        active &&
+        setError(err instanceof Error ? err.message : "Could not load."),
+    );
+    return () => {
+      active = false;
+    };
+  }, [week, attempt]);
+  const missing =
+    shown && !shown.data.classes.covered
+      ? "No timetable has been published for this week yet."
+      : "You have no classes in this week.";
   return (
-    <div className="stack my-schedule">
-      {data.seats.length > 0 && (
-        <section className="panel" aria-labelledby="my-seats-heading">
-          <h2 id="my-seats-heading">Your exam seats</h2>
-          <ul className="my-seats">
-            {data.seats.map((s) => (
-              <li key={s.starts + s.exam}>
-                <strong>
-                  Room {s.room} · {s.position}
-                </strong>
-                <span>
-                  {s.exam} · {dayLabel(s.starts)}, {clockLabel(s.starts)}–
-                  {clockLabel(s.ends)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
+    <section className="class-card" aria-labelledby="class-card-heading">
+      <PageHeading
+        id="class-card-heading"
+        title="Class card"
+        actions={
+          <div className="week-switch" role="group" aria-label="Week">
+            <button
+              type="button"
+              aria-label="Previous week"
+              disabled={week === 0}
+              onClick={() => setWeek(week - 1)}
+            >
+              <ChevronLeft size={20} aria-hidden="true" />
+            </button>
+            <strong aria-live="polite">{WEEKS[week]}</strong>
+            <button
+              type="button"
+              aria-label="Next week"
+              disabled={week === WEEKS.length - 1}
+              onClick={() => setWeek(week + 1)}
+            >
+              <ChevronRight size={20} aria-hidden="true" />
+            </button>
+          </div>
+        }
+      />
+      {error ? (
+        <LoadError
+          message={error}
+          retry={() => setAttempt((count) => count + 1)}
+        />
+      ) : !shown ? (
+        <p role="status">Loading your classes…</p>
+      ) : (
+        <>
+          <StaffNote note={shown.data.classes.note} />
+          {entries.length ? (
+            <>
+              {!shown.data.classes.sessions.length && (
+                <p className="staff-note">{missing}</p>
+              )}
+              <WeekCalendar
+                key={shown.monday}
+                monday={shown.monday}
+                entries={entries}
+                now={now}
+              />
+            </>
+          ) : (
+            <div className="first-list">
+              <section className="first-none">
+                <PageDrawing view="timetable" />
+                <div>
+                  <h2>
+                    {shown.data.classes.covered
+                      ? "No classes"
+                      : "No timetable yet"}
+                  </h2>
+                  <p>{missing}</p>
+                </div>
+              </section>
+            </div>
+          )}
+        </>
       )}
-      <section className="panel" aria-labelledby="my-week-heading">
-        <div className="document-section-head">
-          <h2 id="my-week-heading">
-            Your classes ·{" "}
-            {week === 0 ? "this week" : week === 1 ? "next week" : "last week"}
-          </h2>
-          <Steps
-            unit="week"
-            today="This week"
-            back={week <= -1 ? undefined : () => setWeek(week - 1)}
-            reset={() => setWeek(0)}
-            next={week >= 1 ? undefined : () => setWeek(week + 1)}
-          />
-        </div>
-        <StaffNote note={data.classes.note} />
-        {!data.classes.sessions.length ? (
-          <p className="empty">
-            {data.classes.covered
-              ? "You have no classes in this week."
-              : "No timetable has been published for this week yet."}
-          </p>
-        ) : (
-          <ClassDays sessions={data.classes.sessions} />
-        )}
-      </section>
-    </div>
+    </section>
   );
 }
 

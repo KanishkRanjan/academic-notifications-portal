@@ -214,7 +214,13 @@ def handle(request, route, parts, method, data):
         start = datetime.date.fromisoformat(week) if week else None
         if start and start.weekday() != 0:
             raise ValidationError("Choose a Monday.")
-        return Response({"seats": documents.my_seats(user), "classes": documents.my_sessions(user, start)})
+        return Response(
+            {
+                "seats": documents.my_seats(user),
+                "exams": documents.my_seats(user, start or documents.monday(documents.today())),
+                "classes": documents.my_sessions(user, start),
+            }
+        )
     if route == "calendar/status" and method == "GET":
         require_global(user, "calendar.manage")
         return Response(google_calendar.status())

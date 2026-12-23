@@ -49,7 +49,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 ## What works
 
-- Public, searchable general, subject and exam announcements and policies. The Examinations page starts with the signed-in student’s own exams, rooms and seats, with today’s exam in blue, then the exam notices. The Class card page shows the signed-in student’s classes week by week. Staff can view any batch's week, or one day across the whole college by time or by room.
+- Public, searchable general, subject and exam announcements and policies. The Examinations page starts with the signed-in student’s own exams, rooms and seats, with today’s exam in blue, then the exam notices. The Class card page is a calendar of the signed-in student’s classes and exams for last week, this week and the next, from 08:00 to 20:00. Staff can view any batch's week, or one day across the whole college by time or by room.
 - Policies that still need the student at the top of the Policies page, up to three with **See all** for the rest. Students who join later are asked for the current policies too.
 - Illustrated policy categories, with a short description under each policy that staff can write. Staff choose whether each category is for announcements, policies or both.
 - Stable policy links, deliberate historical navigation, superseded warnings, scheduled effective dates, review and exact-version approval, version-specific confirmations and replies.
