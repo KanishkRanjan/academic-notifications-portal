@@ -1443,7 +1443,7 @@ function ClassEditor({
         </fieldset>
         {read && (
           <label className="field">
-            Why does it differ from the sheet? (kept in the audit log)
+            Why does it differ from the sheet? (kept in the activity log)
             <textarea
               required
               maxLength={500}

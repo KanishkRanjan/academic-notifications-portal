@@ -87,9 +87,12 @@ export function RequestEditor({
   value,
   onChange,
   audience,
+  kept,
 }: {
   value: Asking;
   onChange: (next: Asking) => void;
+  /** The form or poll this post asks for already. It stays possible after it has closed. */
+  kept?: { value: string; label: string };
   /** The post's audience keys. A form or poll must have been published for exactly these. */
   audience: string[];
 }) {
@@ -200,6 +203,7 @@ export function RequestEditor({
           <TargetPicker
             audience={audience}
             value={value.target}
+            kept={kept}
             onChange={(target) => set({ target })}
           />
         </div>
@@ -208,52 +212,15 @@ export function RequestEditor({
   );
 }
 
-/** What a draft will ask of students, for whoever reviews it. */
-export function RequestSummary({
-  asks,
-  deadline,
-}: {
-  asks: RequestFields & { target_title: string };
-  deadline: string | null;
-}) {
-  const own = [
-    asks.open_link && "Open the link",
-    asks.open_file && "Open the attached file",
-    asks.acknowledgement && "Confirm that they read it",
-    asks.question &&
-      `Reply to “${asks.question}” ${asks.options.length ? `by choosing: ${asks.options.join("; ")}` : "in up to 500 characters"}`,
-  ].filter((line): line is string => !!line);
-  if (!own.length && !asks.target_title) return null;
-  return (
-    <div className="request-summary">
-      <strong>Students will be asked to</strong>
-      <ul>
-        {own.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
-        {asks.target_title && (
-          <li>
-            {asks.form_id ? "Fill in the form" : "Answer the poll"} “
-            {asks.target_title}”, by its own deadline
-          </li>
-        )}
-      </ul>
-      {own.length > 0 && (
-        <p className="muted small">
-          {deadline ? `Deadline: ${moment(deadline)}` : "No deadline"}
-        </p>
-      )}
-    </div>
-  );
-}
-
 function TargetPicker({
   audience,
   value,
+  kept,
   onChange,
 }: {
   audience: string[];
   value: string;
+  kept?: { value: string; label: string };
   onChange: (value: string) => void;
 }) {
   const query = audience.map((k) => `key=${encodeURIComponent(k)}`).join("&");
@@ -309,21 +276,31 @@ function TargetPicker({
         {state.error}
       </p>
     );
-  if (!state.nodes.length)
+  const listed = (choice?: string) =>
+    state.nodes.some((n) => n.children.some((c) => c.value === choice));
+  const nodes =
+    kept && !listed(kept.value)
+      ? [
+          {
+            label: "Chosen before",
+            children: [{ ...kept, summary: kept.label }],
+          },
+          ...state.nodes,
+        ]
+      : state.nodes;
+  if (!nodes.length)
     return (
       <p className="muted small">
         No open form or poll was published for exactly this audience. Publish
         one first, then choose it here.
       </p>
     );
-  const known = state.nodes.some((n) =>
-    n.children.some((c) => c.value === value),
-  );
+  const known = listed(value) || kept?.value === value;
   return (
     <>
       <Picker
         label="Form or poll"
-        nodes={state.nodes}
+        nodes={nodes}
         selected={known ? [value] : []}
         onChange={([next]) => onChange(next ?? "")}
       />
@@ -414,6 +391,7 @@ export function Checklist({
   post,
   signedIn,
   offline,
+  staff = false,
   login,
   changed,
   track,
@@ -421,6 +399,8 @@ export function Checklist({
   post: Detail;
   signedIn: boolean;
   offline: boolean;
+  /** In Workspace it only says what the post asks. */
+  staff?: boolean;
   login: () => void;
   changed: () => Promise<void>;
   /** Records that the link or file was opened from here. */
@@ -438,7 +418,7 @@ export function Checklist({
   useEffect(() => {
     if (message) (result.current ?? title.current)?.focus();
   }, [message]);
-  const active = signedIn && post.eligible && !post.excused;
+  const active = signedIn && post.eligible && !post.excused && !staff;
   const file = post.attachments.find(
     (a) =>
       a.scan === "clean" || (post.kind === "general" && a.scan === "bypassed"),
@@ -602,7 +582,7 @@ export function Checklist({
       >
         <div className="answer-heading">
           <h2 id={heading} ref={title} tabIndex={-1}>
-            {post.excused
+            {post.excused && !staff
               ? "You do not need to respond"
               : !active
                 ? "What students are asked to do"
@@ -612,9 +592,9 @@ export function Checklist({
                     ? "You have responded"
                     : "Closed"}
           </h2>
-          {!post.excused && due && <Due at={due} />}
+          {(staff || !post.excused) && due && <Due at={due} />}
         </div>
-        {(!active || (several && needed)) && (
+        {!staff && (!active || (several && needed)) && (
           <p className="muted small">
             {post.excused
               ? "Staff excused you from this."
@@ -642,6 +622,9 @@ export function Checklist({
                     <small className={!r.done && r.late ? "is-late" : ""}>
                       {detail}
                     </small>
+                  )}
+                  {staff && r.options.length > 0 && (
+                    <small>{r.options.join(", ")}</small>
                   )}
                   {control(r)}
                 </div>

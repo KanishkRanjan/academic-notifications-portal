@@ -183,7 +183,15 @@ class UploadScanningTests(TestCase):
         with self.assertRaises(ValidationError):
             publishing.transition(self.publisher, revision, "publish")
         self.client.force_login(self.publisher)
-        response = self.client.post(f"/api/files/{upload.pk}/remove", {}, content_type="application/json")
+        saved = {
+            "revision_id": revision.pk,
+            "kind": revision.item.kind,
+            "title": revision.title,
+            "body": revision.body,
+            "summary": revision.summary,
+            "remove_files": [str(upload.pk)],
+        }
+        response = self.client.post("/api/posts", saved, content_type="application/json")
         self.assertEqual(response.status_code, 200, response.content)
         upload.refresh_from_db()
         self.assertIsNotNone(upload.removed_at)

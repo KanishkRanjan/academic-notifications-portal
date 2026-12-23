@@ -262,7 +262,7 @@ export function ReasonDialog({
         }}
       >
         <label className="field">
-          {required ? "Reason (kept in the audit log)" : "Note (optional)"}
+          {required ? "Reason (kept in the activity log)" : "Note (optional)"}
           <textarea
             data-initial-focus
             required={required}

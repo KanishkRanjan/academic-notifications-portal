@@ -624,6 +624,8 @@ def post(viewer, item_id, params):
         max(r.opened_at - shown_to(r, revision), datetime.timedelta()) for r in recipients if r.opened_at
     ]
     may_remind = viewer.scope(revision, "publish")
+    # A version that was corrected quietly has no students any more: they moved on to the next one.
+    had = set(Recipient.objects.filter(revision__in=published).values_list("revision", flat=True).distinct())
     return {
         "id": revision.item_id,
         "revision_id": revision.pk,
@@ -641,7 +643,7 @@ def post(viewer, item_id, params):
         "versions": [
             {"revision_id": r.pk, "number": r.number, "state": _state(r, current, viewer.now)}
             for r in published
-            if viewer.scope(r) != frozenset()
+            if viewer.scope(r) != frozenset() and (r.pk in had or r in (revision, current))
         ],
         "own_batches_only": not everyone,
         "can_export": viewer.scope(revision, "export") != frozenset(),

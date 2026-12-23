@@ -798,7 +798,7 @@ function RowEditor({
           </label>
         </div>
         <label className="field">
-          Reason (kept in the audit log)
+          Reason (kept in the activity log)
           <textarea name="reason" required minLength={5} maxLength={500} />
         </label>
         {error && (

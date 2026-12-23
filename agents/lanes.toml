@@ -32,7 +32,7 @@ owns = [
 slot = 2
 summary = "Announcements, policies, categories, topics, reading without a connection"
 owns = [
-  "backend/portal/publishing.py",
+  "backend/portal/publishing.py", "backend/tests/test_corrections.py", "frontend/components/workspace-posts.tsx",
   "frontend/components/post-body.tsx", "backend/portal/audiences.py", "backend/tests/test_audiences.py", "frontend/components/audience-picker.tsx", "frontend/lib/audiences.ts",
   "frontend/components/update-filters.tsx",
   "frontend/components/policy-categories.tsx",

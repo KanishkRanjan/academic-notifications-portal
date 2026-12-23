@@ -98,8 +98,12 @@ def available(actor, keys):
     }
 
 
-def clean(actor, data, keys, has_link):
-    """The checked request fields for a new version."""
+def clean(actor, data, keys, has_link, kept=None):
+    """The checked request fields for a version.
+
+    The form or poll that the version `kept` asks for stays allowed, so that someone who does not work
+    with it can still correct the text around it.
+    """
     values = {
         "acknowledgement": data.get("acknowledgement", False),
         "open_link": data.get("open_link", False),
@@ -132,6 +136,8 @@ def clean(actor, data, keys, has_link):
     if any(value is not None for value in chosen.values()):
         choices = available(actor, keys)
         for kind, value in chosen.items():
+            if value is not None and value == getattr(kept, f"{kind}_id", None):
+                continue
             if value is not None and (
                 type(value) is not int or value not in {row["id"] for row in choices[f"{kind}s"]}
             ):

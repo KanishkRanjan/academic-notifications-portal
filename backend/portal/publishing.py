@@ -5,16 +5,18 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from django.utils.text import slugify
 from . import audiences, phones, post_requests
-from .access import audit, has_global, lock_portal, require, require_content
+from .access import audit, clean_reason, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
     Approval,
+    Audit,
     ContentItem,
     Enrolment,
+    GuestViewDaily,
     Membership,
     Outbox,
     Preference,
@@ -185,25 +187,11 @@ def change_topic_usage(actor, topic, usage):
     return topic
 
 
-@transaction.atomic
-def write_revision(actor, data, item=None):
-    lock_portal()
-    kind = item.kind if item else data["kind"]
-    if item:
-        area, keys, label = item.area, item.audience_keys, item.audience_label
-        if data.get("audience") not in (None, item.audience_keys):
-            raise ValidationError(
-                "A revision cannot change the original post type or audience. Create a new post instead."
-            )
-    elif "audience" in data:
-        chosen = audiences.plan(actor, kind, data["audience"])
-        area, keys, label = chosen.area, chosen.keys, chosen.label
-    else:
-        # Internal publishers (document imports, the demo seed) address one fixed area.
-        area = data["area"]
-        keys = data.get("audience_keys") or [audiences.key_for_scope(area.scope)]
-        label = data.get("audience_label") or audiences.label_for_scope(area.scope)
-    require_content(actor, "write", area, kind)
+FIXED_AUDIENCE = "A revision cannot change the original post type or audience. Create a new post instead."
+
+
+def _checked(actor, data, kind, area, keys, kept=None):
+    """The checked fields of one version. A form or poll that `kept` already asks for stays allowed."""
     action_label = data.get("action_label", "")
     action_url = data.get("action_url", "")
     if not isinstance(action_label, str) or not isinstance(action_url, str):
@@ -224,16 +212,6 @@ def write_revision(actor, data, item=None):
     description = " ".join(description.split())
     if len(description) > 140:
         raise ValidationError("Keep the short description within 140 characters.")
-    reminder = data.get("reminder_of")
-    if reminder and (
-        kind != "general"
-        or reminder.kind != "general"
-        or reminder.withdrawn
-        or sorted(reminder.audience_keys) != sorted(keys)
-        or not operative(reminder)
-        or (item and item.pk == reminder.pk)
-    ):
-        raise ValidationError("Choose a published announcement for the same audience as the reminder.")
     topics = data.get("topics", [])
     if not isinstance(topics, list) or any(not isinstance(topic, str) for topic in topics):
         raise ValidationError("Choose categories from the list.")
@@ -248,23 +226,9 @@ def write_revision(actor, data, item=None):
         topics = known
     if kind == "timetable" and not area.scope.batch_id:
         raise ValidationError("A timetable notice goes to one batch.")
-    if item:
-        item = ContentItem.objects.select_for_update().get(pk=item.pk)
-        if data.get("kind", item.kind) != item.kind or (data.get("area") and data["area"].pk != item.area_id):
-            raise ValidationError(
-                "A revision cannot change the original post type or audience. Create a new post instead."
-            )
-    else:
-        item = ContentItem.objects.create(
-            title=data["title"], kind=data["kind"], area=area, audience_keys=keys, audience_label=label
-        )
     links = data.get("links", [])
     validate_links(links)
-    asks = post_requests.clean(actor, data, keys, bool(action_url or links))
-    revision = Revision(
-        item=item,
-        number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
-        author=actor,
+    return {
         **{
             k: data[k]
             for k in [
@@ -278,14 +242,61 @@ def write_revision(actor, data, item=None):
             ]
             if k in data
         },
-        **asks,
-        links=list(dict.fromkeys(links)),
-        topics=topics,
-        description=description,
-        icon=icon,
-        action_label=action_label,
-        action_url=action_url,
+        **post_requests.clean(actor, data, keys, bool(action_url or links), kept),
+        "links": list(dict.fromkeys(links)),
+        "topics": topics,
+        "description": description,
+        "icon": icon,
+        "action_label": action_label,
+        "action_url": action_url,
+    }
+
+
+@transaction.atomic
+def write_revision(actor, data, item=None):
+    """Save a new version: the first one of a new post, or the next one of `item`."""
+    lock_portal()
+    if item:
+        item = ContentItem.objects.select_for_update().get(pk=item.pk)
+        area, keys, label = item.area, item.audience_keys, item.audience_label
+        if (
+            data.get("audience") not in (None, keys)
+            or data.get("kind", item.kind) != item.kind
+            or (data.get("area") and data["area"].pk != item.area_id)
+        ):
+            raise ValidationError(FIXED_AUDIENCE)
+    elif "audience" in data:
+        chosen = audiences.plan(actor, data["kind"], data["audience"])
+        area, keys, label = chosen.area, chosen.keys, chosen.label
+    else:
+        # Internal publishers (document imports, the demo seed) address one fixed area.
+        area = data["area"]
+        keys = data.get("audience_keys") or [audiences.key_for_scope(area.scope)]
+        label = data.get("audience_label") or audiences.label_for_scope(area.scope)
+    kind = item.kind if item else data["kind"]
+    require_content(actor, "write", area, kind)
+    reminder = data.get("reminder_of")
+    if reminder and (
+        kind != "general"
+        or reminder.kind != "general"
+        or reminder.withdrawn
+        or sorted(reminder.audience_keys) != sorted(keys)
+        or not operative(reminder)
+        or (item and item.pk == reminder.pk)
+    ):
+        raise ValidationError("Choose a published announcement for the same audience as the reminder.")
+    last = latest_published([item.pk]).get(item.pk) if item else None
+    values = _checked(actor, data, kind, area, keys, last)
+    if not item:
+        item = ContentItem.objects.create(
+            title=data["title"], kind=kind, area=area, audience_keys=keys, audience_label=label
+        )
+    revision = Revision(
+        item=item,
+        number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
+        author=actor,
         reminder_of=reminder,
+        **values,
     )
     revision.full_clean(exclude=["fingerprint", "resolved_rule"])
     revision.save()
@@ -293,18 +304,255 @@ def write_revision(actor, data, item=None):
     return revision
 
 
+# --- correcting what is saved or published --------------------------------------------------------
+
+
+def _unpublished(actor, revision):
+    """A saved version nobody has received yet, locked, for someone who may write it."""
+    lock_portal()
+    revision = Revision.objects.select_for_update().select_related("item__area__scope").get(pk=revision.pk)
+    require_content(actor, "write", revision.item.area, revision.item.kind)
+    if revision.state == "published":
+        raise ValidationError("This version is already published. Create a new version to change it.")
+    if revision.item.kind == "timetable":
+        raise ValidationError("Change the timetable in Workspace instead.")
+    return revision
+
+
 @transaction.atomic
-def transition(actor, revision, action, targets=None):
+def new_version(actor, data, item, remove_files=(), base=None):
+    """Start a correction of a published version: `base`, or the one that starts last.
+
+    It keeps the files of that version, except the ones left out here.
+    """
+    from . import files
+
+    lock_portal()
+    item.refresh_from_db(fields=["withdrawn"])
+    if item.withdrawn:
+        raise ValidationError("This post is taken down. Put it back before you change it.")
+    base = base or latest_published([item.pk]).get(item.pk)
+    revision = write_revision(actor, data, item)
+    if base:
+        files.carry_over(actor, base, revision, remove_files)
+    return revision
+
+
+@transaction.atomic
+def edit_draft(actor, revision, data, remove_files=()):
+    """Change a saved draft. A policy that was reviewed or approved has to go through both again.
+
+    Whoever changed it last becomes its author, so that person cannot approve their own text.
+    """
+    from . import files
+
+    revision = _unpublished(actor, revision)
+    item, before = revision.item, revision.state
+    if data.get("kind", item.kind) != item.kind:
+        raise ValidationError(FIXED_AUDIENCE)
+    first = not item.revisions.exclude(pk=revision.pk).exists()
+    area, keys, label = item.area, item.audience_keys, item.audience_label
+    wanted = data.get("audience")
+    if wanted is not None and (not isinstance(wanted, list) or wanted != keys):
+        chosen = audiences.plan(actor, item.kind, wanted)
+        if sorted(chosen.keys) != sorted(keys):
+            if revision.reminder_of_id:
+                raise ValidationError("A reminder goes to the same students as the post it is about.")
+            if not first:
+                raise ValidationError(FIXED_AUDIENCE)
+            area, keys, label = chosen.area, chosen.keys, chosen.label
+            require_content(actor, "write", area, item.kind)
+    kept = revision if keys == item.audience_keys else None
+    for field, value in _checked(actor, data, item.kind, area, keys, kept).items():
+        setattr(revision, field, value)
+    if first:
+        item.title, item.area, item.audience_keys, item.audience_label = revision.title, area, keys, label
+        item.save()
+    author, revision.author, revision.state = revision.author_id, actor, "draft"
+    revision.full_clean(exclude=["fingerprint", "resolved_rule"])
+    revision.save()
+    attached = {str(upload.pk): upload for upload in revision.attachments.all()}
+    for pk in remove_files:
+        if pk in attached:
+            files.remove(actor, attached[pk])
+    audit(actor, "revision.edit", revision.pk, revision.summary, {"state": before, "author": author})
+    return revision
+
+
+@transaction.atomic
+def delete_draft(actor, revision):
+    """Delete a version that was never published, and the post itself if it has no other version."""
+    from . import files
+
+    revision = _unpublished(actor, revision)
+    item, target = revision.item, revision.pk
+    details = {"item": item.pk, "number": revision.number, "title": revision.title}
+    for upload in revision.attachments.all():
+        files.detach(actor, upload)
+    revision.approval_set.all().delete()
+    revision.delete()
+    if not item.revisions.exists():
+        item.delete()
+    audit(actor, "revision.delete", target, "", details)
+
+
+def from_document(items):
+    """The posts among these that a seating plan or timetable wrote."""
+    return set(
+        ContentItem.objects.filter(pk__in=items, revisions__documents__isnull=False).values_list(
+            "pk", flat=True
+        )
+    )
+
+
+def _published_item(actor, item):
+    lock_portal()
+    item = ContentItem.objects.select_for_update().select_related("area__scope").get(pk=item.pk)
+    require_content(actor, "publish", item.area, item.kind)
+    if item.kind == "timetable":
+        raise ValidationError("Take down the timetable in Workspace instead.")
+    if not item.revisions.filter(state="published").exists():
+        raise ValidationError("This post was never published. Delete the draft instead.")
+    return item
+
+
+@transaction.atomic
+def take_down(actor, item, reason):
+    """Hide a published post from everyone. Nobody is told, and what is not sent yet waits."""
+    item = _published_item(actor, item)
+    if from_document([item.pk]):
+        raise ValidationError(
+            "This notice belongs to a seating plan, and its seats would stay. Replace the plan instead."
+        )
+    if item.withdrawn:
+        raise ValidationError("This post is already taken down.")
+    reason = clean_reason(reason)
+    item.withdrawn = True
+    item.save(update_fields=["withdrawn"])
+    audit(actor, "post.take_down", item.pk, reason)
+
+
+@transaction.atomic
+def put_back(actor, item):
+    """Show a post again to the students who had it. Only messages that never went out are sent."""
+    item = _published_item(actor, item)
+    if not item.withdrawn:
+        raise ValidationError("This post is not taken down.")
+    item.withdrawn = False
+    item.save(update_fields=["withdrawn"])
+    audit(actor, "post.put_back", item.pk)
+
+
+def latest_published(items):
+    """The published version of each post that starts last, also when it has not started yet."""
+    return {
+        revision.item_id: revision
+        for revision in Revision.objects.filter(item__in=items, state="published")
+        .order_by("item_id", "-effective_at", "-number")
+        .distinct("item_id")
+        .select_related("item")
+        .prefetch_related("attachments")
+    }
+
+
+def saved_at(revisions):
+    """When each version was last saved, from the activity log."""
+    saves = Audit.objects.filter(
+        action__in=["revision.create", "revision.edit"], target__in=[str(r.pk) for r in revisions]
+    )
+    return {int(target): at for target, at in saves.order_by("at").values_list("target", "at")}
+
+
+def _asked_of_students(revision):
+    return (
+        revision.acknowledgement,
+        revision.question,
+        revision.options,
+        revision.form_id,
+        revision.poll_id,
+        revision.open_link,
+        revision.open_file,
+    )
+
+
+def _digests(revision):
+    return sorted(upload.digest for upload in revision.attachments.all())
+
+
+def _why_not_quietly(revision, last, current, now):
+    """Why this version cannot take the place of the published one unnoticed. Empty when it can."""
+    if revision.item.kind == "policy":
+        return "students are always told about a changed policy"
+    if revision.number < last.number:
+        return "a newer version is already published"
+    if last.effective_at > now and current:
+        return "another version is already published and starts later"
+    if revision.deadline != last.deadline:
+        return "the deadline changed"
+    if max(revision.effective_at, now) != max(last.effective_at, now):
+        return "the start time changed"
+    if revision.mandatory != last.mandatory:
+        return "the mandatory setting changed"
+    if _asked_of_students(revision) != _asked_of_students(last):
+        return "students are asked to do something else"
+    if revision.open_link and post_requests.link(revision) != post_requests.link(last):
+        return "the link that students open changed"
+    if revision.open_file and _digests(revision) != _digests(last):
+        return "the file that students open changed"
+    return ""
+
+
+def corrections(revisions):
+    """For every unpublished version of a post that students already have: how many of them have it,
+    and why it cannot be published without telling them."""
+    now, waiting = timezone.now(), [r for r in revisions if r.state != "published"]
+    last = latest_published({r.item_id for r in waiting})
+    current = operative_revisions(list(last), now)
+    students = dict(
+        Recipient.objects.filter(revision__in=last.values())
+        .values_list("revision")
+        .annotate(count=Count("pk"))
+        .order_by()
+    )
+    return {
+        r.pk: {
+            "students": students.get(last[r.item_id].pk, 0),
+            "problem": _why_not_quietly(r, last[r.item_id], r.item_id in current, now),
+        }
+        for r in waiting
+        if r.item_id in last
+    }
+
+
+def _take_over(revision, last):
+    """Put a corrected version in the place of the published one.
+
+    The students move to it with everything they did: what they opened, confirmed and answered, their
+    reminders, and the messages that are still waiting to go out. Its dates stay the same too.
+    """
+    revision.published_at, revision.effective_at = last.published_at, last.effective_at
+    revision.resolved_rule = last.resolved_rule
+    last.recipients.update(revision=revision)
+    last.reminders.update(revision=revision)
+    GuestViewDaily.objects.filter(revision=last).update(revision=revision)
+
+
+@transaction.atomic
+def transition(actor, revision, action, targets=None, tell=True):
     """Move a revision through review and publication.
 
     `targets` maps user ids to batch ids. It replaces the area audience for publications that reach
     named students only, such as an exam seating plan; the area still decides who may publish.
+    Without `tell`, a corrected version replaces the published one without a message.
     """
     lock_portal()
     revision = Revision.objects.select_for_update().select_related("item__area__category").get(pk=revision.pk)
     require_content(actor, action, revision.item.area, revision.item.kind)
     if action == "publish" and revision.state == "published":
         return revision
+    if revision.item.withdrawn and revision.item.kind != "timetable":
+        raise ValidationError("This post is taken down. Put it back before you publish a new version.")
+    details = {}
     if action == "review":
         if revision.state != "draft":
             raise ValidationError("Only a draft can enter review.")
@@ -333,39 +581,52 @@ def transition(actor, revision, action, targets=None):
             raise ValidationError(
                 "Attachments must pass scanning or have an authorized announcement override."
             )
-        post_requests.check_ready(revision)
         rule = notification_rule(revision.item.area.category)
         if revision.mandatory and rule != "forced":
             require(actor, "notification.mandatory", revision.item.area)
             if not revision.mandatory_reason.strip():
                 raise ValidationError("A mandatory override needs a reason.")
-        mandatory_delivery = revision.mandatory or rule == "forced"
-        revision.resolved_rule = rule
-        revision.state, revision.published_at = "published", timezone.now()
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
-        revision.fingerprint = fingerprint(revision)
-        targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets
-        recipients = []
-        for user_id, batch_id in targets.items():
-            preference = Preference.objects.filter(
-                user_id=user_id, category=revision.item.area.category
-            ).first()
-            recipient = Recipient.objects.create(
-                revision=revision,
-                user_id=user_id,
-                batch_id=batch_id,
-                inbox=mandatory_delivery or preference is None or preference.inbox,
-            )
-            if mandatory_delivery or preference is None or preference.email:
-                Outbox.objects.create(recipient=recipient)
-            recipients.append(recipient)
-        phones.queue(recipients, "publication")
+        if tell:
+            post_requests.check_ready(revision)
+            revision.resolved_rule, revision.published_at = rule, timezone.now()
+            _send_out(revision, targets)
+        else:
+            correction = corrections([revision]).get(revision.pk)
+            if not correction:
+                raise ValidationError("Nobody has this post yet, so students are told about it.")
+            if correction["problem"]:
+                raise ValidationError(f"This cannot be fixed quietly, because {correction['problem']}.")
+            last = latest_published([revision.item_id])[revision.item_id]
+            _take_over(revision, last)
+            details = {"quiet": True, "replaces": last.pk}
+        revision.state, revision.fingerprint = "published", fingerprint(revision)
         publish_files(revision)
         if revision.item.kind == "general":
             queue_scan_alerts(revision, actor)
     revision.save()
-    audit(actor, f"revision.{action}", revision.pk)
+    audit(actor, f"revision.{action}", revision.pk, details=details)
     return revision
+
+
+def _send_out(revision, targets):
+    """Give a version its students, and queue the emails and phone notifications."""
+    category = revision.item.area.category
+    mandatory_delivery = revision.mandatory or revision.resolved_rule == "forced"
+    targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets
+    recipients = []
+    for user_id, batch_id in targets.items():
+        preference = Preference.objects.filter(user_id=user_id, category=category).first()
+        recipient = Recipient.objects.create(
+            revision=revision,
+            user_id=user_id,
+            batch_id=batch_id,
+            inbox=mandatory_delivery or preference is None or preference.inbox,
+        )
+        if mandatory_delivery or preference is None or preference.email:
+            Outbox.objects.create(recipient=recipient)
+        recipients.append(recipient)
+    phones.queue(recipients, "publication")
 
 
 SCAN_ALERT = "files.scan.alerts"
@@ -407,7 +668,7 @@ def scan_alert_message(alert):
         "An announcement was published with an attachment that skipped the malware scan.",
         "",
         f"Announcement: {revision.title}",
-        f"Published by: {person(alert.published_by)} on {when(revision.published_at)}",
+        f"Published by: {person(alert.published_by)} on {when(alert.queued_at)}",
         f"Audience: {item.area.name} · {item.area.scope.name}",
         f"Link: {settings.ACCOUNT_PUBLIC_ORIGIN.rstrip('/')}/announcements?post={item.pk}",
     ]

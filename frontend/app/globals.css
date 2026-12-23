@@ -923,6 +923,41 @@ main {
   text-align: right;
   overflow-wrap: anywhere;
 }
+/* What staff can do with a post that they opened in Workspace. */
+.post-tools {
+  display: grid;
+  gap: 8px;
+}
+.post-tools:empty {
+  display: none;
+}
+.post-tools .button {
+  width: 100%;
+}
+.post-problem {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-14);
+  overflow-wrap: anywhere;
+}
+.post-change {
+  margin-bottom: 16px;
+}
+.post-problem p {
+  margin: 0;
+}
+.post-problem p + p {
+  margin-top: 8px;
+}
+.post-problem strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+.post-remove {
+  justify-self: start;
+  min-height: 40px;
+  color: var(--error-700);
+}
 .answer {
   display: grid;
   gap: 12px;
@@ -1123,6 +1158,32 @@ main {
   .post-facts,
   .post-edit {
     margin-top: 16px;
+  }
+  .post-problem {
+    margin-bottom: 24px;
+  }
+  .post-tools {
+    position: sticky;
+    z-index: 5;
+    bottom: 0;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    order: 1;
+    margin: auto calc(-1 * var(--page-side)) 0;
+    padding: 12px var(--page-side) calc(12px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--line);
+    background: var(--neutral-0);
+  }
+  /* The thumb rests on the right, so the most likely button is there. */
+  .post-tools .button:first-child {
+    order: 1;
+  }
+  .post-remove {
+    align-self: start;
+    margin-block: 16px 24px;
+  }
+  .post-page:has(.post-tools) {
+    margin-bottom: calc(-1 * var(--page-bottom));
   }
   .answer {
     padding: 16px;
@@ -1809,15 +1870,6 @@ main {
   gap: 8px;
   flex-wrap: wrap;
 }
-/* Buttons share one row; what happened to a file goes on its own line below. */
-.draft-attachment-control {
-  display: contents;
-}
-.draft-attachment-control .attachment-feedback {
-  order: 1;
-  flex-basis: 100%;
-  max-width: none;
-}
 /* The browser's own file input stays on top, unseen, so clicking, dropping a file,
    the keyboard and "required" all work as usual. */
 .file-field {
@@ -1881,19 +1933,6 @@ main {
   padding-block: 8px;
   border-color: var(--neutral-300);
   background: var(--neutral-0);
-}
-.attachment-feedback {
-  max-width: 22ch;
-  color: var(--muted);
-  font-size: var(--text-14);
-  font-weight: 400;
-  overflow-wrap: anywhere;
-}
-.workspace-editor .attachment-feedback {
-  max-width: none;
-}
-.attachment-feedback:empty {
-  display: none;
 }
 .section-spaced {
   margin-top: 32px;
@@ -2707,27 +2746,6 @@ pre {
   display: block;
   margin-top: 8px;
 }
-.revision-preview,
-.revision-scan-note {
-  flex: 1 1 100%;
-  min-width: 0;
-}
-.revision-preview > div {
-  max-width: 48rem;
-}
-.revision-preview {
-  color: var(--muted);
-}
-.revision-preview .prose {
-  padding: 0;
-  margin: 12px 0;
-}
-.revision-scan-note {
-  margin: 0;
-}
-.draft-action-hint:empty {
-  position: absolute;
-}
 .academic-summary + .editor {
   max-width: none;
 }
@@ -2866,7 +2884,7 @@ pre {
 .manage-actions {
   flex-wrap: wrap;
 }
-.manage-actions .danger-text {
+.text-button.danger-text {
   margin-inline-end: auto;
   color: var(--error-700);
 }
@@ -3943,6 +3961,57 @@ pre {
   margin: 24px 0 32px;
 }
 
+.draft-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-14);
+}
+.draft-files li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line);
+}
+.draft-files li > strong {
+  flex: 1;
+  min-width: 0;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.draft-files li > span {
+  color: var(--muted);
+  font-weight: 400;
+}
+/* A choice with a line about each option, in a window. */
+.big-choices {
+  margin: 0 0 24px;
+  padding: 0;
+  border: 0;
+}
+.big-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: 550;
+}
+.big-choices label:first-of-type {
+  border-top: 1px solid var(--line);
+}
+.big-choices label:has(:disabled) {
+  color: var(--muted);
+}
+.big-choices small {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--text-14);
+  font-weight: 400;
+}
+
 .workspace-list .draft-row {
   padding: 16px 0;
 }
@@ -4354,6 +4423,20 @@ pre {
 .announcement-row .post-title:focus-visible::after {
   outline-offset: -2px;
 }
+/* Taken down: still in the list for staff, but no longer for students. */
+.announcement-list + .announcement-list > .notice-day {
+  margin-top: 24px;
+}
+.announcement-row.is-gone .post-title {
+  color: var(--muted);
+}
+.announcement-row.is-gone .post-icon {
+  color: var(--neutral-600);
+}
+.announcement-row.is-gone .badge {
+  background: var(--neutral-200);
+  color: var(--neutral-700);
+}
 .announcement-excerpt {
   overflow: hidden;
   color: var(--muted);
@@ -4672,6 +4755,9 @@ pre {
   }
   .announcement-row + .announcement-row,
   .announcement-row + .notice-day + .announcement-row {
+    border-top: 1px solid var(--line);
+  }
+  .announcement-list + .announcement-list .announcement-row {
     border-top: 1px solid var(--line);
   }
   .announcement-row .post-title::after {
@@ -7232,7 +7318,6 @@ dialog:has(.class-groups) .document-editor-grid {
 @media (max-width: 600px) {
   /* Buttons in one group share the width; one left alone on a line fills it. */
   .draft-actions > .button,
-  .draft-attachment-control > :not(.attachment-feedback),
   .meeting-actions > .button,
   .document-publish-actions > .button,
   .timetable-day .document-row-actions > .button,
@@ -7246,10 +7331,6 @@ dialog:has(.class-groups) .document-editor-grid {
     flex: 1 1 100%;
     width: 100%;
     align-items: stretch;
-  }
-  .draft-attachment-control .file-field .button {
-    width: 100%;
-    height: 100%;
   }
   .timetable-dates > .field {
     flex: 1 1 calc(50% - 12px);

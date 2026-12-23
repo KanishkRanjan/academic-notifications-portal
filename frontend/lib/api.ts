@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   asking,
   copyOf,
+  drop,
   forget,
   isOffline,
   keeps,
@@ -318,6 +319,8 @@ async function ask(path: string, body?: unknown) {
   if (!response || (raw === null && [502, 503, 504].includes(response.status)))
     return null;
   if (response.ok && body === undefined) await save(path, raw, asked);
+  // What is gone from the portal is not readable without a connection either.
+  if (response.status === 404 && body === undefined) await drop(path);
   return { response, raw };
 }
 
@@ -445,11 +448,23 @@ export function contentAllowed(
   );
 }
 
-const editableSchema = detailSchema.extend({
+/** A version as Workspace shows it to the staff who may work on it. */
+const workspacePostSchema = detailSchema.extend({
   asks: requestFieldsSchema.extend({ target_title: z.string() }),
+  saved_at: z.string(),
+  mandatory_set: z.boolean(),
+  mandatory_reason: z.string(),
+  taken_down: z.boolean(),
+  /** Written by a seating plan, which it belongs to. */
+  seating_plan: z.boolean(),
+  /** For an unpublished version of a published post. `problem` says why it cannot be a quiet fix. */
+  correction: z
+    .object({ students: z.number(), problem: z.string() })
+    .nullable(),
 });
+export type WorkspacePost = z.infer<typeof workspacePostSchema>;
 export const workspaceSchema = z.object({
-  drafts: z.array(editableSchema),
-  published: z.array(editableSchema),
+  drafts: z.array(workspacePostSchema),
+  published: z.array(workspacePostSchema),
   forms: z.array(formSchema),
 });

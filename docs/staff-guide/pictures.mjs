@@ -180,7 +180,7 @@ const chapters = {
     await page.press("Save draft");
     await page.see("Draft saved");
     await page.press("Publish");
-    await page.wait(800);
+    await page.see("Published.");
   },
   async posts() {
     await page.open("/workspace/announcements/unpublished");
@@ -205,19 +205,41 @@ const chapters = {
     await page.press("Save draft");
     await page.see("Draft saved");
     await page.open("/workspace/announcements/unpublished");
-    await page.picture("posts-drafts", {
-      from: ".revision-row:first-of-type",
-      below: 0,
-    });
+    await page.press("Hostel stay during the winter break");
+    await page.see("Delete draft");
+    await page.picture("posts-drafts", { from: ".post-page", width: 1180 });
     await page.press("Publish");
-    await page.wait(800);
+    await page.see("Published.");
+
+    await page.open("/workspace/announcements/published");
+    await page.press("Campus closed on Friday, 25 December");
+    await page.press("New version");
+    await page.fill("Title", "Campus is closed on Friday, 25 December");
+    await page.press("Save draft");
+    await page.see("Draft saved");
+    await page.press("Publish");
+    await page.picture("posts-correct", { from: "dialog[open]", pad: 0 });
+    await page.press("Cancel");
+    await page.press("Delete draft");
+    await page.press("Delete");
+    await page.see("Draft deleted.");
+
+    await page.open("/workspace/announcements/published");
+    await page.press("Cricket trials for the college team");
+    await page.press("Take down");
+    await page.fill("Reason", "The trials have moved to January");
+    await page.picture("posts-take-down", { from: "dialog[open]", pad: 0 });
+    await page.press("Cancel");
 
     await page.open("/workspace/subjects/unpublished");
     await page.press("New subject update");
     await page.open("/workspace/policies/unpublished");
     await page.press("New policy");
     await page.press("Close editor");
-    await page.picture("posts-policy", { from: ".revision-row", below: 0 });
+    await page.press("Attendance policy for lab courses");
+    await page.see("Approve");
+    await page.picture("posts-policy", { from: ".post-page", width: 1180 });
+    await page.open("/workspace/policies/unpublished");
     await page.press("Manage categories");
     await page.picture("posts-categories", { from: "dialog[open]", pad: 0 });
   },

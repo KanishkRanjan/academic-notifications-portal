@@ -9,7 +9,7 @@ from PIL import Image
 from django.utils import timezone
 from . import upload_storage
 from .access import require, content_allowed, lock_portal, audit
-from .models import Upload, AccountSecurity, Revision, FormVersion
+from .models import Audit, Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
 RELEASABLE_SCANS = ("clean", "bypassed")
@@ -219,13 +219,53 @@ def remove(user, upload):
     if not upload.revision_id:
         raise ValidationError("Only a draft attachment can be removed here.")
     require_write(user, upload.revision)
-    if upload.removed_at:
-        return
+    detach(user, upload)
+
+
+def detach(user, upload):
+    """Take a file off a draft. The stored record stays for the activity log."""
     upload.removed_at = timezone.now()
     upload.revision = None
     upload.public = False
     upload.save()
     audit(user, "upload.detached", upload.pk, "Removed from draft; stored record retained")
+
+
+@transaction.atomic
+def carry_over(user, source, target, leave_out=()):
+    """Give a new draft the files of the version it corrects. A scan result belongs to the bytes, so it
+    stays valid, and so does a recorded reason for skipping the scan."""
+    copies = []
+    try:
+        for upload in source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS).order_by("pk"):
+            if str(upload.pk) in leave_out:
+                continue
+            copy = Upload.objects.create(
+                revision=target,
+                **{
+                    field: getattr(upload, field)
+                    for field in (
+                        "owner",
+                        "filename",
+                        "mime",
+                        "size",
+                        "digest",
+                        "scan",
+                        "scan_detail",
+                        "scanned_at",
+                        "alt",
+                    )
+                },
+            )
+            upload_storage.put(copy, verified_bytes(upload))
+            copies.append(copy)
+            skipped = Audit.objects.filter(action="upload.scan_bypassed", target=str(upload.pk)).first()
+            if skipped:
+                audit(user, skipped.action, copy.pk, skipped.reason, {"copied_from": str(upload.pk)})
+    except Exception:
+        for copy in copies:
+            upload_storage.clean_up_uncommitted(copy)
+        raise
 
 
 def publish_files(revision):
