@@ -1,6 +1,6 @@
 # Academic portal implementation
 
-Read README.md, docs/SPECIFICATION.md, docs/reference/findings.md and docs/reference/interface-plan.md before implementing. The product has no fixed institutional staff roles; roles are configurable permission bundles, scoped by academic audience. Reading published content is public. Authorization and all validation belong in Django, including when the frontend hides an action.
+Read README.md, docs/SPECIFICATION.md, docs/reference/findings.md and docs/reference/interface-plan.md before implementing. Before designing or changing any page, read DESIGN.md and follow it. The product has no fixed institutional staff roles; roles are configurable permission bundles, scoped by academic audience. Reading published content is public. Authorization and all validation belong in Django, including when the frontend hides an action.
 
 Prefer maintained permissively licensed components. Retain third-party notices and lock dependencies. BuzzForm requires a version-matched editor and runtime JSON schema. Never use OpnForm's AGPL code as if MIT. Avoid premium components and undeclared hosted services. No Form.io server, self-hosted video, Slack, LMS, results or event-platform integrations.
 

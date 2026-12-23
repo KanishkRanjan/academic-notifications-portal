@@ -4,6 +4,47 @@ How every page of the portal looks. The rules follow Grauity 3.5.9 by Newton Sch
 
 The portal is a calm tool for reading notices and getting tasks done. It is light only, with one blue for actions and for the current place.
 
+## What the owner likes
+
+Every new or changed page follows these. They come from the pages the owner chose: Announcements, Subject updates, Policies, Preferences and the signed-out pages.
+
+1. **Easy on the eye.** A student sees what matters in one look down the page. What needs them comes first, then everything else.
+2. **Even.** Things of one kind start and end on the same line. Dates and states end on the right edge, so the eye runs down one side.
+3. **Roomy.** Space is used on both sides. A phone page is never crowded: it shows less, not smaller.
+4. **Simple.** Plain rows and thin lines before boxes. A box is for something that needs an answer.
+5. **Useful.** A button, icon or number that adds nothing is removed. Nothing is shown twice.
+6. **Its own look.** The portal's drawings and solid icons, never the usual look of a generated page: no gradients, glows, pale circles behind icons or decoration without a purpose.
+7. **Clear words.** A name says what to do ("Needs your response", not "To do"). A number says what it counts ("5 updates, soonest deadline first", never a lone 5).
+
+## How a page is built
+
+A page that lists things has these parts, in this order. `/announcements` and `/subject-updates` are the examples to copy.
+
+1. **Title row.** `PageHeading`, with search, filters and sort beside it. They move under the title before they squeeze it. On a phone, search and filters are icons beside the title.
+2. **Needs your response.** Up to three items, soonest deadline first, and **See all 7** when there are more. On a wide screen they are equal cards with one blue button each. On a phone, or wherever three cards do not fit, they are one pale blue box: the title, then what it is about on the left and the date on the right. Nothing waiting means no box.
+3. **The full list.** A heading, then a button for each kind or subject. Many choices, or a visitor who has none of their own, get a dropdown.
+4. **Rows by day.** The icon on the left, then the title and one line of text (two on a phone), and the date or state on the right. The whole row opens the item.
+
+**See all** opens the same page with only those items: a link back, the title, how many there are, and plain rows.
+
+Other patterns:
+
+- **Categories to browse:** flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
+- **Sign in needed:** a drawing, what the page is for, and **Sign in**. See `components/signed-out.tsx`.
+- **Drawings:** a flat coloured shape behind black outlines, through `Drawing`. Decoration only, so screen readers skip them.
+
+## How a new design is chosen
+
+1. Look at the real page first, on a phone and a laptop, and say what is wrong with it.
+2. Show two or three different designs before building a new look. Write the name on every picture, such as "Laptop 2" or "Phone B".
+3. Design the phone and the laptop each for itself. A phone page is not a squeezed laptop page.
+4. Show the hard cases: many items, none, long names, and no deadline.
+5. Build the chosen design in the real page and send pictures of it. Open a pull request only after the owner says yes.
+6. Check at 320, 390, 640, 860 and 1440 px, as a visitor, a student and staff where the page differs. Look for sideways scrolling, split words, uneven edges and cards that do not line up.
+
+A preference the owner states during that work is added here.
+
 ## Text
 
 Mona Sans. Six sizes, always through the variables:
@@ -47,6 +88,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
 - `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
+- `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day.
 - `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
 - `moment()` in `lib/reports.ts`: every date with a time, such as "22 Dec, 14:05". `dateLabel()` in `lib/api.ts`: a date alone.
@@ -66,4 +108,7 @@ Only the variables. Brown means late or required, red means an error or somethin
 - Put a pale square or circle behind an icon.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
 - Crowd everything to the left while the right side stays empty. Rows use the full width.
+- Put a date next to another date or name in the middle of a row, where it starts in a different place each time.
+- Hide things in cards to swipe on a phone, or leave one card alone on a line with an empty space beside it.
+- Let a title, name or word break into pieces to make room for a control.
 - Show code words or setting names to students. Staff get plain words first; a setting name may follow in a closed "How to" part.
