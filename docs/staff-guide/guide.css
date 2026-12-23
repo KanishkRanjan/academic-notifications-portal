@@ -1,0 +1,299 @@
+@page {
+  size: A4;
+  margin: 22mm 24mm 24mm;
+  @bottom-left {
+    content: "Campus staff guide";
+    font: 9pt "Mona Sans";
+    color: #5b6271;
+  }
+  @bottom-right {
+    content: counter(page);
+    font: 9pt "Mona Sans";
+    color: #5b6271;
+  }
+}
+@page cover {
+  margin: 0;
+  @bottom-left {
+    content: none;
+  }
+  @bottom-right {
+    content: none;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  font:
+    10.5pt/1.6 "Mona Sans",
+    sans-serif;
+  color: var(--neutral-900);
+  print-color-adjust: exact;
+}
+body {
+  margin: 0;
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.25;
+  text-wrap: balance;
+  break-after: avoid;
+}
+h2 {
+  font-size: 24pt;
+}
+h3 {
+  font-size: 14pt;
+  margin-top: 10mm;
+}
+p {
+  margin: 2.5mm 0 0;
+  text-wrap: pretty;
+}
+a {
+  color: var(--brand-600);
+  text-decoration: none;
+}
+strong,
+b {
+  font-weight: 650;
+}
+
+/* Cover */
+.cover {
+  page: cover;
+  height: 297mm;
+  padding: 24mm;
+  display: flex;
+  flex-direction: column;
+  background: var(--brand-0);
+}
+.cover .college {
+  display: flex;
+  align-items: center;
+  gap: 3mm;
+  margin: 0;
+  font-weight: 600;
+}
+.cover .college img {
+  height: 9mm;
+}
+.cover > svg {
+  width: 128mm;
+  margin: 26mm 0 14mm -4mm;
+}
+.cover h1 {
+  font-size: 40pt;
+  letter-spacing: -0.02em;
+}
+.cover .about {
+  max-width: 116mm;
+  margin-top: 5mm;
+  font-size: 13pt;
+  line-height: 1.5;
+}
+.cover .date {
+  margin-top: auto;
+  color: var(--neutral-700);
+}
+
+/* Contents */
+section {
+  break-before: page;
+}
+.contents ol {
+  margin: 5mm 0 0;
+  padding: 0;
+  list-style: none;
+}
+.contents ol ol {
+  margin: 0.5mm 0 0;
+}
+.contents > ol > li {
+  margin-top: 2.5mm;
+  break-inside: avoid;
+}
+.contents li a {
+  display: flex;
+  justify-content: space-between;
+  color: inherit;
+  line-height: 1.4;
+}
+
+/* Chapters */
+.chapter > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8mm;
+  break-after: avoid;
+}
+.chapter > header p {
+  margin: 0 0 1.5mm;
+  color: var(--neutral-700);
+}
+.chapter > header svg {
+  width: 44mm;
+  flex: none;
+}
+.lead {
+  font-size: 12pt;
+  margin-top: 5mm;
+}
+dl.facts {
+  margin: 6mm 0 0;
+  padding: 5mm 6mm;
+  background: var(--neutral-100);
+  border-radius: 3mm;
+  break-inside: avoid;
+}
+dl.facts div {
+  display: grid;
+  grid-template-columns: 30mm 1fr;
+}
+dl.facts div + div {
+  margin-top: 2mm;
+}
+dt {
+  font-weight: 650;
+}
+dd {
+  margin: 0;
+}
+ol.steps {
+  margin: 4mm 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+ol.steps > li {
+  position: relative;
+  padding-left: 11mm;
+  margin-top: 3mm;
+  min-height: 6.6mm;
+  counter-increment: step;
+  break-inside: avoid;
+}
+ol.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6.6mm;
+  height: 6.6mm;
+  border-radius: 50%;
+  background: var(--brand-0);
+  color: var(--brand-700);
+  font-weight: 650;
+  font-size: 9.5pt;
+  line-height: 6.6mm;
+  text-align: center;
+}
+ol.steps p {
+  margin-top: 1mm;
+}
+ul {
+  margin: 2.5mm 0 0;
+  padding-left: 5mm;
+}
+ul li {
+  margin-top: 1.5mm;
+}
+figure {
+  margin: 6mm 0 0;
+  break-inside: avoid;
+}
+figure img {
+  display: block;
+  width: 134mm;
+  border: 0.3mm solid var(--neutral-300);
+  border-radius: 3mm;
+}
+figure.medium img {
+  width: 112mm;
+}
+figure.small img {
+  width: 104mm;
+}
+figure.narrow img {
+  width: 84mm;
+}
+figure.wide img {
+  width: 100%;
+}
+figcaption {
+  margin-top: 2mm;
+  font-size: 9.5pt;
+  color: var(--neutral-700);
+}
+.tip {
+  margin-top: 5mm;
+  padding: 4mm 6mm;
+  background: var(--brand-0);
+  border-radius: 3mm;
+  break-inside: avoid;
+}
+
+.new-page {
+  break-before: page;
+  margin-top: 0;
+}
+
+/* Tables */
+table {
+  width: 100%;
+  margin-top: 4mm;
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 2.2mm 4mm 2.2mm 0;
+  text-align: left;
+  vertical-align: top;
+}
+th {
+  color: var(--neutral-700);
+  font-weight: 500;
+}
+tr {
+  break-inside: avoid;
+}
+td {
+  border-top: 0.25mm solid var(--neutral-300);
+}
+td:first-child {
+  width: 42%;
+}
+
+/* The year on one page */
+.year h3 {
+  margin-top: 6.5mm;
+  font-size: 12pt;
+}
+.year table {
+  margin-top: 1.5mm;
+}
+.year td {
+  padding: 1.25mm 4mm 1.25mm 0;
+  border: 0;
+  font-size: 9.8pt;
+  line-height: 1.45;
+}
+.year td:first-child {
+  width: 42%;
+}
+.year b {
+  font-weight: 550;
+}
+
+/* A long list that is read like a dictionary */
+.tight td {
+  padding: 1.5mm 4mm 1.5mm 0;
+}
+table.new-page + h3,
+table + h3 {
+  margin-top: 9mm;
+}

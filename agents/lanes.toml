@@ -23,6 +23,8 @@ owns = [
   "docs/STATUS.md",
   "docs/SPECIFICATION.md",
   "docs/DEMO.md",
+  "docs/staff-guide/**",
+  "scripts/staff-guide",
   "docs/reference/**",
 ]
 

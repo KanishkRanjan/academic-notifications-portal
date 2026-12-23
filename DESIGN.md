@@ -59,6 +59,14 @@ Other patterns:
 
 A preference the owner states during that work is added here.
 
+## The staff guide
+
+`docs/staff-guide/Campus staff guide.pdf` tells staff which buttons to press. Changing a staff screen also means changing `docs/staff-guide/guide.html`:
+
+- `scripts/staff-guide portal` runs the demo, `scripts/staff-guide pictures` takes the pictures from it and `scripts/staff-guide` makes the PDF. It stops when a name in `<b>` is on no screen or a permission is missing.
+- Plain words, short numbered steps, one picture for each main screen, few lines and much empty space. Only invented people.
+- When a step is hard to explain, tell the owner and do not write around it.
+
 ## Text
 
 Mona Sans. Six sizes, always through the variables:
