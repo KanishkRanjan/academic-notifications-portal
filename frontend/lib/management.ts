@@ -36,6 +36,7 @@ export const managementSchema = z.object({
       username: z.string(),
       title: z.string(),
       version: z.number(),
+      channel: z.enum(["email", "phone"]),
       status: z.string(),
       attempts: z.number(),
       error: z.string(),

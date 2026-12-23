@@ -3,7 +3,7 @@ from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
-from portal import reminders
+from portal import phones, reminders
 from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
 from portal.access import class_card_batch_id, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message
@@ -11,7 +11,7 @@ from portal.documents import personal_lines
 
 
 class Command(BaseCommand):
-    help = "Deliver due email outbox records. Default transport writes local files."
+    help = "Deliver due emails and phone notifications. The default email transport writes local files."
 
     def handle(self, *args, **kwargs):
         delivered = 0
@@ -47,6 +47,9 @@ class Command(BaseCommand):
                     DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
                     continue
                 row.attempts += 1
+                if row.channel == Outbox.Channel.PHONE:
+                    delivered += self.notify(row, reminding)
+                    continue
                 try:
                     # No unique student tracking links. Provider delivery is not a read receipt.
                     # A seating plan or timetable adds the recipient's own seat or classes.
@@ -73,6 +76,23 @@ class Command(BaseCommand):
         self.stdout.write(
             f"{delivered} messages accepted by the configured transport. This does not confirm inbox arrival."
         )
+
+    def notify(self, row, reminding):
+        """Send a phone notification. Returns 1 when a push service accepted it."""
+        try:
+            if not phones.enabled():
+                row.status, row.error = "skipped", "Phone notifications are not set up on this portal."
+            elif phones.send(row, reminding):
+                row.status, row.error = "sent", ""
+            else:
+                row.status, row.error = "skipped", "No phone is turned on any more."
+        except Exception:
+            row.status = "failed" if row.attempts >= 5 else "retry"
+            row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
+            row.error = "No push service accepted the notification."
+        row.save()
+        DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
+        return int(row.status == "sent")
 
     def deliver_scan_alerts(self):
         """Staff alerts for announcements published with an overridden attachment scan."""

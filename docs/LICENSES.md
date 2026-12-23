@@ -20,6 +20,9 @@ The portal source is publicly visible. No open-source license has been selected 
 | pypdfium2 (pulled in by pdfplumber) | BSD-3-Clause and Apache-2.0, with the bundled PDFium build's own dependency licenses retained in the inventory |
 | openpyxl (sheet reading) | MIT |
 | google-auth (Calendar service-account signing) | Apache-2.0 |
+| pywebpush, py-vapid (phone notifications) | MPL-2.0. Used unmodified. A change to one of their own files must be published under the MPL; the portal's code is not affected. |
+| http-ece (pulled in by pywebpush) | MIT |
+| aiohttp (pulled in by pywebpush) | Apache-2.0 and MIT |
 | ReportLab (development only: builds synthetic test PDFs; not installed in production images) | BSD |
 
 Using the separate psycopg library does not automatically require publishing the application's source. It does require respecting the library's own license, notices, replacement rights and any applicable source offer when redistributing binaries. Do not describe the entire dependency tree as MIT or waive these conditions.

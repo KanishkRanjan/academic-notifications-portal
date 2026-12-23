@@ -57,6 +57,7 @@ import {
   useOfflinePages,
 } from "../components/install";
 import { isOffline, keepReady, onReturn, useConnection } from "../lib/saved";
+import { onNotification, phoneState, signOut } from "../lib/phone";
 import { addDays, collegeToday, mondayOf } from "../lib/documents";
 import {
   api,
@@ -468,6 +469,19 @@ export default function Portal() {
     main.current?.focus();
   }
 
+  // A phone that somebody else signs in on stops showing the notifications of the person before.
+  const reader = session?.user?.id;
+  const phoneKey = session?.integrations.phone ?? "";
+  useEffect(() => {
+    if (reader && !isOffline()) phoneState(phoneKey).catch(() => {});
+  }, [reader, phoneKey]);
+  useEffect(() =>
+    onNotification((address) => {
+      go(address);
+      void refresh().catch(() => {});
+    }),
+  );
+
   function followNavigation(event: MouseEvent<HTMLAnchorElement>) {
     if (
       event.ctrlKey ||
@@ -784,7 +798,7 @@ export default function Portal() {
                 aria-label="Sign out"
                 disabled={offline}
                 onClick={async () => {
-                  await api("logout", okSchema, {});
+                  await signOut();
                   await refresh();
                   navigate("overview");
                 }}
@@ -1318,7 +1332,7 @@ export default function Portal() {
             setPasswordOpen(false);
           }}
           signOut={async () => {
-            await api("logout", okSchema, {});
+            await signOut();
             await refresh();
             setPasswordOpen(false);
             navigate("overview");

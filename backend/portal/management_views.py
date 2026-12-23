@@ -47,6 +47,7 @@ def overview(actor):
                 "username": row.recipient.user.username,
                 "title": row.recipient.revision.title,
                 "version": row.recipient.revision.number,
+                "channel": row.channel,
                 "status": row.status,
                 "attempts": row.attempts,
                 "error": row.error,

@@ -5,7 +5,7 @@ for something: the day before the deadline, once after it, or weekly when there 
 student hears about the same post at most once a day, whoever sends it.
 
 A reminder moves the post to the top of the student's inbox and queues an email where they receive
-emails for that type of post. It is not proof that either was read.
+emails for that type of post. A phone that is turned on rings too. It is not proof that it was read.
 """
 
 import datetime
@@ -16,7 +16,7 @@ from django.db.models import Exists, Max, OuterRef, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from . import access, post_requests, reports
+from . import access, phones, post_requests, reports
 from .models import Outbox, Recipient, Reminder, Revision
 
 PREFIX = "reminder:"
@@ -49,7 +49,7 @@ def waiting(revision, now, asks):
 
 
 def _send(revision, recipients, kind, now, actor=None, note="", deadline=None):
-    """Record one reminder and queue its emails. Returns the recipients it reaches."""
+    """Record one reminder and queue its emails and notifications. Returns the recipients it reaches."""
     recipients = list(recipients)
     email = reports.wants_email(revision, [r.user_id for r in recipients])
     by_email = {r.pk for r in recipients if r.user_id in email and r.user.email}
@@ -63,6 +63,7 @@ def _send(revision, recipients, kind, now, actor=None, note="", deadline=None):
     Outbox.objects.bulk_create(
         Outbox(recipient=r, reason=f"{PREFIX}{reminder.pk}") for r in reached if r.pk in by_email
     )
+    phones.queue(reached, f"{PREFIX}{reminder.pk}")
     return reached
 
 
@@ -158,7 +159,7 @@ def queue_automatic():
 
 
 def still_needed(recipient, now):
-    """Whether a queued reminder email still has a reason to go out."""
+    """Whether a queued reminder still has a reason to go out."""
     if not is_current(recipient.revision, now):
         return False
     asks = post_requests.Asks([recipient.revision], now).load([recipient])

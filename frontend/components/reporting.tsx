@@ -52,7 +52,7 @@ export function Reports({
       },
       {
         id: "delivery",
-        label: "Email delivery",
+        label: "Delivery",
         show: can("notification.retry"),
       },
       {
@@ -153,7 +153,7 @@ const DELIVERY_STATUS: Record<string, string> = {
   failed: "Failed",
   retry: "Waiting to try again",
   queued: "Waiting to be sent",
-  sent: "Sent to the mail service",
+  sent: "Sent",
   skipped: "Skipped reminders",
 };
 function Deliveries({
@@ -171,8 +171,8 @@ function Deliveries({
   return (
     <section>
       <p className="notice">
-        “Sent” means that the mail service accepted the email. It does not prove
-        that the email arrived or was read.
+        “Sent” means that the mail or phone service accepted it. It does not
+        prove that it arrived or was read.
       </p>
       {message && (
         <p className="notice" role="status">
@@ -193,7 +193,7 @@ function Deliveries({
       <div
         className="table-wrap"
         role="region"
-        aria-label="Email delivery"
+        aria-label="Emails and phone notifications"
         tabIndex={0}
       >
         <table className="stacked-table">
@@ -215,7 +215,8 @@ function Deliveries({
                   <td>
                     {d.title}
                     <small>
-                      Version {d.version} · {capital(d.reason)}
+                      {d.channel === "phone" ? "Phone notification" : "Email"} ·
+                      version {d.version} · {d.reason}
                     </small>
                   </td>
                   <td data-label="Recipient">

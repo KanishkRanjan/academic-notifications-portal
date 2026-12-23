@@ -121,6 +121,10 @@ GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE = os.environ.get("GOOGLE_CALENDAR_SERVICE_A
 GOOGLE_CALENDAR_OWNER = os.environ.get("GOOGLE_CALENDAR_OWNER", "")
 GOOGLE_CALENDAR_DOMAIN = os.environ.get("GOOGLE_CALENDAR_DOMAIN", "")
 
+# Phone notifications (docs/OPERATIONS.md). Off unless both are set.
+PUSH_PRIVATE_KEY = os.environ.get("PUSH_PRIVATE_KEY", "")
+PUSH_CONTACT = os.environ.get("PUSH_CONTACT", "")
+
 # Recovery links use configuration, never the incoming Host header.
 ACCOUNT_PUBLIC_ORIGIN = os.environ.get("ACCOUNT_PUBLIC_ORIGIN", "http://127.0.0.1:3100")
 PASSWORD_RESET_TIMEOUT = int(os.environ.get("PASSWORD_RESET_TIMEOUT", "3600"))

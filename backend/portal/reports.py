@@ -377,7 +377,7 @@ def _state(revision, current, now):
     return "current" if current and current.pk == revision.pk else "replaced"
 
 
-def _reason(recipient, email, seen, revision):
+def _reason(recipient, email, phone, seen, revision):
     """A possible explanation for a missing open, from facts the portal already holds."""
     user, shown = recipient.user, shown_to(recipient, revision)
     if recipient.opened_at:
@@ -388,15 +388,15 @@ def _reason(recipient, email, seen, revision):
         return "The email could not be delivered"
     if seen is None or seen < shown:
         return "Has not signed in since it was posted"
-    if email == "off" and not recipient.added_at:
+    if email == "off" and phone == "off" and not recipient.added_at:
         return "Has turned off emails for these posts"
     return "Has used the portal since, without opening it"
 
 
-def _emails(revision, recipients):
-    """The publication email's state for each recipient. `off` means none was asked for."""
+def _sent(recipients, channel):
+    """The state of the publication's email or phone notification for each recipient, or `off`."""
     sent = dict(
-        Outbox.objects.filter(recipient__in=recipients, reason="publication").values_list(
+        Outbox.objects.filter(recipient__in=recipients, reason="publication", channel=channel).values_list(
             "recipient_id", "status"
         )
     )
@@ -504,7 +504,8 @@ def _recipient_rows(viewer, revision, state, action="reports"):
         row["user"]: row["last"]
         for row in Recipient.objects.filter(user__in=waiting).values("user").annotate(last=Max("opened_at"))
     }
-    emails, last = _emails(revision, recipients), reminded(viewer, asks, recipients)
+    emails, notices = (_sent(recipients, channel) for channel in Outbox.Channel)
+    last = reminded(viewer, asks, recipients)
     by_email = wants_email(revision, [r.user_id for r in recipients])
     may_remind = viewer.scope(revision, "publish")
     rows = []
@@ -543,7 +544,10 @@ def _recipient_rows(viewer, revision, state, action="reports"):
                 "exempt_reason": r.exempt_reason,
                 "groups": lists,
                 "email": emails[r.pk],
-                "reason": _reason(r, emails[r.pk], max(active, default=None), revision) if missing else None,
+                "phone": notices[r.pk],
+                "reason": _reason(r, emails[r.pk], notices[r.pk], max(active, default=None), revision)
+                if missing
+                else None,
                 "reminded_at": last[r.pk].isoformat() if r.pk in last else None,
                 "can_remind": missing
                 and state == "current"
@@ -1054,7 +1058,7 @@ def export_post(viewer, revision_id, params):
         ["Name", "Username", "Roll number", "Batch", "Status", "Late", "Opened while signed in"]
         + [titles[kind] for kind in kinds]
         + (["Reply"] if "reply" in kinds else [])
-        + ["Excused because", "Possible reason", "Email", "Last reminded"]
+        + ["Excused because", "Possible reason", "Email", "Phone notification", "Last reminded"]
     ]
     for r in rows:
         answer = r["reply"]
@@ -1073,6 +1077,7 @@ def export_post(viewer, revision_id, params):
                 r["exempt_reason"],
                 r["reason"] or "",
                 r["email"],
+                r["phone"],
                 _when(r["reminded_at"]),
             ]
         )
@@ -1148,7 +1153,10 @@ def _number(value):
 
 
 def visible_deliveries(user, deliveries):
-    """Emails without the reminders that would tell this person who has not finished a form or poll."""
+    """Emails and phone notifications this person may see.
+
+    It leaves out the reminders that would tell them who has not finished a form or poll.
+    """
     ids = [row["id"] for row in deliveries if row["reason"].startswith("reminder:")]
     rows = Outbox.objects.filter(pk__in=ids).exclude(
         recipient__revision__form=None, recipient__revision__poll=None
