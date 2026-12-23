@@ -8,7 +8,10 @@ const workerReply = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
     snapshot: z
-      .object({ policies: z.array(z.object({ id: z.number() })) })
+      .object({
+        library: z.boolean(),
+        policies: z.array(z.object({ id: z.number() })),
+      })
       .nullable(),
   }),
   z.object({ ok: z.literal(false) }),

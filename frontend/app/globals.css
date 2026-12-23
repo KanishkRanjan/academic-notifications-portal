@@ -743,8 +743,7 @@ main {
 }
 /* Names, audiences and categories come from people, so they may be long. */
 .post-foot span,
-.section-heading h2,
-.policy-category-card span {
+.section-heading h2 {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2651,16 +2650,11 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.policy-offline-controls,
 .policy-offline-status {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
-}
-.policy-offline-controls p {
-  flex-basis: 100%;
-  margin: 0;
 }
 .policy-offline-status a {
   color: var(--brand-700);
@@ -3427,7 +3421,7 @@ pre {
   .page-heading:has(> * > .updates-toolbar) p,
   .page-heading .updates-sort,
   .page-heading .filters-label,
-  .page-heading .search-box:not(.in-use),
+  .page-heading .updates-toolbar .search-box:not(.in-use),
   .announcement-list .notice-day {
     display: none;
   }
@@ -3579,58 +3573,232 @@ pre {
   cursor: pointer;
 }
 
-.policy-categories {
-  margin-bottom: 32px;
+.policies,
+.policy-tiles {
+  container-type: inline-size;
 }
-.policy-categories h2 {
-  margin-bottom: 16px;
+.policy-tiles {
+  margin-bottom: 36px;
 }
-.policy-category-grid {
+h2 + .policy-tiles {
+  margin-top: 16px;
+}
+.policy-tiles ul {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  grid-template-columns: repeat(var(--wide), minmax(0, 1fr));
   gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.policy-category-card {
+.policy-tiles li {
   display: grid;
-  align-content: start;
-  padding: 12px 16px 16px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
 }
-.policy-category-card:hover {
-  border-color: var(--brand-200);
-  background: var(--brand-0);
-  color: var(--brand-700);
+.policy-tiles .text-button {
+  display: none;
+  min-height: 44px;
 }
-.policy-category-card > svg {
-  width: 100%;
-  height: 110px;
-}
-.policy-category-card > span {
+.policy-tile {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 14px;
+  min-height: 80px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  color: var(--ink);
+}
+.policy-tile:hover {
+  color: var(--ink);
+  filter: brightness(0.97);
+}
+.policy-tile[aria-current="true"] {
+  box-shadow:
+    0 0 0 2px var(--neutral-0),
+    0 0 0 4px var(--ink);
+}
+.policy-tile:focus-visible {
+  outline-offset: 2px;
+}
+.policy-tile[aria-current="true"]:focus-visible {
+  outline-offset: 5px;
+}
+.policy-tile > svg {
+  flex: none;
+  width: 88px;
+}
+.policy-tile > span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.policy-tile strong {
+  font-size: var(--text-16);
   font-weight: 650;
+  line-height: 1.3;
 }
-.policy-category-card > span svg {
-  flex-shrink: 0;
+.policy-tile small {
+  color: var(--muted);
+  font-size: var(--text-14);
 }
-@media (max-width: 600px) {
-  .policy-category-card {
+@container (max-width: 960px) {
+  .policy-tiles ul {
+    grid-template-columns: repeat(var(--middle), minmax(0, 1fr));
+  }
+}
+@container (max-width: 600px) {
+  .policy-tiles ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .policy-tiles .some li:nth-child(n + 7) {
+    display: none;
+  }
+  .policy-tiles .text-button {
+    display: inline-flex;
+  }
+  .policy-tile {
+    gap: 10px;
     padding: 12px;
   }
-  .policy-category-card > span {
-    gap: 4px;
+  .policy-tile > svg {
+    width: 54px;
+  }
+  .policy-tile strong {
     font-size: var(--text-14);
   }
 }
-.policy-category-back {
-  display: inline-flex;
+@container (max-width: 330px) {
+  .policy-tile {
+    display: grid;
+    align-content: space-between;
+    gap: 8px;
+  }
+}
+.policy-search {
+  flex: none;
+  width: 320px;
+}
+.policy-search input {
+  font-size: var(--text-16);
+}
+.policy-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 40px 56px;
+}
+.policy-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 8px;
+}
+.policy-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.policy-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+.policy-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* One long category reads down the first column, then the second. */
+@container (min-width: 960px) {
+  section > .policy-heading + .policy-list {
+    columns: 2;
+    column-gap: 56px;
+  }
+  .policy-groups .policy-heading + .policy-list {
+    columns: 1;
+  }
+}
+@container (max-width: 960px) {
+  .policy-groups {
+    gap: 36px;
+  }
+}
+@container (max-width: 680px) {
+  .policy-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.policy-list li {
+  break-inside: avoid;
+  border-bottom: 1px solid var(--line);
+}
+.policy-list a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 16px;
+  padding: 16px 0;
+  color: var(--ink);
+}
+.policy-title {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.policy-list a:hover .policy-title {
+  color: var(--brand-700);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* Two lines at most, so an old policy without a description stays short. */
+.policy-about {
+  display: -webkit-box;
+  grid-column: 1 / -1;
+  max-width: 68ch;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--muted);
+  font-size: var(--text-14);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.policy-list time,
+.policy-due {
+  max-width: 16ch;
+  color: var(--muted);
+  font-size: var(--text-14);
+  text-align: right;
+}
+.policy-due {
+  color: var(--warning-700);
+  font-weight: 600;
+}
+.policy-more {
+  min-height: 44px;
+  margin-top: 4px;
+}
+.policy-offline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+  margin-top: 32px;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.policy-offline p {
+  display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 16px;
+  margin: 0;
+}
+.policy-offline .text-button {
+  min-height: 44px;
 }
 .category-manager-list {
   display: grid;
@@ -3646,15 +3814,11 @@ pre {
   padding-block: 4px;
 }
 @media (max-width: 600px) {
-  .policy-category-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+  .policy-search {
+    width: 100%;
   }
-  .policy-category-card {
-    padding: 8px 12px 12px;
-  }
-  .policy-category-card > svg {
-    height: 80px;
+  .policy-search input {
+    min-height: 44px;
   }
 }
 

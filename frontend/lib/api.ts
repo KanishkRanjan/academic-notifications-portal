@@ -119,6 +119,8 @@ export const postSchema = z.object({
   title: z.string(),
   body: z.string(),
   summary: z.string(),
+  // Policies only: what the policy is about, in one line.
+  description: z.string(),
   icon: postIconSchema,
   area_id: z.number(),
   scope_id: z.number(),

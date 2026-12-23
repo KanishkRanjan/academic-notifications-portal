@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Check } from "lucide-react";
 import {
   offlinePolicies,
   registerOfflinePolicies,
@@ -37,47 +38,73 @@ export function useOfflinePolicies() {
   return offline;
 }
 
+/**
+ * One line under the policies. Saving changes its words in place, so nothing moves.
+ * Reading a policy also saves it, so there may be some saved before the whole library is.
+ */
 export function SavePolicyLibrary({ offline }: { offline: boolean }) {
   const [available, setAvailable] = useState(false);
-  const [save, setSave] = useState<
-    { kind: "idle" | "saving" | "error" } | { kind: "saved"; count: number }
-  >({ kind: "idle" });
+  const [saved, setSaved] = useState({ library: false, count: 0 });
+  const [state, setState] = useState<"idle" | "saving" | "error">("idle");
 
-  useEffect(() => setAvailable(supportsOfflinePolicies()), []);
+  useEffect(() => {
+    if (!supportsOfflinePolicies()) return;
+    setAvailable(true);
+    let current = true;
+    offlinePolicies({ type: "read" })
+      .then((result) => {
+        if (current && result)
+          setSaved({ library: result.library, count: result.policies.length });
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, []);
   if (!available) return null;
 
   async function saveLibrary() {
-    setSave({ kind: "saving" });
+    setState("saving");
     try {
       const result = await offlinePolicies({ type: "save-library" });
       if (!result) throw new Error("Offline storage is unavailable.");
-      setSave({ kind: "saved", count: result.policies.length });
+      setSaved({ library: result.library, count: result.policies.length });
+      setState("idle");
     } catch {
-      setSave({ kind: "error" });
+      setState("error");
     }
   }
 
   return (
-    <div className="policy-offline-controls">
-      <button
-        type="button"
-        className="button"
-        disabled={offline || save.kind === "saving"}
-        onClick={() => void saveLibrary()}
-      >
-        {save.kind === "saving" ? "Saving…" : "Save policy library"}
-      </button>
-      <a className="text-button" href="/offline-policies.html">
-        Saved policies
-      </a>
-      {save.kind === "saved" && (
-        <p role="status">
-          {save.count} {save.count === 1 ? "policy" : "policies"} saved on this
-          device.
-        </p>
+    <div className="policy-offline">
+      <p role="status">
+        {state === "error" ? (
+          "Could not save the policies. Try again while online."
+        ) : saved.library ? (
+          <>
+            <Check size={16} aria-hidden="true" />
+            {saved.count === 1
+              ? "1 policy is saved on this device."
+              : `All ${saved.count} policies are saved on this device.`}
+          </>
+        ) : (
+          "Need these without internet?"
+        )}
+      </p>
+      {!saved.library && (
+        <button
+          type="button"
+          className="text-button"
+          disabled={offline || state === "saving"}
+          onClick={() => void saveLibrary()}
+        >
+          {state === "saving" ? "Saving…" : "Save on this device"}
+        </button>
       )}
-      {save.kind === "error" && (
-        <p role="alert">Could not save the library. Try again while online.</p>
+      {saved.count > 0 && (
+        <a className="text-button" href="/offline-policies.html">
+          Open saved
+        </a>
       )}
     </div>
   );

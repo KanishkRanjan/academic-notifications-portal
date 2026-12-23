@@ -249,6 +249,37 @@ class PortalTests(TestCase):
             self.client_for().get(f"/api/public/posts/{self.rev.item_id}").json()["icon"], "policy"
         )
 
+    def test_a_policy_keeps_its_short_description(self):
+        staff = self.client_for(self.publisher)
+        payload = {
+            "audience": audience(self.area.pk),
+            "kind": "policy",
+            "title": "Leave for family reasons",
+            "body": "Tell your mentor before you leave.",
+            "summary": "First version",
+        }
+
+        def save(**changes):
+            return staff.post("/api/posts", {**payload, **changes}, content_type="application/json")
+
+        for wrong in [["Time off"], {"text": "Time off"}, 7, "x" * 141]:
+            self.assertEqual(save(description=wrong).status_code, 400, wrong)
+        self.assertEqual(save(kind="general", description="Time off").status_code, 400)
+
+        saved = save(description="  Time off for a wedding\nor an emergency.  ")
+        self.assertEqual(saved.status_code, 201, saved.content)
+        revision = Revision.objects.get(pk=saved.json()["revision_id"])
+        self.assertEqual(revision.description, "Time off for a wedding or an emergency.")
+        self.assertEqual(save().status_code, 201)
+        # The approver approves the exact words, so changing them needs a new approval.
+        approved = publishing.fingerprint(revision)
+        revision.description = "Something else."
+        self.assertNotEqual(publishing.fingerprint(revision), approved)
+
+        Revision.objects.filter(pk=self.rev.pk).update(description="What honest work means.")
+        listed = {p["id"]: p["description"] for p in self.client_for().get("/api/public/posts").json()}
+        self.assertEqual(listed[self.rev.item_id], "What honest work means.")
+
     def test_year_and_batch_announcements_use_scoped_permissions_and_recipients(self):
         batch = Membership.objects.get(student__user=self.student).batch
         batch_scope = Scope.objects.get(batch=batch)
@@ -452,6 +483,8 @@ class PortalTests(TestCase):
         self.assertFalse(ContentItem.objects.filter(title="Invalid topics").exists())
 
     def test_shared_categories_remain_optional_and_follow_policy_revisions(self):
+        # The published version starts without a category.
+        Revision.objects.filter(pk=self.rev.pk).update(topics=[])
         topic = publishing.create_announcement_topic(self.owner, "Course attendance", "both")
         notice = self.create_revision(title="Attendance reminder", topics=[topic.slug])
         publishing.transition(self.publisher, notice, "publish")

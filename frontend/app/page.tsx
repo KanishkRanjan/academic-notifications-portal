@@ -48,11 +48,8 @@ import {
 import { PostIcon } from "../components/post-icon";
 import { PostBody } from "../components/post-body";
 import { Checklist, RequestBadge } from "../components/post-requests";
-import { PolicyCategories } from "../components/policy-categories";
-import {
-  SavePolicyLibrary,
-  useOfflinePolicies,
-} from "../components/offline-policies";
+import { Policies } from "../components/policies";
+import { useOfflinePolicies } from "../components/offline-policies";
 import {
   offlinePolicies,
   supportsOfflinePolicies,
@@ -124,7 +121,6 @@ const FEED_HELP: Partial<Record<View, string>> = {
   general: "News and notices from your college.",
   subject: "Notices about your college's subjects.",
   exam: "Exam dates, syllabus and changes.",
-  policy: "College policies and their earlier versions.",
   inbox: "Notifications sent to you. What you still have to do comes first.",
 };
 function takeRecoveryLink(): RecoveryMode | null {
@@ -427,10 +423,6 @@ export default function Portal() {
   const policyCategories = (session?.announcement_topics ?? []).filter(
     (topic) => topic.usage !== "announcements",
   );
-  const policyCategoryId = view === "policy" ? params.get("category") : null;
-  const policyCategory = policyCategories.find(
-    (topic) => topic.id === policyCategoryId,
-  );
   const feedPosts =
     view === "inbox"
       ? inbox
@@ -440,13 +432,7 @@ export default function Portal() {
             const mine = inbox.find((p) => p.revision_id === post.revision_id);
             return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
           })
-        : posts.filter(
-            (post) =>
-              post.kind === view &&
-              (!policyCategoryId ||
-                (policyCategory &&
-                  post.topics.some((topic) => topic.id === policyCategory.id))),
-          );
+        : posts.filter((post) => post.kind === view);
   const found = filterUpdates(feedPosts, params, view, readingTree);
   // The inbox starts with what is left to do, soonest deadline first, then reminders, unless the
   // student picks another order.
@@ -857,16 +843,12 @@ export default function Portal() {
                   openPost={openPost}
                   signIn={() => setLoginOpen(true)}
                 />
-              ) : ["general", "subject", "exam", "policy", "inbox"].includes(
-                  view,
-                ) ? (
+              ) : ["general", "subject", "exam", "inbox"].includes(view) ? (
                 <PageHeading
                   title={pageTitle}
                   help={FEED_HELP[view]}
                   actions={
-                    view === "policy" ? (
-                      <SavePolicyLibrary offline={offline} />
-                    ) : view === "general" && feedPosts.length > 0 ? (
+                    view === "general" && feedPosts.length > 0 ? (
                       <UpdateFilters
                         posts={feedPosts}
                         tree={readingTree}
@@ -889,40 +871,20 @@ export default function Portal() {
                   }
                 />
               )}
-              {view === "policy" &&
-                (policyCategoryId ? (
-                  <a
-                    className="text-button policy-category-back"
-                    href="/policies"
-                    onClick={followNavigation}
-                  >
-                    <ArrowLeft size={17} aria-hidden="true" /> Back to policy
-                    categories
-                  </a>
-                ) : (
-                  <PolicyCategories
-                    categories={policyCategories}
-                    onNavigate={followNavigation}
-                  />
-                ))}
-              {["general", "subject", "exam", "policy", "inbox"].includes(
-                view,
-              ) && (
+              {view === "policy" && (
+                <Policies
+                  posts={posts}
+                  categories={policyCategories}
+                  params={params}
+                  tree={readingTree}
+                  offline={offline}
+                  openPost={(id) => openPost(id)}
+                  navigate={followNavigation}
+                />
+              )}
+              {["general", "subject", "exam", "inbox"].includes(view) && (
                 <section aria-labelledby="updates-heading">
-                  {view === "policy" ? (
-                    <div className="section-heading">
-                      <h2 id="updates-heading">
-                        {policyCategory?.label ??
-                          (policyCategoryId
-                            ? "Category unavailable"
-                            : "All policies")}
-                      </h2>
-                      <span className="count-label">
-                        {filtered.length}{" "}
-                        {filtered.length === 1 ? "policy" : "policies"}
-                      </span>
-                    </div>
-                  ) : view === "general" ? (
+                  {view === "general" ? (
                     <div className="section-heading announcement-heading">
                       <h2 id="updates-heading">All announcements</h2>
                       <AnnouncementKinds
@@ -935,18 +897,16 @@ export default function Portal() {
                       {pageTitle}
                     </h2>
                   )}
-                  {view !== "general" &&
-                    (!policyCategoryId || feedPosts.length > 0) && (
-                      <UpdateFilters
-                        key={view}
-                        posts={feedPosts}
-                        tree={readingTree}
-                        params={params}
-                        kind={view}
-                      />
-                    )}
-                  {view !== "policy" &&
-                    filtered.length > 0 &&
+                  {view !== "general" && (
+                    <UpdateFilters
+                      key={view}
+                      posts={feedPosts}
+                      tree={readingTree}
+                      params={params}
+                      kind={view}
+                    />
+                  )}
+                  {filtered.length > 0 &&
                     filtered.length < feedPosts.length && (
                       <p role="status" className="count-label">
                         {filtered.length} of {feedPosts.length} updates
@@ -1013,25 +973,11 @@ export default function Portal() {
                       (view !== "inbox" || inbox.length > 0) && (
                         <div className="empty">
                           <Search size={28} />
-                          {policyCategoryId && !feedPosts.length ? (
-                            <h3>
-                              {policyCategory
-                                ? `No policies in ${policyCategory.label} yet`
-                                : "This policy category is unavailable"}
-                            </h3>
-                          ) : (
-                            <>
-                              <h3>
-                                {view === "policy"
-                                  ? "No policies found"
-                                  : "No updates found"}
-                              </h3>
-                              <p>
-                                Change the search or clear a filter to see more
-                                updates.
-                              </p>
-                            </>
-                          )}
+                          <h3>No updates found</h3>
+                          <p>
+                            Change the search or clear a filter to see more
+                            updates.
+                          </p>
                         </div>
                       )}
                     {view === "inbox" && personalFailed}

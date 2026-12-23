@@ -41,7 +41,7 @@ import {
 } from "../lib/reports";
 import { LoadError, PageHeading } from "./interaction";
 import { ClassItem } from "./my-schedule";
-import { PolicyCategories } from "./policy-categories";
+import { PolicyTiles } from "./policy-categories";
 import { missingLine } from "./reports/overview";
 import { addTimetablePath } from "./timetables";
 
@@ -261,8 +261,15 @@ export function Overview({
         </div>
         {user && <div className="home-column">{latest}</div>}
       </div>
-      {!user && (
-        <PolicyCategories categories={categories} onNavigate={navigate} />
+      {!user && categories.length > 0 && (
+        <section aria-labelledby="home-policies">
+          <h2 id="home-policies">Browse policies</h2>
+          <PolicyTiles
+            categories={categories}
+            policies={posts.filter((post) => post.kind === "policy")}
+            onNavigate={navigate}
+          />
+        </section>
       )}
     </div>
   );
