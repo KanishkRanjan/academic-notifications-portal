@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -398,7 +398,43 @@ class DoingRequestTests(RequestData, TestCase):
             self.assertNotIn("Lab form", json.dumps(self.read(None, route)))
         self.assertNotIn('"asks"', json.dumps(self.read(self.people["a1"], f"public/posts/{post.item_id}")))
 
-    def test_the_inbox_starts_with_what_is_left_by_its_deadline(self):
+    def test_the_inbox_is_newest_first_and_knows_what_is_unread(self):
+        Recipient.objects.filter(user=self.people["a1"]).update(inbox=False)
+        first = self.publish(title="First", ack=False, days=3)
+        second = self.publish(title="Second", ack=True, days=2)
+        self.publish(title="Third", ack=False, days=1)
+        client = self.client_for(self.people["a1"])
+
+        def rows():
+            return [(r["title"], r["unread"]) for r in self.read(self.people["a1"], "inbox")]
+
+        def mark(revisions, status=200):
+            response = client.post(
+                "/api/inbox/read", json.dumps({"revisions": revisions}), content_type="application/json"
+            )
+            self.assertEqual(response.status_code, status, response.content)
+
+        self.assertEqual(rows(), [("Third", True), ("Second", True), ("First", True)])
+        self.do("a1", second, "open")
+        self.assertEqual(rows(), [("Third", True), ("Second", False), ("First", True)])
+        for wrong in (None, "all", ["1"], [True]):
+            mark(wrong, 400)
+        # Marking as read is not opening: reports still count the post as not opened, and nobody
+        # else's inbox changes. What was not on the page stays unread.
+        mark([first.pk])
+        self.assertEqual(rows(), [("Third", True), ("Second", False), ("First", False)])
+        mine = Recipient.objects.get(revision=first, user=self.people["a1"])
+        self.assertEqual((mine.opened_at, mine.read_at is None), (None, False))
+        self.assertFalse(Recipient.objects.filter(revision=first).exclude(pk=mine.pk).exclude(read_at=None))
+        # A new version is new again, and takes the place of the old one.
+        newer = publishing.write_revision(
+            self.publisher, {"title": "First, changed", "body": "B", "summary": "S"}, first.item
+        )
+        publishing.transition(self.publisher, newer, "publish")
+        self.assertEqual(rows(), [("First, changed", True), ("Third", True), ("Second", False)])
+        self.assertEqual(Client().post("/api/inbox/read", {}).status_code, 403)
+
+    def test_the_inbox_knows_what_is_left_and_by_when(self):
         Recipient.objects.filter(user=self.people["a1"]).update(inbox=False)
         poll = self.make_poll(days=1)
         self.ask(title="Nothing asked")
@@ -416,10 +452,8 @@ class DoingRequestTests(RequestData, TestCase):
         publishing.transition(self.publisher, newer, "publish")
 
         def todo():
-            rows = self.read(self.people["a1"], "inbox")
-            wanted = [r["title"] for r in rows if r["todo"]]
-            self.assertEqual([r["title"] for r in rows][: len(wanted)], wanted)
-            return wanted
+            rows = [r for r in self.read(self.people["a1"], "inbox") if r["todo"]]
+            return [r["title"] for r in sorted(rows, key=lambda r: r["due"] or "9999")]
 
         self.assertEqual(todo(), ["Poll tomorrow", "In four days", "No deadline"])
         polls.vote(self.people["a1"], poll, 0)

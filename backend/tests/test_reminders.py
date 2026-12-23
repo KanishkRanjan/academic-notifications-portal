@@ -184,13 +184,20 @@ class ReminderTests(ReportData, TestCase):
         skipped = Outbox.objects.get(recipient__user=self.people["a2"], reason__startswith="reminder:")
         self.assertEqual((skipped.status, skipped.attempts), ("skipped", 0))
 
-    def test_the_inbox_puts_reminders_first_until_the_student_acts(self):
+    def test_a_reminder_is_new_in_the_inbox_until_it_is_read(self):
         post = self.publish("Older", days=9)
         self.publish("Newer", ack=False, days=1)
         student = self.people["a1"]
+        Recipient.objects.filter(user=student).update(read_at=timezone.now())
+        rows = self.read(student, "inbox")
+        self.assertEqual((rows[0]["title"], any(r["unread"] for r in rows)), ("Newer", False))
         self.remind(self.owner, post, self.ids(post, "a1"), "Please confirm")
         rows = self.read(student, "inbox")
         self.assertEqual((rows[0]["title"], rows[0]["reminder_note"]), ("Older", "Please confirm"))
+        self.assertEqual([r["title"] for r in rows if r["unread"]], ["Older"])
+        self.client_for(student).post(f"/api/revisions/{post.pk}/open", {}, content_type="application/json")
+        rows = self.read(student, "inbox")
+        self.assertEqual((rows[0]["title"], rows[0]["unread"]), ("Older", False))
         self.assertTrue(all("reminded_at" not in r for r in rows[1:]))
         self.assertNotIn("reminded_at", self.read(self.people["a2"], "inbox")[0])
         self.set(post, "a1", acknowledged_at=timezone.now())

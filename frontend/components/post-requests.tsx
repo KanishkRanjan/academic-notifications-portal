@@ -13,7 +13,6 @@ import {
   okSchema,
   requestChoicesSchema,
   type Detail,
-  type Post,
   type PostRequest,
   type RequestFields,
 } from "../lib/api";
@@ -340,30 +339,6 @@ function TargetPicker({
 }
 
 // --- for students -------------------------------------------------------------------------------
-
-const left = (post: Post) =>
-  post.requests.filter((r) => !r.done && !r.closed).length;
-
-/** What a post asks, in a few words, for lists. */
-export function RequestBadge({ post }: { post: Post }) {
-  if (!post.requests.length) return null;
-  if (!post.eligible)
-    return <span className="ack-pending">Asks for a response</span>;
-  if (post.excused) return <span className="ack-done">Excused</span>;
-  if (post.requests.every((r) => r.done))
-    return (
-      <span className="ack-done">
-        <Check size={13} aria-hidden="true" /> Done
-      </span>
-    );
-  if (!left(post)) return <span className="ack-done">Closed</span>;
-  return (
-    <span className="ack-pending">
-      {plural(left(post), "thing")} to do
-      {post.due && ` · ${dueLabel(post.due)}`}
-    </span>
-  );
-}
 
 /** Sorts dates, soonest first and no date last. */
 const soonest = (a: string | null, b: string | null) =>

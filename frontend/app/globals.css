@@ -626,46 +626,9 @@ main {
   justify-content: space-between;
   margin-top: 16px;
 }
-.feed-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.post-card {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  background: var(--neutral-0);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 24px 16px;
-  transition: border-color 0.15s;
-}
-.post-card:hover {
-  border-color: var(--brand-200);
-}
 .post-icon {
   flex: none;
   color: var(--accent);
-}
-.post-content {
-  flex: 1;
-  min-width: 0;
-}
-.post-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: var(--text-14);
-  color: var(--muted);
-  margin-bottom: 8px;
-}
-.post-meta time {
-  margin-left: auto;
-  font-size: var(--text-14);
-  color: var(--muted);
 }
 .badge {
   display: inline-flex;
@@ -714,7 +677,6 @@ main {
   letter-spacing: -0.2px;
   display: block;
 }
-.post-card:hover .post-title,
 .post-title:focus-visible {
   color: var(--accent);
 }
@@ -731,28 +693,7 @@ main {
   outline: 2px solid var(--brand-500);
   outline-offset: 3px;
 }
-.post-content > p {
-  color: var(--muted);
-  font-size: var(--text-14);
-  line-height: 1.8;
-  margin-top: 8px;
-}
-.post-foot {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 12px;
-  font-size: var(--text-14);
-  color: var(--muted);
-  flex-wrap: wrap;
-}
-.post-foot span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
 /* Names, audiences and categories come from people, so they may be long. */
-.post-foot span,
 .section-heading h2 {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -762,10 +703,6 @@ main {
 }
 .ack-done {
   color: var(--success-700);
-}
-.post-open {
-  align-self: center;
-  color: var(--muted);
 }
 .panel {
   border: 1px solid var(--line);
@@ -1287,10 +1224,6 @@ main {
 .request-summary ul {
   margin: 8px 0;
   padding-inline-start: 24px;
-}
-.inbox-group {
-  margin: 16px 0 0;
-  font-size: var(--text-16);
 }
 .request-results,
 .request-results ul:not(.student-lines) {
@@ -2088,9 +2021,6 @@ pre {
   .properties {
     grid-column: 1/-1;
   }
-  .post-meta time {
-    margin-left: 0;
-  }
 }
 /* Below this width the menu is a drawer under the header. */
 @media (max-width: 900px) {
@@ -2171,7 +2101,6 @@ pre {
     gap: 8px;
   }
   .public-badge,
-  .post-open,
   .main-footer span + span {
     display: none;
   }
@@ -3741,6 +3670,151 @@ pre {
 
 .first-list:has(+ *) {
   margin-bottom: 32px;
+}
+
+/* Your inbox: one list of equal rows. The day is beside them when there is room. */
+.page-heading:has(.mark-read) {
+  flex-flow: row nowrap;
+  align-items: center;
+}
+.page-heading-actions:has(.mark-read) {
+  width: auto;
+  margin: 0;
+}
+.inbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  container-type: inline-size;
+}
+.inbox h2 {
+  margin: 0;
+  font-size: var(--text-16);
+}
+.inbox-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.inbox-art {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 56px;
+  height: 44px;
+  border-radius: 8px;
+}
+.inbox-art svg {
+  width: 48px;
+  height: auto;
+}
+.inbox-copy {
+  flex: 1;
+  min-width: 0;
+}
+.inbox-row .post-title {
+  font-size: var(--text-16);
+  font-weight: 500;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.inbox-row.unread .post-title {
+  font-weight: 650;
+}
+.inbox-row:hover .post-title {
+  color: var(--accent);
+}
+.inbox-row p {
+  overflow: hidden;
+  margin-top: 2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-row .inbox-note {
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.inbox-due {
+  flex: none;
+  width: 124px;
+  color: var(--warning-700);
+  font-weight: 550;
+}
+.inbox-due::first-letter {
+  text-transform: uppercase;
+}
+.inbox-due-inline {
+  display: none;
+}
+.inbox-due-inline span {
+  white-space: nowrap;
+}
+.inbox-row time {
+  flex: none;
+  min-width: 48px;
+  text-align: right;
+}
+.inbox-row > i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.inbox-row.unread > i {
+  background: var(--brand-500);
+}
+.inbox-older {
+  margin-top: 24px;
+}
+@container (min-width: 840px) {
+  .inbox > section {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr);
+  }
+  .inbox h2 {
+    padding-top: 10px;
+    line-height: 1.35;
+  }
+}
+@container (max-width: 639px) {
+  .inbox-row {
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 0;
+  }
+  .inbox-row + .inbox-row {
+    border-top: 1px solid var(--line);
+  }
+  .inbox-art {
+    width: 48px;
+    height: 40px;
+  }
+  .inbox-art svg {
+    width: 42px;
+  }
+  .inbox-row p {
+    white-space: normal;
+  }
+  .inbox-text,
+  .inbox-due {
+    display: none;
+  }
+  .inbox-due-inline {
+    display: inline;
+  }
+  .inbox-row time {
+    padding-top: 1px;
+  }
+  .inbox-row > i {
+    position: absolute;
+    top: 42px;
+    right: 0;
+  }
 }
 .first-more {
   display: flex;
@@ -5829,9 +5903,6 @@ dialog:has(.class-groups) .document-editor-grid {
   margin: 0;
   white-space: pre-line;
   overflow-wrap: anywhere;
-}
-.reminder-note {
-  font-weight: 550;
 }
 @media (max-width: 600px) {
   .attention-row,

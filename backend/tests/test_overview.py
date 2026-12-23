@@ -161,11 +161,11 @@ class StudentOverviewTests(OverviewData, TestCase):
         before = list(Recipient.objects.order_by("pk").values_list("pk", "opened_at"))
         found = self.student()["notices"]
         self.assertEqual([n["title"] for n in found], [f"Notice {n}" for n in (5, 4, 3, 2, 1)])
-        self.assertTrue(all(n["unopened"] for n in found))
+        self.assertTrue(all(n["unread"] for n in found))
         self.assertEqual(before, list(Recipient.objects.order_by("pk").values_list("pk", "opened_at")))
         newest = Recipient.objects.get(user=self.people["a1"], revision__title="Notice 5")
-        self.set(newest.revision, "a1", opened_at=self.now)
-        self.assertEqual([n["unopened"] for n in self.student()["notices"]], [False] + [True] * 4)
+        self.set(newest.revision, "a1", read_at=self.now)
+        self.assertEqual([n["unread"] for n in self.student()["notices"]], [False] + [True] * 4)
 
     def classes_at(self, day, clock, name="a1"):
         moment = at(day, clock)

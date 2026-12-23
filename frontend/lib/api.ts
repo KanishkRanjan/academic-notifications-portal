@@ -141,7 +141,9 @@ export const postSchema = z.object({
   mandatory: z.boolean(),
   requests: z.array(postRequestSchema),
   excused: z.boolean(),
-  // Inbox only: whether something is left to do, and by when.
+  // Inbox only: when it arrived, whether it is unread, what is left to do, and by when.
+  at: z.string().optional(),
+  unread: z.boolean().optional(),
   todo: z.boolean().optional(),
   due: z.string().nullable().optional(),
   reminded_at: z.string().optional(),

@@ -39,7 +39,7 @@ export const opening = (body: string) =>
     .slice(0, 240);
 
 /** One or two lines about a post: its summary, or the start of its message. */
-function excerpt(post: Post) {
+export function excerpt(post: Post) {
   const summary = post.summary.trim();
   if (summary && summary !== post.title.trim()) return summary;
   const text = opening(post.body);

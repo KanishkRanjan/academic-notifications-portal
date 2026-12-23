@@ -121,7 +121,7 @@ The default transport writes private local mail files, not real email. Configure
 
 In the post editor, **What should students do?** can ask students to open the post's link or attached file, confirm they read it, reply to one question, and fill in a form or poll. A reply is one of 2 to 10 options or up to 500 characters. The form or poll must be open and published for exactly the same audience, and keeps its own deadline. Changing what a post asks needs a new version.
 
-Students see a checklist on the post, and their inbox starts with **Needs your response**, soonest deadline first. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
+Students see a checklist on the post. The overview lists what they still have to do, soonest deadline first, and their inbox lists every notification, newest first, with its due date and a dot until it is opened. **Mark all as read** only clears the dots: reports still count the post as not opened. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
 
 ## Reports and management controls
 
@@ -134,7 +134,7 @@ Students see a checklist on the post, and their inbox starts with **Needs your r
 
 Someone with the report permission for a post's own area sees all its recipients. Staff whose role covers a batch see only that batch's students, also in college-wide and year-wide posts. Forms and polls keep their own permissions. Downloads need a separate permission and are recorded in the audit log. Anonymous polls show who took part, never when or what they chose, and small groups stay hidden.
 
-**Remind** emails the students in the list and puts the post first in their inbox. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for something: the day before the deadline and once after it, or weekly when there is no deadline.
+**Remind** emails the students in the list and brings the post back to the top of their inbox as unread. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for something: the day before the deadline and once after it, or weekly when there is no deadline.
 
 **Rules & permissions** configures category delivery rules and scoped permission overrides. Overrides support Allow, Deny, Inherit and optional expiry. Making an area independent copies its category restrictions. Returning to synchronization uses the category rules. Public announcements remain public. Every mutation requires a reason, and Django enforces delegation limits.
 

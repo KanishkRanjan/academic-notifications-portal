@@ -1189,7 +1189,7 @@ def open_class_card(user, week):
         .first()
     )
     if notice:
-        Recipient.objects.filter(pk=notice.pk, opened_at=None).update(opened_at=timezone.now())
+        post_requests.opened(user, notice.revision)
 
 
 def read(request, parts):

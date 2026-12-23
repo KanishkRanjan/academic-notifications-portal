@@ -474,6 +474,9 @@ class Recipient(models.Model):
     # Set only for a student who joined after publication.
     added_at = models.DateTimeField(null=True)
     opened_at = models.DateTimeField(null=True)
+    # When the student last opened it or marked it as read. Only the inbox uses this: marking a post
+    # as read is not opening it, so reports count opened_at.
+    read_at = models.DateTimeField(null=True)
     acknowledged_at = models.DateTimeField(null=True)
     # Kept only when the post asks for it. Opening is not proof of reading.
     link_opened_at = models.DateTimeField(null=True)
