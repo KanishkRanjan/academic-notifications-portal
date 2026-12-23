@@ -490,7 +490,10 @@ function MeetingRows({
 }) {
   return meetings.map((meeting) => (
     <div className="home-event" key={meeting.id}>
-      <a href={portalPaths.meetings} onClick={navigate}>
+      <a
+        href={`${portalPaths.meetings}?meeting=${meeting.id}`}
+        onClick={navigate}
+      >
         {meeting.title}
       </a>
       <span>
@@ -660,9 +663,9 @@ const ACTIONS = {
     href: () => `${portalPaths.roster}?tab=batches`,
   },
   meeting: {
-    label: "Create meeting",
+    label: "Share a meeting",
     icon: Video,
-    href: () => portalPaths.meetings,
+    href: () => `${portalPaths.meetings}?new=1`,
   },
 };
 
