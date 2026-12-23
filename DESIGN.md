@@ -31,6 +31,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - Words never split inside a button, tab, badge or table heading. Use `overflow-wrap: anywhere` only for text that people or files supply, such as names, links and addresses.
 - One main (blue) button per section.
 - Cards or buttons in one group are the same size, whatever they hold. On a phone they share the width, and one left alone on a line fills it.
+- Checkboxes and radio buttons are Grauity's, 20px and drawn in `globals.css` on the browser's own inputs. Write a plain `<input type="checkbox">` inside a `label`; give it no style of its own. Choices that belong to another choice are indented under its words. A setting that turns on or off alone is a switch (`className="switch"`).
 - Corners are 4px for badges, 8px for controls and 12px for panels and dialogs.
 
 ## Shared parts
@@ -53,7 +54,7 @@ Only the variables. Brown means late or required, red means an error or somethin
 ## Do not
 
 - Add a text size, weight, breakpoint or colour that is not listed here.
-- Use the browser's own file button or a raw `toLocaleString()` date.
+- Use the browser's own file button, checkbox or radio button, or a raw `toLocaleString()` date.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
 - Crowd everything to the left while the right side stays empty. Rows use the full width.
 - Show code words or setting names to students. Staff get plain words first; a setting name may follow in a closed "How to" part.

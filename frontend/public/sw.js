@@ -1,4 +1,4 @@
-const shellCache = "campus-policy-shell-v1";
+const shellCache = "campus-policy-shell-v2";
 const snapshotCache = "campus-public-policies-v1";
 const snapshotKey = "/offline-policies/snapshot-v1";
 const reader = "/offline-policies.html";
