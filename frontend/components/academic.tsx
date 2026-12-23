@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { z } from "zod";
 import { BookOpen, CalendarDays, Check, Plus, Users } from "lucide-react";
 import {
@@ -15,7 +15,7 @@ import {
   errorMessage,
 } from "../lib/academic";
 import { updatePortalLocation, usePortalTab } from "../lib/portal-location";
-import { LoadError, SectionTabs, PageHeading } from "./interaction";
+import { Dialog, LoadError, SectionTabs, PageHeading } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { BatchesPage } from "./batches";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
@@ -709,6 +709,7 @@ function StudentAccounts({
   const [registration, setRegistration] = useState("");
   const [starts, setStarts] = useState("");
   const [query, setQuery] = useState("");
+  const [statusFor, setStatusFor] = useState<StudentRecord | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const admission = data.cohorts.find((item) => item.id === cohort);
@@ -978,29 +979,8 @@ function StudentAccounts({
                   <button
                     className="text-button account-status"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await api(
-                          "academic/student-status",
-                          z.object({ id: z.number() }),
-                          {
-                            student: s.id,
-                            active: !s.active,
-                            reason:
-                              "Account status changed in academic administration",
-                          },
-                        );
-                        await changed();
-                        setMessage(
-                          "Account status updated. Historical records were preserved.",
-                        );
-                      } catch (e) {
-                        setMessage(errorMessage(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    aria-label={`${s.active ? "Deactivate" : "Reactivate"} ${s.name}`}
+                    onClick={() => setStatusFor(s)}
                   >
                     {s.active ? "Deactivate" : "Reactivate"}
                   </button>
@@ -1017,6 +997,97 @@ function StudentAccounts({
           </div>
         )}
       </div>
+      {statusFor && (
+        <StudentStatusDialog
+          student={statusFor}
+          onClose={() => setStatusFor(null)}
+          saved={async (text) => {
+            await changed();
+            setStatusFor(null);
+            setMessage(text);
+          }}
+        />
+      )}
     </>
+  );
+}
+
+type StudentRecord = AcademicData["students"][number];
+
+function StudentStatusDialog({
+  student,
+  onClose,
+  saved,
+}: {
+  student: StudentRecord;
+  onClose: () => void;
+  saved: (message: string) => Promise<void>;
+}) {
+  const heading = useId();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const verb = student.active ? "Deactivate" : "Reactivate";
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+      <form
+        className="move-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            await api("academic/student-status", z.object({ id: z.number() }), {
+              student: student.id,
+              active: !student.active,
+              reason: reason.trim(),
+            });
+            await saved(
+              `${student.name}’s account is now ${student.active ? "inactive" : "active"}.`,
+            );
+          } catch (failure) {
+            setError(errorMessage(failure));
+            setBusy(false);
+          }
+        }}
+      >
+        <h2 id={heading}>
+          {verb} {student.name}?
+        </h2>
+        <p className="muted small">
+          {student.active
+            ? "They are signed out, cannot sign in and get no new notices. Their history stays, and you can reactivate the account later."
+            : "They can sign in again and get new notices from now on."}
+        </p>
+        <label className="field">
+          Reason
+          <input
+            required
+            data-initial-focus
+            maxLength={500}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button className="button primary" disabled={busy || !reason.trim()}>
+            {busy ? "Saving…" : `${verb} account`}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
