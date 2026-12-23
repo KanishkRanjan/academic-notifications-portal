@@ -3359,6 +3359,12 @@ pre {
     color: var(--brand-700);
     line-height: inherit;
   }
+  .response-cards li > .button:hover {
+    background: none;
+  }
+  .response-cards li:has(> .button:hover) h3 {
+    color: var(--accent);
+  }
   .response-cards li > .button::after {
     position: absolute;
     inset: 0;
@@ -3968,6 +3974,11 @@ h2 + .policy-tiles {
 @container (max-width: 960px) {
   .policy-tiles ul {
     grid-template-columns: repeat(var(--middle), minmax(0, 1fr));
+  }
+}
+@container (max-width: 760px) {
+  .policy-tile > svg {
+    width: 60px;
   }
 }
 @container (max-width: 600px) {
