@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One server for the academic portal, with its address, private file storage and permissions.
+Parameters:
+  Host: {Type: String, AllowedPattern: '[a-z0-9.-]+'}
+  Sender: {Type: String, Description: 'Address that SES has confirmed, or on a confirmed domain'}
+  Repository: {Type: String, Default: 'https://github.com/KanishkRanjan/academic-notifications-portal.git'}
+  Version: {Type: String, Default: main, AllowedPattern: '[A-Za-z0-9._/-]+'}
+  Demo: {Type: String, Default: '--demo', AllowedValues: ['--demo', '']}
+  InstanceType: {Type: String, Default: t4g.small}
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+Resources:
+  Files:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+  Door:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: The website only. There is no SSH; operators use Session Manager.
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: 'sts:AssumeRole'}]
+      ManagedPolicyArns: ['arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore']
+      Policies:
+        - PolicyName: portal
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:PutObject', 's3:GetObject', 's3:DeleteObject']
+                Resource: !Sub '${Files.Arn}/uploads/*'
+              - Effect: Allow
+                Action: ['ses:SendEmail', 'ses:SendRawEmail']
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+                Condition: {StringEquals: {'ses:FromAddress': !Ref Sender}}
+              - {Effect: Allow, Action: 'ses:GetAccount', Resource: '*'}
+              - Effect: Allow
+                Action: 'ssm:PutParameter'
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus/logins'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref Role]}
+  Address:
+    Type: AWS::EC2::EIP
+    Properties: {Domain: vpc}
+  AddressOnServer:
+    Type: AWS::EC2::EIPAssociation
+    Properties: {AllocationId: !GetAtt Address.AllocationId, InstanceId: !Ref Server}
+  Settings:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        # Two hops, so that the containers can use the server's role too.
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref Profile
+      SecurityGroupIds: [!GetAtt Door.GroupId]
+      LaunchTemplate: {LaunchTemplateId: !Ref Settings, Version: !GetAtt Settings.LatestVersionNumber}
+      # Building needs more than the small share this type has by default. AWS bills only the extra time used.
+      CreditSpecification: {CPUCredits: unlimited}
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: {VolumeSize: 25, VolumeType: gp3, Encrypted: true}
+      Tags: [{Key: Name, Value: !Ref 'AWS::StackName'}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/sh
+          set -eu
+          exec > /var/log/portal-setup.log 2>&1
+          apt-get update -q && apt-get install -qy git
+          git clone --depth 1 --branch '${Version}' '${Repository}' /opt/portal
+          /opt/portal/deploy/server-setup '${Host}' '${AWS::Region}' '${Files}' '${Sender}' ${Demo}
+Outputs:
+  Address: {Value: !Ref Address}
+  Server: {Value: !Ref Server}
+  Bucket: {Value: !Ref Files}

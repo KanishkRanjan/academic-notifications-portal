@@ -23,7 +23,7 @@ def database(*args, **kwargs):
 
 def require_offline():
     running = compose("ps", "--status", "running", "--services", capture_output=True, text=True)
-    writers = {"backend", "init", "scanner"}.intersection(running.stdout.splitlines())
+    writers = {"backend", "init", "jobs", "scanner"}.intersection(running.stdout.splitlines())
     if writers:
         raise SystemExit("Stop application writers first: " + ", ".join(sorted(writers)))
 

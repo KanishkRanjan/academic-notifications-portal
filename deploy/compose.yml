@@ -48,6 +48,14 @@ services:
       interval: 5s
       timeout: 4s
       retries: 20
+  jobs:
+    <<: *app
+    restart: unless-stopped
+    command: [python, backend/manage.py, run_jobs, --watch, --verbosity, '0']
+    stop_grace_period: 30s
+    depends_on:
+      init:
+        condition: service_completed_successfully
   scanner:
     <<: *app
     profiles: [scanning]
