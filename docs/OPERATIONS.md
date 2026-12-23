@@ -152,24 +152,23 @@ Enable `--profile scanning` with `up -d --build` to add the ClamAV worker and Fr
 
 ### One server on AWS
 
-`deploy/aws-server.yml` describes a small public server for a demonstration: the portal, its database, the file scanner and the jobs, with an HTTPS certificate that renews itself. It has no SSH; use Session Manager. The server gets its rights from its own role, so no AWS key is stored on it. It may use only its own bucket and send only from the address `Sender`.
+`deploy/aws-server` makes a small public server for a demonstration: the portal, its database, the file scanner and the jobs, with an HTTPS certificate that renews itself. It has no SSH; use Session Manager. The server gets its rights from its own role, so no AWS key is stored on it. It may use only its own bucket and send only from one address.
 
-1. In SES, in the same region, confirm the domain or address of `Sender`.
-2. Put the provider settings, one `NAME=value` on each line, in the encrypted parameter `/campus/env`: `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET`, and if wanted `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET`, `MEET_TOKEN_KEY`, `PUSH_PRIVATE_KEY`, `PUSH_CONTACT`. Never put them in the template.
-3. Create the stack:
+1. In SES, in the same region, confirm the domain or address of the sender.
+2. Put the provider settings, one `NAME=value` on each line, in the encrypted parameter `/campus/env`: `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET`, and if wanted `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET`, `MEET_TOKEN_KEY`, `PUSH_PRIVATE_KEY`, `PUSH_CONTACT`. Never put them in the repository.
+3. Create the server:
 
    ```sh
-   aws cloudformation deploy --stack-name campus-demo --template-file deploy/aws-server.yml \
-     --capabilities CAPABILITY_IAM --parameter-overrides Host=campus.college.example Sender=notices@campus.college.example
+   AWS_REGION=ap-southeast-2 deploy/aws-server create campus.college.example notices@campus.college.example --demo
    ```
 
-4. Point the name to the stack's `Address` with an A record. Register `https://HOST/api/student-google/callback` and `https://HOST/api/google/callback` with Google.
+4. Point the name to the address that the command prints, with an A record. Register `https://HOST/api/student-google/callback` and `https://HOST/api/google/callback` with Google.
 
-The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. With `Demo=--demo`, the default, it fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Use `Demo=''` for a real college and create the owner with `bootstrap_college`.
+The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. `--demo` fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Leave it out for a real college and create the owner with `bootstrap_college`.
 
 To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
 
-Deleting the stack deletes the server with its database. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
+`deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
 
 ## Backup and restore
 
