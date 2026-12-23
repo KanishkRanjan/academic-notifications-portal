@@ -1574,10 +1574,14 @@ def live_plans():
     )
 
 
-def my_seats(user):
-    now = timezone.now()
+def my_seats(user, week=None):
+    """The student's own seats: in one week, or all that are not over since more than a day."""
+    if week:
+        when = Q(starts__gte=at(week, "00:00"), starts__lt=at(week + datetime.timedelta(days=7), "00:00"))
+    else:
+        when = Q(ends__gte=timezone.now() - datetime.timedelta(days=1))
     seats = (
-        Seat.objects.filter(student__user=user, ends__gte=now - datetime.timedelta(days=1))
+        Seat.objects.filter(when, student__user=user)
         .filter(document__in=live_plans())
         .select_related("document")
         .order_by("starts")

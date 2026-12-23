@@ -449,6 +449,26 @@ class DocumentFlowTests(TestCase):
             )
         self.assertEqual(seats(self.owner), [])  # staff who can read the whole plan have no seat in it
 
+    def test_a_week_keeps_its_exams_after_they_are_over(self):
+        document, _, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        week = documents.monday(documents.today())
+        earlier = week - datetime.timedelta(days=7)
+        Seat.objects.filter(document=document).update(
+            starts=documents.at(earlier, "10:00"), ends=documents.at(earlier, "12:00")
+        )
+        client = Client()
+
+        def schedule(user, asked=None):
+            client.force_login(user)
+            return client.get("/api/my-schedule", {"week": asked.isoformat()} if asked else {}).json()
+
+        found = schedule(users[0], earlier)
+        self.assertEqual([s["exam"] for s in found["exams"]], [document.title])
+        self.assertEqual(found["seats"], [])  # Examinations shows only what is still to come
+        self.assertEqual(schedule(users[0])["exams"], [])  # without a week, it is this one
+        self.assertEqual(schedule(self.owner, earlier)["exams"], [])
+
     def test_permissions_and_private_paths(self):
         document, _, users = self.seating_ready()
         with self.assertRaises(PermissionDenied):

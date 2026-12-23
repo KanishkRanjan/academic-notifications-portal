@@ -5179,18 +5179,286 @@ dialog .document-editor-grid + .field {
   padding: 0;
 }
 .staff-note {
-  background: var(--brand-0);
-  border-radius: 8px;
-  padding: 12px 16px;
-  margin-bottom: 16px;
-}
-.staff-note strong {
+  max-width: 76ch;
+  margin: 0 0 24px;
   font-size: var(--text-14);
-}
-.staff-note p {
-  margin: 4px 0 0;
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+.staff-note strong {
+  margin-right: 6px;
+  font-weight: 650;
+}
+.page-heading:has(.week-switch) {
+  flex-flow: row nowrap;
+  align-items: center;
+}
+.page-heading-actions:has(.week-switch) {
+  width: auto;
+  margin: 0 -8px 0 0;
+}
+.week-switch {
+  display: flex;
+  align-items: center;
+}
+.week-switch strong {
+  min-width: 68px;
+  font-size: var(--text-14);
+  font-weight: 550;
+  text-align: center;
+  white-space: nowrap;
+}
+.week-switch button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--brand-700);
+  cursor: pointer;
+}
+.week-switch button:hover:not(:disabled) {
+  background: var(--neutral-100);
+}
+.week-switch button:disabled {
+  color: var(--neutral-600);
+  opacity: 0.5;
+  cursor: default;
+}
+.calendar {
+  min-height: 1px;
+}
+.calendar-grid {
+  display: grid;
+  padding-bottom: 24px;
+}
+.calendar-grid h2:not(.visually-hidden) {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 48px;
+  margin: 0;
+  padding: 0 0 8px 4px;
+  background: var(--neutral-0);
+  color: var(--muted);
+  font-size: var(--text-16);
+  font-weight: 400;
+}
+.calendar-grid h2 b {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  color: var(--ink);
+  font-weight: 650;
+}
+.calendar .today h2 {
+  color: var(--brand-700);
+}
+.calendar .today h2 b {
+  border-radius: 50%;
+  background: var(--brand-600);
+  color: var(--neutral-0);
+}
+.calendar ul {
+  position: relative;
+  height: calc(var(--rows) * var(--hour) + 1px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: repeating-linear-gradient(
+    var(--neutral-200) 0 1px,
+    transparent 1px var(--hour)
+  );
+}
+.calendar-hours {
+  position: relative;
+  margin-top: 48px;
+}
+.single .calendar-hours {
+  margin-top: 0;
+}
+.calendar-hours span {
+  position: absolute;
+  top: calc(var(--at) * var(--hour) - 10px);
+  color: var(--muted);
+  font-size: var(--text-14);
+  line-height: 20px;
+}
+.calendar section + section {
+  box-shadow: inset 1px 0 var(--neutral-200);
+}
+.calendar li:not(.calendar-now) {
+  position: absolute;
+}
+.calendar-now {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--warning-500);
+}
+.calendar-now::before {
+  position: absolute;
+  top: -4px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: inherit;
+  content: "";
+}
+.calendar-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 6px 3px 3px 7px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tile) 75%, white);
+  color: var(--neutral-700);
+  font-size: var(--text-14);
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+.calendar-block:hover {
+  background: var(--tile);
+}
+.calendar-block.over {
+  box-shadow: 0 0 0 2px var(--neutral-0);
+}
+.calendar-block strong,
+.calendar-block span {
+  display: -webkit-box;
+  flex: none;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines);
+}
+.calendar-block strong {
+  color: var(--ink);
+  font-weight: 650;
+  hyphens: auto;
+}
+/* Half an hour has one line: the name, then the room if there is space for all of it. */
+.calendar-block.short {
+  flex-flow: row wrap;
+  gap: 32px 8px;
+  white-space: nowrap;
+}
+.calendar-block.short strong,
+.calendar-block.short span {
+  display: block;
+  flex: none;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.single .calendar-block {
+  padding-left: 12px;
+}
+.single .calendar-block strong {
+  font-size: var(--text-16);
+}
+.calendar-block.now,
+.calendar-block.now strong {
+  color: var(--neutral-0);
+}
+.calendar-block.now,
+.calendar-block.now:hover {
+  background: var(--brand-600);
+}
+.calendar-block em {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  background: inherit;
+  font-style: normal;
+  font-weight: 550;
+}
+.calendar-details {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 24px;
+}
+.calendar-details > div {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+}
+.calendar-details dt {
+  color: var(--muted);
+}
+.calendar-details dd {
+  margin: 0;
+}
+.calendar-days {
+  display: grid;
+  grid-template-columns: repeat(var(--days), minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 24px;
+}
+.calendar-days button {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-14);
+  cursor: pointer;
+}
+.calendar-days b {
+  color: var(--ink);
+  font-size: var(--text-18);
+  font-weight: 650;
+}
+.calendar-days .free b {
+  color: var(--muted);
+  font-weight: 400;
+}
+.calendar-days button:hover {
+  background: var(--neutral-100);
+}
+.calendar-days button[aria-pressed="true"],
+.calendar-days button[aria-pressed="true"] b {
+  color: var(--neutral-0);
+}
+.calendar-days button[aria-pressed="true"] {
+  background: var(--brand-600);
+}
+@media (max-width: 600px) {
+  .page-heading:has(.week-switch) {
+    gap: 4px;
+  }
+  .week-switch button {
+    width: 44px;
+    height: 44px;
+  }
+  .page-heading-actions:has(.week-switch) {
+    margin-right: -12px;
+  }
+}
+.calendar-free {
+  position: absolute;
+  inset: calc(var(--hour) * 1.5 - 10px) 0 auto;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-14);
+  text-align: center;
+}
+.calendar section {
+  position: relative;
 }
 .pdf-canvas-wrap {
   position: relative;
@@ -5461,26 +5729,6 @@ dialog:has(.class-groups) .document-editor-grid {
 }
 .status-pill.doc-failed {
   background: var(--error-0);
-}
-.my-seats {
-  list-style: none;
-  margin: 12px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.my-seats li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--brand-0);
-  border: 1px solid var(--border);
-}
-.my-seats strong {
-  font-size: var(--text-16);
 }
 .my-day h3 {
   font-size: var(--text-14);

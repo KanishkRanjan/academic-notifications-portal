@@ -19,6 +19,12 @@ const pink = colour("#ffe4ee", "#ffc2d9", "#ea6a9f");
 const sky = colour("#dff0f8", "#b5dff0", "#2c9ac7");
 const slate = colour("#e4e9f2", "#c5d1e4", "#5b7bb0");
 
+/** Colours that tell subjects apart in a calendar. Yellow is kept for exams, and red for errors. */
+export const SUBJECT_TILES = [blue, peach, purple, teal, pink, green, sky].map(
+  (c) => c.tile,
+);
+export const EXAM_TILE = yellow.tile;
+
 const pencil = (
   <>
     <path d="m128 92 36-42 10 9-36 41-13 5z" fill="#ff9c54" />

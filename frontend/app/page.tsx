@@ -1054,16 +1054,7 @@ export default function Portal() {
                   <StaffClassCards navigate={followNavigation} />
                 )}
               {view === "timetable" &&
-                session?.user?.category === "student" && (
-                  <section aria-labelledby="class-card-heading">
-                    <PageHeading
-                      id="class-card-heading"
-                      title="Class card"
-                      help="The timetable for your current batch."
-                    />
-                    <MySchedule />
-                  </section>
-                )}
+                session?.user?.category === "student" && <MySchedule />}
               {view === "forms" &&
                 (activeForm ? (
                   <>
