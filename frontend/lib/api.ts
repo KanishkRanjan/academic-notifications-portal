@@ -35,6 +35,7 @@ export const sessionSchema = z.object({
       id: z.number(),
       name: z.string(),
       username: z.string(),
+      registration: z.string().default(""),
       category: z.enum(["student", "management"]),
       super_admin: z.boolean(),
       must_change_password: z.boolean().default(false),
