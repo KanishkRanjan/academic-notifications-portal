@@ -883,6 +883,20 @@ main {
 .empty p {
   font-size: var(--text-14);
 }
+.not-found {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  min-height: 100dvh;
+  max-width: 440px;
+  margin-inline: auto;
+  padding: 32px 16px;
+  text-align: center;
+}
+.not-found :is(h1, p) {
+  margin: 0;
+}
 .detail-container {
   max-width: 850px;
 }
