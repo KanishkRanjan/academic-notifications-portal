@@ -909,6 +909,15 @@ class PortalTests(TestCase):
         listing = self.client_for(self.student).get("/api/forms").json()
         self.assertEqual([f["version_id"] for f in listing], [newer.pk])
 
+    def test_form_list_marks_the_forms_a_person_is_asked_to_fill_in(self):
+        version = FormVersion.objects.first()
+        version.audience.set([self.student])
+        for user, eligible in [(self.student, True), (self.owner, False)]:
+            row = next(
+                f for f in self.client_for(user).get("/api/forms").json() if f["version_id"] == version.pk
+            )
+            self.assertIs(row["eligible"], eligible)
+
     def test_private_response_upload_never_becomes_public(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from portal.files import store

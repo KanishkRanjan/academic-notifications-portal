@@ -470,15 +470,6 @@ main {
 .button.primary:hover {
   background: var(--accent-dark);
 }
-.response-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: var(--brand-0);
-  color: var(--brand-700);
-}
 .section-heading {
   display: flex;
   justify-content: space-between;
@@ -1602,34 +1593,6 @@ main {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
-}
-.response-card {
-  text-align: left;
-  position: relative;
-  min-width: 0;
-}
-.response-card > .badge {
-  position: absolute;
-  right: 16px;
-  top: 24px;
-}
-.response-card h3 {
-  font-size: var(--text-18);
-  margin-top: 24px;
-}
-.response-card p {
-  font-size: var(--text-14);
-  color: var(--muted);
-  margin-top: 8px;
-}
-.card-bottom {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 32px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  font-size: var(--text-14);
-  color: var(--muted);
 }
 .poll-grid {
   display: grid;
@@ -3452,6 +3415,127 @@ pre {
 .button.workspace-topic-menu {
   width: 40px;
   padding: 0;
+}
+
+/* Forms: the most urgent one large, then plain rows. */
+.form-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  container-type: inline-size;
+}
+.form-list h2 {
+  font-size: var(--text-20);
+  overflow-wrap: anywhere;
+}
+.form-list p {
+  font-size: var(--text-14);
+}
+.form-first {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  padding: 20px 24px;
+  border-radius: 12px;
+  background: #ffe8d1;
+}
+.form-first p {
+  font-weight: 550;
+}
+.form-first h2 {
+  margin: 4px 0;
+}
+.form-first .form-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-weight: 400;
+}
+.form-none {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.form-none svg {
+  flex: none;
+  width: 136px;
+}
+.form-none p,
+.form-row {
+  color: var(--muted);
+}
+.form-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 16px 0;
+  font-size: var(--text-14);
+}
+.form-row + .form-row {
+  border-top: 1px solid var(--line);
+}
+.form-row .post-title {
+  font-size: var(--text-16);
+  overflow-wrap: anywhere;
+}
+.form-row:hover .post-title {
+  color: var(--accent);
+}
+.form-row p {
+  grid-row: 2;
+  overflow-wrap: anywhere;
+}
+.form-state {
+  grid-area: 1 / 2 / 3;
+  text-align: right;
+}
+.form-state .ack-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 550;
+}
+@container (max-width: 599px) {
+  .form-first {
+    grid-template-columns: minmax(0, 1fr) 112px;
+    gap: 16px;
+    margin-inline: calc(-1 * var(--page-side));
+    padding: 20px var(--page-side) 24px;
+    border-radius: 0;
+  }
+  .form-first svg {
+    grid-area: 1 / 2;
+  }
+  .form-first .form-facts {
+    display: grid;
+  }
+  .form-first .button {
+    grid-column: 1 / -1;
+  }
+  .form-none {
+    gap: 16px;
+  }
+  .form-none svg {
+    width: 112px;
+  }
+  /* The name has the whole line, so it stays in one piece. */
+  .form-row .post-title {
+    grid-column: 1 / -1;
+  }
+  .form-state {
+    grid-area: 2 / 2;
+  }
+}
+
+/* On the smallest phones a long word needs the room more than the drawing does. */
+@container (max-width: 308px) {
+  .form-first {
+    grid-template-columns: minmax(0, 1fr) 80px;
+    gap: 12px;
+  }
 }
 
 .response-section {

@@ -310,7 +310,8 @@ def form_rows(versions, user):
             Prefetch("revisions", SubmissionRevision.objects.order_by("at", "pk"))
         )
     }
-    return [_form_row(v, submissions.get(v.pk)) for v in versions]
+    asked = set(user.eligible_forms.filter(pk__in=[v.pk for v in versions]).values_list("pk", flat=True))
+    return [{**_form_row(v, submissions.get(v.pk)), "eligible": v.pk in asked} for v in versions]
 
 
 def _form_row(version, submission):

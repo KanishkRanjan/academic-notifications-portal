@@ -30,6 +30,7 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 Other patterns:
 
 - **Categories to browse:** what needs a response first, each with the colour and name of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **One thing at a time:** the item with the soonest deadline is a coloured area with a drawing, its name, its deadline and one button. The others are plain rows below, under **Then these 3**. On a wide screen the area is one low band, so that a single item does not fill the page. On a phone it reaches both edges and the button goes below. Nothing waiting shows the drawing and one line. See `/forms`.
 - **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category, or pale blue with the post's icon. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
@@ -93,6 +94,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `PostPage` and `Checklist`: one post, and what it asks of the reader.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
 - `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day.
+- `PageDrawing`: the drawing that stands for a page, such as Forms.
 - `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
 - `moment()` in `lib/reports.ts`: every date with a time, such as "22 Dec, 14:05". `dateLabel()` in `lib/api.ts`: a date alone.

@@ -165,6 +165,11 @@ const PAGES: Record<string, Page | undefined> = {
   },
 };
 
+/** The drawing that stands for one page. */
+export function PageDrawing({ view }: { view: string }) {
+  return <Drawing viewBox="28 8 184 108">{(PAGES[view] ?? STAFF).art}</Drawing>;
+}
+
 /** What a page that needs an account shows to someone who is not signed in. */
 export function SignedOut({
   view,
@@ -175,10 +180,10 @@ export function SignedOut({
   signIn: () => void;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
-  const { title, text, art } = PAGES[view] ?? STAFF;
+  const { title, text } = PAGES[view] ?? STAFF;
   return (
     <section className="signed-out" aria-labelledby="signed-out-title">
-      <Drawing viewBox="28 8 184 108">{art}</Drawing>
+      <PageDrawing view={view} />
       <h2 id="signed-out-title">{title}</h2>
       <p>{text}</p>
       <button className="button primary" onClick={signIn}>
