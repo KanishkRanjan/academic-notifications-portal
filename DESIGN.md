@@ -21,7 +21,7 @@ Every new or changed page follows these. They come from the pages the owner chos
 A page that lists things has these parts, in this order. `/announcements` and `/subject-updates` are the examples to copy.
 
 1. **Title row.** `PageHeading`, with search, filters and sort beside it. They move under the title before they squeeze it. On a phone, search and filters are icons beside the title.
-2. **Needs your response.** Up to three items, soonest deadline first, and **See all 7** when there are more. On a wide screen they are equal cards with one blue button each. On a phone, or wherever three cards do not fit, they are one pale blue box: the title, then what it is about on the left and the date on the right. Nothing waiting means no box.
+2. **What needs the reader.** The item with the soonest deadline is a coloured area with a drawing, its name, its deadline and one button. Up to two more are plain rows below it, under **Then these**, with **See all 7** when there are more. On a wide screen the area is one low band, so that a single item does not fill the page. On a phone it reaches both edges and the button goes below. Nothing waiting means no area.
 3. **The full list.** A heading, then a button for each kind or subject. Many choices, or a visitor who has none of their own, get a dropdown.
 4. **Rows by day.** The icon on the left, then the title and one line of text (two on a phone), and the date or state on the right. The whole row opens the item.
 
@@ -29,14 +29,14 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 
 Other patterns:
 
-- **Categories to browse:** what needs a response first, each with the colour and name of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
-- **One thing at a time:** the item with the soonest deadline is a coloured area with a drawing, its name, its deadline and one button. The others are plain rows below, under **Then these 3**. On a wide screen the area is one low band, so that a single item does not fill the page. On a phone it reaches both edges and the button goes below. Nothing waiting shows the drawing and one line. See `/forms`.
-- **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category, or pale blue with the post's icon. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
+- **Categories to browse:** what needs a response first, in the colour and with the drawing of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **Things to work through:** `/forms` starts the same way, shows every waiting item, then what was sent or closed. Nothing waiting shows the drawing and one line.
+- **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category or of the post's icon. The title has the whole width and the drawing stands beside the details. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
 - **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.
 - **Sign in needed:** a drawing, what the page is for, and **Sign in**. See `components/signed-out.tsx`.
-- **Drawings:** a flat coloured shape behind black outlines, through `Drawing`. Decoration only, so screen readers skip them.
+- **Drawings:** a flat coloured shape behind black outlines, through `Drawing`. Each topic has its own drawing and colour, and never a flat icon on a coloured patch. Decoration only, so screen readers skip them.
 
 ## How a new design is chosen
 
@@ -93,7 +93,8 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
 - `PostPage` and `Checklist`: one post, and what it asks of the reader.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
-- `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day.
+- `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day. `FirstItem` and `PlainRow` are the coloured area and the rows, for any page.
+- `PostArt`: the drawing and colour that go with each of the 20 icons. A new icon needs both.
 - `PageDrawing`: the drawing that stands for a page, such as Forms.
 - `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
@@ -105,7 +106,7 @@ Three breakpoints: 1200px (less space around the page), 900px (the menu becomes 
 
 ## Colour
 
-Only the variables. Brown means late or required, red means an error or something that cannot be undone, green means done. Colour never carries the meaning alone. A pale blue box means the reader still has something to do. Once it is answered, or when it is not theirs to answer, the box is white with a thin grey line, and its buttons are blue links. Text has a contrast of at least 4.5:1.
+Only the variables. Brown means late or required, red means an error or something that cannot be undone, green means done. Colour never carries the meaning alone. On the page of one post, a pale blue box means the reader still has something to do. Once it is answered, or when it is not theirs to answer, the box is white with a thin grey line, and its buttons are blue links. Text has a contrast of at least 4.5:1.
 
 ## Do not
 

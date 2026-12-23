@@ -4,7 +4,8 @@ import type { PortalForm } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import { updatePortalLocation } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
-import { dayName, Due, plainClick } from "./announcements";
+import { dayName, Due } from "./announcements";
+import { FirstItem, PlainRow, restTitle } from "./first-item";
 import { PageDrawing } from "./signed-out";
 
 const hrefOf = (form: PortalForm) =>
@@ -53,17 +54,14 @@ function Rows({
     <section>
       <h2>{title}</h2>
       {forms.map((form) => (
-        <article className="form-row" key={form.version_id}>
-          <a
-            className="post-title"
-            href={hrefOf(form)}
-            onClick={(event) => plainClick(event, () => open(form))}
-          >
-            {form.title}
-          </a>
-          <p>{detail(form)}</p>
-          <div className="form-state">{state(form)}</div>
-        </article>
+        <PlainRow
+          key={form.version_id}
+          title={form.title}
+          detail={detail(form)}
+          state={state(form)}
+          href={hrefOf(form)}
+          open={() => open(form)}
+        />
       ))}
     </section>
   );
@@ -92,30 +90,26 @@ export function FormList({ forms }: { forms: PortalForm[] }) {
   const sent = over.some((form) => form.submitted);
   const missed = over.some((form) => !form.submitted);
   return (
-    <div className="form-list">
+    <div className="first-list">
       {first ? (
-        <section className="form-first" aria-labelledby="form-first-title">
-          <PageDrawing view="forms" />
-          <div>
-            <p>{rest.length ? "Fill this in first" : "Waiting for you"}</p>
-            <h2 id="form-first-title">{first.title}</h2>
-            <p className="form-facts">
+        <FirstItem
+          art={<PageDrawing view="forms" />}
+          tile="#ffe8d1"
+          label={rest.length ? "Fill this in first" : "Waiting for you"}
+          title={first.title}
+          facts={
+            <>
               <span>{size(first)}</span>
               <Due at={first.deadline} />
-            </p>
-          </div>
-          <a
-            className="button primary"
-            href={hrefOf(first)}
-            aria-label={`Fill in the form: ${first.title}`}
-            onClick={(event) => plainClick(event, () => open(first))}
-          >
-            Fill in the form
-          </a>
-        </section>
+            </>
+          }
+          action="Fill in the form"
+          href={hrefOf(first)}
+          open={() => open(first)}
+        />
       ) : (
         !managed.length && (
-          <section className="form-none">
+          <section className="first-none">
             <PageDrawing view="forms" />
             <div>
               <h2>Nothing to fill in</h2>

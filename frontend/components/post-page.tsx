@@ -21,6 +21,7 @@ import { PdfPreview } from "./pdf-preview";
 import { PolicyArt, policyColours } from "./policy-categories";
 import { PolicyCategory } from "./policies";
 import { PostBody } from "./post-body";
+import { PostArt, postTile } from "./post-art";
 import { PostIcon } from "./post-icon";
 import { Checklist } from "./post-requests";
 import { subjectNames } from "./subject-updates";
@@ -181,11 +182,11 @@ export function PostPage({
         <header
           className="post-top"
           style={
-            policy
-              ? ({
-                  "--band": policyColours(post, categories).tile,
-                } as CSSProperties)
-              : undefined
+            {
+              "--band": policy
+                ? policyColours(post, categories).tile
+                : postTile(post.icon),
+            } as CSSProperties
           }
         >
           <button type="button" className="text-button" onClick={back}>
@@ -215,7 +216,7 @@ export function PostPage({
               {policy ? (
                 <PolicyArt post={post} categories={categories} />
               ) : (
-                <PostIcon name={post.icon} />
+                <PostArt name={post.icon} />
               )}
             </span>
           </div>
