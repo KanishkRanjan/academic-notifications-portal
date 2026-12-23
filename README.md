@@ -132,6 +132,8 @@ The default transport writes private local mail files, not real email. Configure
 
 In the post editor, **What should students do?** can ask students to open the post's link or attached file, confirm they read it, reply to one question, and fill in a form or poll. A reply is one of 2 to 10 options or up to 500 characters. The form or poll must be open and published for exactly the same audience, and keeps its own deadline. Changing what a post asks needs a new version.
 
+A saved draft can be edited or deleted. A new version of a published post either tells students again or, for a small correction, replaces it quietly and keeps their answers. **Take down** hides a published post from everyone until it is put back.
+
 Students see a checklist on the post. The overview lists what they still have to do, soonest deadline first, and their inbox lists every notification, newest first, with its due date and a dot until it is opened. **Mark all as read** only clears the dots: reports still count the post as not opened. The checklist says what staff can see. Opening a link or file is recorded only when the post asks for it, and shows only that it was opened. A reply can be changed until the deadline.
 
 ## Reports and management controls

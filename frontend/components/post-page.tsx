@@ -16,7 +16,7 @@ import {
   type Session,
 } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
-import { Due } from "./announcements";
+import { dayName, Due } from "./announcements";
 import { PdfPreview } from "./pdf-preview";
 import { PolicyArt, policyColours } from "./policy-categories";
 import { PolicyCategory } from "./policies";
@@ -122,6 +122,7 @@ export function PostPage({
   read,
   changed,
   edit,
+  staff,
 }: {
   post: Detail;
   session: Session | null;
@@ -137,6 +138,17 @@ export function PostPage({
   read: (revision: number) => void;
   changed: () => Promise<void>;
   edit?: () => void;
+  /** Workspace shows the post with what staff can do with it. */
+  staff?: {
+    /** When this version was saved, for one that is not published. */
+    saved: string | null;
+    notice?: ReactNode;
+    /** The buttons, the most likely one first. On a phone they stay at the bottom of the screen. */
+    buttons: ReactNode;
+    /** What stops this version from being published. */
+    problem?: ReactNode;
+    remove?: ReactNode;
+  };
 }) {
   const [error, setError] = useState("");
   const [versions, setVersions] = useState(false);
@@ -144,8 +156,10 @@ export function PostPage({
   const [reached, setReached] = useState(!offline);
   if (!offline && !reached) setReached(true);
   const policy = post.kind === "policy";
-  const answerable = !post.historical && !post.upcoming;
-  const mine = !!session?.user && post.eligible && !post.excused && answerable;
+  const draft = !!staff?.saved;
+  const answerable = !!staff || (!post.historical && !post.upcoming);
+  const mine =
+    !staff && !!session?.user && post.eligible && !post.excused && answerable;
   const asksLink = post.requests.find((r) => r.kind === "link")?.url;
   const about = post.topics.map(({ label }) => label).join(", ");
   const above = post.kind === "subject" ? subjectNames(post) : about;
@@ -153,8 +167,11 @@ export function PostPage({
   const deadline = post.deadline && !(mine && post.requests.length) && (
     <Due at={post.deadline} />
   );
-  const when = dateLabel(post.effective_at);
-  const since = policy || post.upcoming;
+  const starts = dateLabel(post.effective_at);
+  // A draft without a start time of its own starts when it is published.
+  const waits = Date.parse(post.effective_at) > Date.now();
+  const when = staff?.saved ? dayName(staff.saved) : starts;
+  const since = !draft && (policy || post.upcoming);
   const audience =
     post.audience === "All students" ? "all students" : post.audience;
 
@@ -169,18 +186,22 @@ export function PostPage({
       );
   }
 
-  const files = post.upcoming
-    ? []
-    : post.attachments.filter(
-        (a) =>
-          a.scan === "clean" ||
-          (post.kind === "general" && a.scan === "bypassed"),
-      );
+  const files =
+    post.upcoming && !staff
+      ? []
+      : post.attachments.filter(
+          (a) =>
+            a.scan === "clean" ||
+            (post.kind === "general" && a.scan === "bypassed"),
+        );
   const facts: [string, ReactNode][] = [
     ["From", post.author],
-    [since ? "Applies from" : "Posted", when],
+    [draft ? "Saved" : since ? "Applies from" : "Posted", when],
     ["For", post.audience],
   ];
+  if (draft && waits) facts.push(["Applies from", starts]);
+  if (draft && post.attachments.length > 0)
+    facts.push(["Files", post.attachments.map((a) => a.filename).join(", ")]);
 
   return (
     <div className="post-frame">
@@ -211,10 +232,14 @@ export function PostPage({
               )}
               <h1>{post.title}</h1>
               <p className="post-byline">
+                {draft && "Draft by "}
                 {post.author}, for {audience}
                 <br />
+                {draft && "Saved "}
                 {since && "From "}
-                {when}
+                {draft && ["Today", "Yesterday"].includes(when)
+                  ? when.toLowerCase()
+                  : when}
               </p>
               {deadline}
             </div>
@@ -228,7 +253,8 @@ export function PostPage({
           </div>
         </header>
         <article className="post-text">
-          <VersionNotice post={post} />
+          {staff?.notice}
+          {!draft && <VersionNotice post={post} />}
           {post.personal.length > 0 && (
             <div className="notice" role="note" aria-label="Just for you">
               {post.personal.map((line) => (
@@ -308,12 +334,19 @@ export function PostPage({
             </p>
           )}
         </article>
-        <aside aria-label="Your response and details">
+        <aside
+          aria-label={
+            staff ? "Actions and details" : "Your response and details"
+          }
+        >
+          {staff && <div className="post-tools">{staff.buttons}</div>}
+          {staff?.problem}
           {post.requests.length > 0 && answerable && (
             <Checklist
               post={post}
               signedIn={!!session?.user}
               offline={offline}
+              staff={!!staff}
               login={login}
               changed={changed}
               track={track}
@@ -349,6 +382,7 @@ export function PostPage({
               Create new version
             </button>
           )}
+          {staff?.remove}
         </aside>
       </div>
     </div>

@@ -199,12 +199,24 @@ def revision_rows(revisions, request, detail=False, editing=False):
         for r in revisions
     ]
     written = post_requests.for_editor(revisions, now) if editing else {}
+    corrections = publishing.corrections(revisions) if editing else {}
+    saved = publishing.saved_at(revisions) if editing else {}
+    written_by = publishing.from_document({r.item_id for r in revisions}) if editing else set()
     subjects = audiences.subjects({r.item_id: r.item.audience_keys for r in revisions})
     for revision, row in zip(revisions, rows):
         row["subjects"] = subjects[revision.item_id]
         row["requests"] = asks.get(revision.pk, [])
         if editing:
             row["asks"] = written[revision.pk]
+            for request_row in row["requests"]:
+                if request_row["kind"] in {"form", "poll"}:
+                    request_row["title"] = row["asks"]["target_title"]
+            row["saved_at"] = saved.get(revision.pk, revision.effective_at).isoformat()
+            row["mandatory_reason"] = revision.mandatory_reason
+            row["mandatory_set"] = revision.mandatory
+            row["taken_down"] = revision.item.withdrawn
+            row["seating_plan"] = revision.item_id in written_by
+            row["correction"] = corrections.get(revision.pk)
     return rows
 
 
@@ -597,17 +609,14 @@ def handle(request, route):
     if len(parts) == 2 and parts[0] == "files" and method == "GET":
         return files.download(request.user, get_object_or_404(Upload, pk=parts[1]))
     signed_in(request)
-    if len(parts) == 3 and parts[0] == "files" and parts[2] in {"status", "retry", "remove"}:
+    if len(parts) == 3 and parts[0] == "files" and parts[2] in {"status", "retry"}:
         upload = get_object_or_404(Upload, pk=parts[1])
         if parts[2] == "status" and method == "GET":
             return Response(files.status(request.user, upload))
-        if method == "POST" and parts[2] in {"retry", "remove"}:
+        if method == "POST" and parts[2] == "retry":
             if data != {}:
                 raise ValidationError("This action accepts no file status supplied by the client.")
-            if parts[2] == "retry":
-                files.retry(request.user, upload)
-            else:
-                files.remove(request.user, upload)
+            files.retry(request.user, upload)
             return Response({"ok": True})
     if route == "password" and method == "POST":
         parsed = academic_api.PasswordInput(data=data)
@@ -707,17 +716,28 @@ def handle(request, route):
             ).order_by("pk")
             if resolver.allows("form.manage", v.form.area)
         ]
-        # Each item's operative revision, then its announced notices that take effect later.
+        # Each post as students see it now, then every version that starts later, then what was taken
+        # down. Workspace lists the timetables themselves.
+        posts = ContentItem.objects.exclude(kind="timetable")
         upcoming = Revision.objects.filter(
-            item__in=current_items().filter(kind__in=publishing.NOTICE_KINDS),
-            announce=True,
-            state="published",
-            effective_at__gt=timezone.now(),
+            item__in=posts.filter(withdrawn=False), state="published", effective_at__gt=timezone.now()
         ).select_related(*REVISION_FIELDS)
-        posts = current_items().exclude(kind="timetable")  # Workspace lists the timetables themselves.
-        published = [*publishing.operative_revisions(posts).values(), *upcoming.order_by("pk")]
-        published = [r for r in published if resolver.content_allowed("write", r.item.area, r.item.kind)]
+        published = [
+            *publishing.operative_revisions(posts.filter(withdrawn=False)).values(),
+            *upcoming.order_by("pk"),
+        ]
         published.sort(key=lambda r: r.item_id)
+        taken_down = (
+            Revision.objects.filter(item__in=posts.filter(withdrawn=True), state="published")
+            .select_related(*REVISION_FIELDS)
+            .order_by("item_id", "-effective_at", "-number")
+            .distinct("item_id")
+        )
+        published = [
+            r
+            for r in [*published, *taken_down]
+            if any(resolver.content_allowed(a, r.item.area, r.item.kind) for a in ("write", "publish"))
+        ]
         return Response(
             {
                 "drafts": revision_rows(drafts, request, True, editing=True),
@@ -804,13 +824,39 @@ def handle(request, route):
             raise ValidationError("Invalid content type.")
         if type(values.get("mandatory", False)) is not bool:
             raise ValidationError("Flags must be boolean.")
+        removed = data.get("remove_files", [])
+        if not isinstance(removed, list) or any(not isinstance(pk, str) for pk in removed):
+            raise ValidationError("Choose the files to remove.")
+        if data.get("revision_id"):
+            draft = get_object_or_404(Revision, pk=number(data["revision_id"]))
+            values["audience"] = data.get("audience")
+            rev = publishing.edit_draft(request.user, draft, values, removed)
+            return Response({"id": rev.item_id, "revision_id": rev.pk})
         item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
         if item and item.kind == "timetable":
             raise ValidationError("Change the timetable in Workspace instead.")
         if not item:
             values["audience"] = data.get("audience")
-        rev = publishing.write_revision(request.user, values, item)
+        if item:
+            # The version on the screen, when another one that starts later is published as well.
+            base = (
+                get_object_or_404(item.revisions, pk=number(data["base_revision"]), state="published")
+                if data.get("base_revision")
+                else None
+            )
+            rev = publishing.new_version(request.user, values, item, removed, base)
+        else:
+            rev = publishing.write_revision(request.user, values)
         return Response({"id": rev.item_id, "revision_id": rev.pk}, status=201)
+    if len(parts) == 3 and parts[0] == "posts" and parts[1].isdecimal() and method == "POST":
+        item = get_object_or_404(ContentItem, pk=int(parts[1]))
+        if parts[2] == "take-down":
+            publishing.take_down(request.user, item, data.get("reason"))
+        elif parts[2] == "put-back":
+            publishing.put_back(request.user, item)
+        else:
+            raise Http404
+        return Response({"ok": True})
     if route == "post-requests/choices" and method == "GET":
         return Response(post_requests.available(request.user, request.query_params.getlist("key")))
     if len(parts) == 3 and parts[0] == "revisions" and method == "POST":
@@ -820,7 +866,12 @@ def handle(request, route):
             if not access.can_read_class_card(request.user, rev.item.area):
                 raise Http404
         if action in {"review", "approve", "publish"}:
-            publishing.transition(request.user, rev, action)
+            tell = data.get("tell", True)
+            if type(tell) is not bool:
+                raise ValidationError("Choose whether to tell students again.")
+            publishing.transition(request.user, rev, action, tell=tell)
+        elif action == "delete":
+            publishing.delete_draft(request.user, rev)
         elif action in {"confirm", "open-link", "open-file"}:
             post_requests.stamp(request.user, rev, action.removeprefix("open-"))
         elif action == "reply":

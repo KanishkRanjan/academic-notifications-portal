@@ -150,6 +150,7 @@ let student = false;
 const whoSchema = z.object({
   user: z.object({ id: z.number(), category: z.string() }).nullable(),
 });
+const idsSchema = z.array(z.object({ id: z.number() }));
 const metaSchema = z.object({ owner: z.number(), at: z.number() });
 
 export const keeps = (path: string) =>
@@ -196,6 +197,13 @@ export async function save(path: string, data: unknown, asked: number | null) {
     }
     if (asked === null || asked !== owner || !keeps(path)) return;
     const cache = await open();
+    if (path === "public/posts") {
+      // A post that left the list was taken down, so its page goes too.
+      const now = new Set(idsSchema.parse(data).map(({ id }) => id));
+      const before = idsSchema.safeParse((await copyOf(path))?.data);
+      for (const { id } of before.data ?? [])
+        if (!now.has(id)) await drop(`public/posts/${id}`);
+    }
     await cache?.put(
       key(path),
       new Response(JSON.stringify(data, scrub), {
@@ -207,6 +215,16 @@ export async function save(path: string, data: unknown, asked: number | null) {
     );
   } catch {
     // A full or closed store only means that nothing is kept.
+  }
+}
+
+/** Removes the copy of an address, whatever comes after its question mark. */
+export async function drop(path: string) {
+  try {
+    const cache = await open();
+    await cache?.delete(key(path.split("?")[0]), { ignoreSearch: true });
+  } catch {
+    // Without a store nothing was kept.
   }
 }
 

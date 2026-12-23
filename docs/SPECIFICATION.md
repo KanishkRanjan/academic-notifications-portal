@@ -24,6 +24,12 @@ The staff page shows one batch's week, with **Add timetable** or **Change timeta
 
 Native immutable published revisions with author/approver/change summary, retained version files, stable URL to operative policy, separate explicit historical URLs, superseded warnings, current-policy link and historical revisions excluded from default search. Future-effective policies must not replace current text early. Policy draft/review/approval/publication remain product features; no fixed academic-board job-role assignments. Editing invalidates exact-revision approval; author cannot self-approve, including Administrator. Requests to students belong to the version and its approval, with deadlines, reminders and pending/exempt reporting. No GitHub content integration. The Policies page starts with up to three policies that still need the student, soonest deadline first, and **See all** opens the rest. A student who joins later is asked for the current policies meant for them, without an email for each, and a deadline that passed before they joined does not apply to them.
 
+Anyone who may write a kind of post for its students may edit or delete an unpublished version of it. Editing makes them its author and returns a policy to draft, so it needs review and approval again. Who receives it can change until the first publication, except for a reminder. Deleting removes the version, its approvals and the post when nothing else is left of it; files are detached and their records stay. A new version of a published post keeps its files unless they are removed.
+
+When a new version of a published post is published, staff choose whether students are told again. A quiet fix sends nothing, keeps the dates, and moves the recipients with their opens, confirmations, replies, reminders and waiting messages to the new version. Django refuses it for a policy, and when the deadline, start time, mandatory setting, what students must do, or the link or file they must open changed.
+
+Whoever may publish a post may take it down with a reason. It disappears from every list, page, file link, inbox, report and reminder, waiting emails stay unsent, and nobody is told. Staff find it at the end of the published list and can put it back; only messages that never went out are then sent. The notice of a seating plan cannot be taken down, because its seats would stay. Each of these actions is in the activity log.
+
 ## Overview
 The overview answers what a person has to do and what happens today. Django decides which sections each person gets.
 

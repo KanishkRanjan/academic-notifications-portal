@@ -80,6 +80,69 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(Recipient.objects.filter(revision_id=ids[0]).count(), 2)
         self.assertEqual(Outbox.objects.filter(recipient__revision_id=ids[0]).count(), 2)
 
+    def test_a_draft_is_published_changed_or_deleted_but_never_half_of_each(self):
+        publisher = User.objects.get(username="publisher")
+        values = {"kind": "general", "body": "Body", "summary": "Summary"}
+        area = Area.objects.get(name="General", scope_id=1)
+        for turn in range(4):
+            draft = publishing.write_revision(publisher, {**values, "area": area, "title": f"Draft {turn}"})
+
+            def attempt(work):
+                try:
+                    work()
+                    return True
+                except (ValidationError, Revision.DoesNotExist):
+                    return False
+
+            def publish():
+                return attempt(lambda: publishing.transition(publisher, draft, "publish"))
+
+            def edit():
+                return attempt(
+                    lambda: publishing.edit_draft(publisher, draft, {**values, "title": f"Edited {turn}"})
+                )
+
+            def delete():
+                return attempt(lambda: publishing.delete_draft(publisher, draft))
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                published, edited, deleted = pool.map(self.worker, [publish, edit, delete])
+            self.assertNotEqual(published, deleted)
+            left = Revision.objects.filter(pk=draft.pk).first()
+            if deleted:
+                self.assertIsNone(left)
+                self.assertFalse(Recipient.objects.filter(revision_id=draft.pk).exists())
+            else:
+                self.assertEqual(
+                    (left.state, left.title), ("published", f"{'Edited' if edited else 'Draft'} {turn}")
+                )
+                self.assertEqual(left.recipients.count(), 2)
+
+    def test_simultaneous_quiet_fixes_move_the_students_once(self):
+        publisher = User.objects.get(username="publisher")
+        values = {"body": "Body", "summary": "Summary"}
+        area = Area.objects.get(name="General", scope_id=1)
+        post = publishing.write_revision(
+            publisher, {**values, "area": area, "kind": "general", "title": "One"}
+        )
+        publishing.transition(publisher, post, "publish")
+        drafts = [
+            publishing.write_revision(publisher, {**values, "title": title}, post.item)
+            for title in ("Two", "Three")
+        ]
+
+        def fix(draft):
+            try:
+                publishing.transition(publisher, draft, "publish", tell=False)
+            except ValidationError:
+                pass
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(self.worker, [lambda: fix(drafts[0]), lambda: fix(drafts[1])]))
+        self.assertEqual(Recipient.objects.filter(revision__item=post.item).count(), 2)
+        self.assertEqual(drafts[1].recipients.count(), 2)
+        self.assertEqual(publishing.operative(post.item), drafts[1])
+
     def test_simultaneous_year_confirmation_moves_everyone_once(self):
         draft = year_change.start(User.objects.get(username="owner"))
         reviewed = year_change.Plan(draft).fingerprints()

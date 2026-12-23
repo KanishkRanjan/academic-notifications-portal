@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { FileText, RefreshCw, Trash2 } from "lucide-react";
+import { FileText, RefreshCw } from "lucide-react";
 import { api, okSchema, upload } from "../lib/api";
 import { uploadStatusSchema } from "../lib/uploads";
 import { moment } from "../lib/reports";
@@ -18,15 +18,7 @@ const labels = {
 const errorText = (e: unknown) =>
   e instanceof Error ? e.message : "The request failed.";
 
-export function UploadStatus({
-  id,
-  removable = false,
-  changed,
-}: {
-  id: string;
-  removable?: boolean;
-  changed?: () => Promise<void>;
-}) {
+export function UploadStatus({ id }: { id: string }) {
   const [record, setRecord] = useState<z.infer<
     typeof uploadStatusSchema
   > | null>(null);
@@ -85,12 +77,7 @@ export function UploadStatus({
           type="button"
           className="button"
           disabled={busy}
-          onClick={() =>
-            void action(async () => {
-              await refresh();
-              await changed?.();
-            })
-          }
+          onClick={() => void action(refresh)}
         >
           <RefreshCw size={14} />
           Refresh scan status
@@ -104,7 +91,6 @@ export function UploadStatus({
               void action(async () => {
                 await api(`files/${id}/retry`, okSchema, {});
                 await refresh();
-                await changed?.();
               })
             }
           >
@@ -123,22 +109,6 @@ export function UploadStatus({
               Open file
             </a>
           )}
-        {removable && (
-          <button
-            type="button"
-            className="button"
-            disabled={busy}
-            onClick={() =>
-              void action(async () => {
-                await api(`files/${id}/remove`, okSchema, {});
-                if (changed) await changed();
-              })
-            }
-          >
-            <Trash2 size={14} />
-            Remove from draft
-          </button>
-        )}
       </div>
     </div>
   );
