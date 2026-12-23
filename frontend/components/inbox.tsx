@@ -3,6 +3,7 @@ import { POST_KINDS, type Post } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import { clockLabel } from "../lib/documents";
 import { plainClick } from "../lib/portal-location";
+import { useConnection } from "../lib/saved";
 import { dayName, excerpt } from "./announcements";
 import { PageHeading } from "./interaction";
 import { PostArt, postTile } from "./post-art";
@@ -24,6 +25,7 @@ export function InboxPage({
 }) {
   const [shown, setShown] = useState(SHOWN);
   const [busy, setBusy] = useState(false);
+  const { offline } = useConnection();
   const unread = posts.filter((post) => post.unread);
   const days = new Map<string, Post[]>();
   for (const post of posts.slice(0, shown)) {
@@ -40,7 +42,7 @@ export function InboxPage({
             <button
               type="button"
               className="text-button mark-read"
-              disabled={busy}
+              disabled={busy || offline}
               onClick={() => {
                 setBusy(true);
                 void markRead(unread).finally(() => setBusy(false));

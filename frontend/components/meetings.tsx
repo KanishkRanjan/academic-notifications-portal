@@ -28,6 +28,7 @@ import {
   usePortalLocation,
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
+import { useConnection } from "../lib/saved";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, restTitle } from "./first-item";
 import { LoadError, PageHeading, useNow } from "./interaction";
@@ -709,6 +710,7 @@ function MeetingPage({
 }) {
   const heading = useId();
   const now = useNow();
+  const { offline } = useConnection();
   const today = isToday(meeting);
   const over = !today && at(meeting) < now;
   return (
@@ -777,10 +779,14 @@ function MeetingPage({
               <button
                 type="button"
                 className={`button${today ? " primary" : ""}`}
-                disabled={busy}
+                disabled={busy || offline}
                 onClick={() => join(meeting)}
               >
-                {over ? "Open Google Meet" : "Join on Google Meet"}
+                {offline
+                  ? "Reconnect to join"
+                  : over
+                    ? "Open Google Meet"
+                    : "Join on Google Meet"}
               </button>
             )}
           </section>

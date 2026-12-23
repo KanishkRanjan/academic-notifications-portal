@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Plus, Save, Send, Check, Download, Tags, X } from "lucide-react";
 import {
@@ -20,7 +20,9 @@ import {
   capital,
 } from "../lib/api";
 
+import { useConnection } from "../lib/saved";
 import { AudiencePicker } from "./audience-picker";
+import { InstallBand } from "./install";
 import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
 import { IconField, PostIcon, suggestIcon } from "./post-icon";
@@ -1417,15 +1419,19 @@ export function Preferences({
   > | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const { offline } = useConnection();
   const staff = session.user?.category === "management";
   const always = session.categories.filter(
     (category) => category.notification_rule === "forced",
   );
-  useEffect(() => {
-    void api("preferences", preferencesSchema)
+  const [failed, setFailed] = useState("");
+  const load = useCallback(() => {
+    setFailed("");
+    api("preferences", preferencesSchema)
       .then(setPreferences)
-      .catch((e) => setError(errorText(e)));
+      .catch((e) => setFailed(errorText(e)));
   }, []);
+  useEffect(load, [load]);
   useEffect(() => {
     if (!saved) return;
     const timer = setTimeout(() => setSaved(false), 2500);
@@ -1462,6 +1468,8 @@ export function Preferences({
           {error}
         </p>
       )}
+      <InstallBand />
+      {failed && <LoadError message={failed} retry={load} />}
       {preferences && (
         <>
           <div className="preference-list">
@@ -1487,6 +1495,7 @@ export function Preferences({
                           <input
                             type="radio"
                             name={`preference-${id}`}
+                            disabled={offline}
                             checked={
                               current.inbox === inbox && current.email === email
                             }

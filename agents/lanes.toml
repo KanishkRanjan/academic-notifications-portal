@@ -28,18 +28,16 @@ owns = [
 
 [lanes.publishing]
 slot = 2
-summary = "Announcements, policies, categories, topics, offline library"
+summary = "Announcements, policies, categories, topics, reading without a connection"
 owns = [
   "backend/portal/publishing.py",
-  "backend/portal/offline_policies.py",
-  "backend/tests/test_offline_policies.py",
   "frontend/components/post-body.tsx", "backend/portal/audiences.py", "backend/tests/test_audiences.py", "frontend/components/audience-picker.tsx", "frontend/lib/audiences.ts",
   "frontend/components/update-filters.tsx",
   "frontend/components/policy-categories.tsx",
-  "frontend/components/offline-policies.tsx",
   "frontend/lib/content-navigation.ts",
-  "frontend/lib/offline-policies.ts",
-  "frontend/public/offline-policies.*",
+  "frontend/components/connection.tsx",
+  "frontend/components/install.tsx",
+  "frontend/lib/saved.ts",
   "frontend/public/sw.js",
 ]
 

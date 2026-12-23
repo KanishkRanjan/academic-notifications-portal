@@ -74,13 +74,15 @@ This runs Ruff, formatting checks, Django checks, migration drift checks, the Po
 
 Browser validation is separate from these checks. [The demo walkthrough](docs/DEMO.md) describes the real interactions to exercise. [STATUS.md](docs/STATUS.md) records what was actually run. GitHub Actions is configured; local results must not be represented as a passing hosted CI run.
 
-## Install Campus and save policies
+## Install Campus and read without a connection
 
-On a supported browser, use its install or **Add to Home Screen** action. The app opens normally online. Under **Policies**, open a policy to save its text on that device. Under the list, choose **Save on this device** to save every current public policy. **Open saved** opens the offline reader.
+On a phone, open **Preferences**, or **More** at the bottom of the screen, and choose **Put Campus on your phone**. Android asks to install it. An iPhone shows the steps, because Apple has no install button. An iPhone keeps the installed app apart from Safari, so sign in once more there.
 
-Each copy shows the version and when Campus last checked it. After seven days, Campus prompts readers to reconnect before relying on the policy. Reconnecting verifies saved copies, replaces changed policies, and removes withdrawn policies. Policy history, attachments, responses and personal pages require a connection. The offline reader uses browser storage, which the browser or device user can clear.
+Everything a student saw last opens without a connection: the overview, this and next week's class card, exams and seats, posts, the inbox, and the lists of forms, polls and meetings. A grey line says so and gives the time of the content. After seven days it also says to reconnect before relying on it. Sending answers needs a connection, and so do files. The page updates by itself when the portal can be reached again. Staff can read public posts without a connection; everything else they use needs one.
 
-Use HTTPS for phone and production testing. Loopback addresses such as `127.0.0.1` support local service-worker development.
+The content is kept in the browser's storage on that device, for one person. It is removed when that person signs out, and the next time Campus opens for somebody else, after the sign-in has ended, or after 14 days. Answers, files, sign-in keys and staff pages are never kept.
+
+This works only in a production build (`npm run build`, `npm run start`), not with `scripts/dev`. Phones need HTTPS. Loopback addresses such as `127.0.0.1` work for testing on the same computer.
 
 ## Academic administration
 

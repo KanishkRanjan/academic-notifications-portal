@@ -1,4 +1,14 @@
 import { z } from "zod";
+import {
+  asking,
+  copyOf,
+  forget,
+  isOffline,
+  keeps,
+  lost,
+  noteRead,
+  save,
+} from "./saved";
 export const areaSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -274,11 +284,14 @@ function apiError(raw: unknown, fallback: string, status?: number) {
 /** Sent when Django says nobody is signed in, so a page left open can stop showing the last person. */
 export const SIGNED_OUT = "portal:signed-out";
 
-export async function api<T>(
-  path: string,
-  schema: z.ZodType<T>,
-  body?: unknown,
-): Promise<T> {
+export const UNREACHABLE =
+  "Could not reach the portal. Check your connection and try again.";
+/** How long a page waits for the portal when this device has a copy to show. */
+const PATIENCE = 4000;
+
+/** The portal's answer, or null when it could not be reached. */
+async function ask(path: string, body?: unknown) {
+  const asked = asking();
   const response = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
@@ -288,12 +301,45 @@ export async function api<T>(
         ? {}
         : { "Content-Type": "application/json", "X-CSRFToken": csrf },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch(() => {
-    throw new Error(
-      "Could not reach the portal. Check your connection and try again.",
-    );
-  });
-  const raw: unknown = await response.json().catch(() => null);
+  }).catch(() => null);
+  const raw: unknown = await response?.json().catch(() => null);
+  // A server in front of the portal says this when the portal itself does not answer.
+  if (!response || (raw === null && [502, 503, 504].includes(response.status)))
+    return null;
+  if (response.ok && body === undefined) await save(path, raw, asked);
+  return { response, raw };
+}
+
+export async function api<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  body?: unknown,
+): Promise<T> {
+  const answer = ask(path, body);
+  if (body === undefined) {
+    const late = Symbol("late");
+    const first = await Promise.race([
+      answer,
+      new Promise<typeof late>((resolve) =>
+        setTimeout(() => resolve(late), isOffline() ? 1000 : PATIENCE),
+      ),
+    ]);
+    if (first === null || first === late) {
+      const copy = await copyOf(path);
+      const kept = copy ? schema.safeParse(copy.data) : null;
+      if (copy && kept?.success) {
+        lost();
+        noteRead(path, copy.at);
+        return kept.data;
+      }
+    }
+  }
+  const reached = await answer;
+  if (!reached) {
+    lost();
+    throw new Error(UNREACHABLE);
+  }
+  const { response, raw } = reached;
   if (!response.ok) {
     const error = apiError(
       raw,
@@ -304,16 +350,18 @@ export async function api<T>(
       window.dispatchEvent(new Event(SIGNED_OUT));
     throw error;
   }
+  if (path === "logout") await forget();
   const parsed = schema.safeParse(raw);
   if (!parsed.success)
     throw new Error(
       "The server returned an unexpected response. Refresh the page and try again.",
     );
+  if (body === undefined && keeps(path)) noteRead(path, Date.now());
   return parsed.data;
 }
 export async function loadSession() {
   const session = await api("session", sessionSchema);
-  csrf = session.csrf;
+  if (session.csrf) csrf = session.csrf;
   return session;
 }
 export const okSchema = z.object({ ok: z.boolean() });
@@ -347,9 +395,7 @@ export async function postFiles<T>(
     headers: { "X-CSRFToken": csrf },
     body,
   }).catch(() => {
-    throw new Error(
-      "Could not reach the portal. Check your connection and try again.",
-    );
+    throw new Error(UNREACHABLE);
   });
   const raw: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(raw, "The files could not be uploaded.");
