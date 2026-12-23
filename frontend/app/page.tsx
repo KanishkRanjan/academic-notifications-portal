@@ -52,8 +52,8 @@ import {
   NeedsResponse,
 } from "../components/announcements";
 import { PostIcon } from "../components/post-icon";
-import { PostBody } from "../components/post-body";
-import { Checklist, RequestBadge } from "../components/post-requests";
+import { PostPage } from "../components/post-page";
+import { RequestBadge } from "../components/post-requests";
 import { Policies, WaitingPolicies } from "../components/policies";
 import { useOfflinePolicies } from "../components/offline-policies";
 import {
@@ -80,7 +80,6 @@ import {
   dateLabel,
   POST_KINDS,
 } from "../lib/api";
-import { PdfPreview } from "../components/pdf-preview";
 import { Meetings } from "../components/meetings";
 import { FormBuilder, ResponseForm } from "../components/forms";
 import { Workspace, Preferences } from "../components/manage";
@@ -103,6 +102,7 @@ import {
   type View,
 } from "../lib/content-navigation";
 import {
+  openedFromList,
   routeId,
   returnToPortalList,
   updatePortalLocation,
@@ -510,11 +510,15 @@ export default function Portal() {
           ].includes(p),
       ),
     ) ?? false;
-  const pageTitle = detail
-    ? kindLabel[detail.kind]
-    : (navigation.find((n) => n.id === view)?.label ??
-      extraTitles[view] ??
-      "Campus");
+  // A post opened by its bare address belongs to the page that lists its kind.
+  const section: View =
+    detail && view === "overview" && !openedFromList()
+      ? (navigation.find((n) => n.id === detail.kind)?.id ?? "general")
+      : view;
+  const pageTitle =
+    navigation.find((n) => n.id === section)?.label ??
+    extraTitles[section] ??
+    "Campus";
   const privateView = [
     "timetable",
     "forms",
@@ -800,7 +804,8 @@ export default function Portal() {
               Opening your campus…
             </div>
           ) : detail ? (
-            <PostDetail
+            <PostPage
+              key={detail.revision_id}
               post={detail}
               session={session}
               offline={offline}
@@ -819,22 +824,15 @@ export default function Portal() {
               back={() => {
                 setError("");
                 const url = new URL(window.location.href);
-                if (view === "overview") {
-                  const section =
-                    detail.kind === "exam" ||
-                    detail.kind === "policy" ||
-                    detail.kind === "subject" ||
-                    detail.kind === "timetable"
-                      ? detail.kind
-                      : "general";
-                  url.pathname = portalPaths[section];
-                }
+                if (view === "overview") url.pathname = portalPaths[section];
                 url.searchParams.delete("post");
                 url.searchParams.delete("revision");
                 url.searchParams.delete("source");
                 returnToPortalList(url);
               }}
-              history={(revision) => openPost(detail.id, revision)}
+              backLabel={pageTitle}
+              categories={policyCategories}
+              read={(revision) => openPost(detail.id, revision)}
               changed={async () => {
                 await refresh();
                 await readPost(detail.id, revisionId, sourceNotice);
@@ -1420,268 +1418,6 @@ function PostCard({ post, open }: { post: Post; open: () => void }) {
       </div>
       <ChevronRight className="post-open" size={20} aria-hidden="true" />
     </article>
-  );
-}
-function PostDetail({
-  post,
-  session,
-  offline,
-  login,
-  back,
-  history,
-  changed,
-  edit,
-}: {
-  edit?: () => void;
-  post: Detail;
-  session: Session | null;
-  offline: boolean;
-  login: () => void;
-  back: () => void;
-  history: (id: number) => void;
-  changed: () => Promise<void>;
-}) {
-  const [error, setError] = useState("");
-  const [showHistory, setShowHistory] = useState(false);
-  const asksLink = post.requests.find((r) => r.kind === "link")?.url;
-  /** Records the first time the link or file is opened, only when the post asks for it. */
-  function track(kind: "link" | "file") {
-    const asked = post.requests.some((r) => r.kind === kind && !r.done);
-    if (!asked || !session?.user || !post.eligible) return;
-    if (post.excused || post.historical || post.upcoming) return;
-    setError("");
-    api(`revisions/${post.revision_id}/open-${kind}`, okSchema, {})
-      .then(changed)
-      .catch(() =>
-        setError(`Could not record that you opened the ${kind}. Try again.`),
-      );
-  }
-  return (
-    <div className="detail-container">
-      <div className="detail-toolbar">
-        <button type="button" className="text-button" onClick={back}>
-          <ArrowLeft size={17} aria-hidden="true" />
-          Back to updates
-        </button>
-        {post.history.length > 1 && (
-          <button
-            type="button"
-            className="text-button detail-history-toggle"
-            aria-expanded={showHistory}
-            aria-controls="post-version-history"
-            onClick={() => setShowHistory((visible) => !visible)}
-          >
-            <History size={17} aria-hidden="true" />
-            {showHistory ? "Hide" : "View"} version history (
-            {post.history.length})
-          </button>
-        )}
-      </div>
-      <section
-        id="post-version-history"
-        className="panel version-list"
-        aria-label="Version history"
-        hidden={!showHistory}
-      >
-        <ol>
-          {post.history.map((version) => {
-            const reading = version.id === post.revision_id;
-            return (
-              <li key={version.id} aria-current={reading || undefined}>
-                <div>
-                  <p className="version-name">
-                    <strong>Version {version.number}</strong>
-                    {version.id === post.current_revision && (
-                      <span className="badge green">Current</span>
-                    )}
-                  </p>
-                  <p>{version.summary}</p>
-                  <small>
-                    {dateLabel(version.effective_at)} · {version.author}
-                  </small>
-                </div>
-                {reading ? (
-                  <span className="muted small">You’re reading this</span>
-                ) : (
-                  <button
-                    type="button"
-                    className="button"
-                    aria-label={`Read version ${version.number}`}
-                    onClick={() => history(version.id)}
-                  >
-                    Read
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-      {edit && (
-        <button type="button" className="button version-edit" onClick={edit}>
-          <Plus size={16} />
-          Create new version
-        </button>
-      )}
-      {post.upcoming && (
-        <div className="historical-warning" role="status">
-          <CalendarDays aria-hidden="true" />
-          <div>
-            <strong>Effective {dateLabel(post.effective_at)}</strong>
-            <p>
-              This version has been published and takes effect on that date.
-            </p>
-            {post.current_revision && (
-              <a href={`/?post=${post.id}`}>Read the current version</a>
-            )}
-          </div>
-        </div>
-      )}
-      {post.historical && !post.upcoming && (
-        <div className="historical-warning" role="alert">
-          <History />
-          <div>
-            <strong>You’re reading a previous version.</strong>
-            <p>
-              {post.kind === "timetable"
-                ? "A newer timetable was published. Check your class card."
-                : "Check the current version before acting on these details."}
-            </p>
-            <a
-              href={
-                post.kind === "timetable"
-                  ? portalPaths.timetable
-                  : `/?post=${post.id}`
-              }
-            >
-              {post.kind === "timetable"
-                ? "Open your class card"
-                : "Open the current version"}
-            </a>
-          </div>
-        </div>
-      )}
-      <article className="detail-panel">
-        <div className="post-meta">
-          <span className={`badge ${post.kind}`}>{kindLabel[post.kind]}</span>
-          {post.topics.map((topic) => (
-            <span className="badge" key={topic.id}>
-              {topic.label}
-            </span>
-          ))}
-          <span>Version {post.number}</span>
-          {post.mandatory && (
-            <span className="mandatory-label">Required notification</span>
-          )}
-        </div>
-        <h1>{post.title}</h1>
-        <p className="detail-byline">
-          {post.author} · Effective {dateLabel(post.effective_at)} ·{" "}
-          {post.audience}
-        </p>
-        {post.deadline && (
-          <p className="detail-byline">Deadline {moment(post.deadline)}</p>
-        )}
-        {post.personal.length > 0 && (
-          <div className="notice" role="note" aria-label="Just for you">
-            {post.personal.map((line) => (
-              <p key={line}>{line}</p>
-            ))}
-          </div>
-        )}
-        <PostBody text={post.body} />
-        {post.action_url && (
-          <a
-            className="button primary"
-            href={post.action_url}
-            {...(asksLink
-              ? {
-                  target: "_blank",
-                  rel: "noreferrer",
-                  onClick: () => track("link"),
-                }
-              : {})}
-          >
-            {post.action_label}
-          </a>
-        )}
-        {post.reminder_of && (
-          <a
-            className="attachment"
-            href={`/announcements?post=${post.reminder_of}`}
-          >
-            Original announcement
-          </a>
-        )}
-        {post.links.map((link) => (
-          <a
-            className="attachment"
-            key={link}
-            href={link}
-            target="_blank"
-            rel="noreferrer"
-            onClick={() => {
-              if (link === asksLink) track("link");
-            }}
-          >
-            <ExternalLink size={17} />
-            {link}
-          </a>
-        ))}
-        {!post.upcoming &&
-          post.attachments
-            .filter(
-              (a) =>
-                a.scan === "clean" ||
-                (post.kind === "general" && a.scan === "bypassed"),
-            )
-            .map((file) => (
-              <div className="attachment-block" key={file.id}>
-                {file.scan === "bypassed" && (
-                  <p className="mandatory-label">Malware scan skipped</p>
-                )}
-                {file.mime.startsWith("image/") ? (
-                  <img
-                    className="inline-image"
-                    alt={file.filename}
-                    src={`/api/files/${file.id}`}
-                  />
-                ) : file.mime === "application/pdf" ? (
-                  <PdfPreview
-                    src={`/api/files/${file.id}`}
-                    filename={file.filename}
-                  />
-                ) : null}
-                <a
-                  className="attachment"
-                  href={`/api/files/${file.id}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => track("file")}
-                >
-                  <FileText size={18} />
-                  {file.filename}
-                  <ExternalLink size={14} />
-                </a>
-              </div>
-            ))}
-        {post.requests.length > 0 && !post.historical && !post.upcoming && (
-          <Checklist
-            post={post}
-            signedIn={!!session?.user}
-            offline={offline}
-            login={login}
-            changed={changed}
-            track={track}
-          />
-        )}
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-      </article>
-    </div>
   );
 }
 function LoginDialog({

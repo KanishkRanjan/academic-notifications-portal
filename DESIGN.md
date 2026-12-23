@@ -30,6 +30,7 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 Other patterns:
 
 - **Categories to browse:** what needs a response first, each with the colour and name of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **One post:** `PostPage`, for every kind of post. On a wide screen the text is on the left, with the answer and then the details on the right, in view while the page scrolls. A phone starts with a coloured band that reaches both edges: the colour and drawing of the policy's category, or pale blue with the post's icon. What the student has to do stays in a bar at the bottom of the screen. The link back names the page it returns to.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
 - **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.
@@ -89,6 +90,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `SectionTabs`: one row that scrolls sideways and fades where more follows. Tabs inside a tab are filled instead of underlined.
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
 - `PostIcon`: the icon of a post, from the 20 in `components/post-icon.tsx` (Phosphor, solid). `IconField` lets staff pick one. Menu and button icons stay Lucide.
+- `PostPage` and `Checklist`: one post, and what it asks of the reader.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
 - `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day.
 - `Steps`: previous, now and next for a week or a day.
@@ -101,7 +103,7 @@ Three breakpoints: 1200px (less space around the page), 900px (the menu becomes 
 
 ## Colour
 
-Only the variables. Brown means late or required, red means an error or something that cannot be undone, green means done. Colour never carries the meaning alone. Text has a contrast of at least 4.5:1.
+Only the variables. Brown means late or required, red means an error or something that cannot be undone, green means done. Colour never carries the meaning alone. A pale blue box means the reader still has something to do. Once it is answered, or when it is not theirs to answer, the box is white with a thin grey line, and its buttons are blue links. Text has a contrast of at least 4.5:1.
 
 ## Do not
 

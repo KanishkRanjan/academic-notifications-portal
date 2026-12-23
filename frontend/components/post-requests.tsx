@@ -1,6 +1,13 @@
 "use client";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, Circle } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Check } from "lucide-react";
 import {
   api,
   okSchema,
@@ -11,6 +18,7 @@ import {
   type RequestFields,
 } from "../lib/api";
 import { dueLabel, moment, plural } from "../lib/reports";
+import { Due } from "./announcements";
 import { Picker } from "./picker";
 
 // --- for staff ----------------------------------------------------------------------------------
@@ -357,6 +365,10 @@ export function RequestBadge({ post }: { post: Post }) {
   );
 }
 
+/** Sorts dates, soonest first and no date last. */
+const soonest = (a: string | null, b: string | null) =>
+  (a ?? "9999").localeCompare(b ?? "9999");
+
 const TITLES: Record<PostRequest["kind"], (r: PostRequest) => string> = {
   link: () => "Open the link",
   file: () => "Open the attached file",
@@ -366,8 +378,8 @@ const TITLES: Record<PostRequest["kind"], (r: PostRequest) => string> = {
   poll: (r) => (r.title ? `Answer the poll “${r.title}”` : "Answer a poll"),
 };
 
-/** When it was done, or by when it is due. */
-function status(r: PostRequest) {
+/** When it was done, or by when it is due if that is not the date above the list. */
+function status(r: PostRequest, shown: string | null) {
   if (r.done) {
     const word =
       r.kind === "link" || r.kind === "file"
@@ -378,16 +390,21 @@ function status(r: PostRequest) {
     return `${word}${r.at ? ` ${moment(r.at)}` : ""}${r.late ? ", late" : ""}`;
   }
   if (r.closed) return "Closed. It can no longer be answered.";
-  return r.due ? dueLabel(r.due) : "";
+  return r.due && r.due !== shown ? dueLabel(r.due) : "";
 }
 
 /** What staff can see, in full, before a student does anything. */
 function visibility(post: Detail) {
   const kinds = new Set(post.requests.map((r) => r.kind));
+  const did =
+    post.requests.length > 1
+      ? "when you did each of these"
+      : "when you did this";
   const lines = [
-    "Staff who can open this post’s report see your name and when you did each of these while signed in.",
+    kinds.size === 1 && kinds.has("confirm")
+      ? "Staff can see that you confirmed, and when."
+      : `Staff can see ${kinds.has("reply") ? "your reply, and " : ""}${did}.`,
   ];
-  if (kinds.has("reply")) lines.push("They also see your reply.");
   if (kinds.has("link") || kinds.has("file"))
     lines.push("Opening a link or file shows only that you opened it.");
   if (kinds.has("form"))
@@ -399,7 +416,25 @@ function visibility(post: Detail) {
   return lines.join(" ");
 }
 
-/** The things a post asks for, what is left, and how to do each one. */
+/** Whether an element is on the screen, above a bar at the bottom. */
+function useInView(target: RefObject<HTMLElement | null>) {
+  const [inView, setInView] = useState(true);
+  useEffect(() => {
+    if (!target.current) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(entry.isIntersecting),
+      { rootMargin: "-64px 0px -120px" },
+    );
+    observer.observe(target.current);
+    return () => observer.disconnect();
+  }, [target]);
+  return inView;
+}
+
+/**
+ * What a post asks of the reader. On a phone, a lone confirmation stays at the bottom of the
+ * screen, and longer lists have a bar there that leads to them.
+ */
 export function Checklist({
   post,
   signedIn,
@@ -420,38 +455,108 @@ export function Checklist({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const section = useRef<HTMLElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const inView = useInView(section);
   // The button that was pressed is gone once something is done, so focus moves to the result.
   const result = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (message) result.current?.focus();
+    if (message) (result.current ?? title.current)?.focus();
   }, [message]);
   const active = signedIn && post.eligible && !post.excused;
   const file = post.attachments.find(
     (a) =>
       a.scan === "clean" || (post.kind === "general" && a.scan === "bypassed"),
   );
+  const open = post.requests.filter((r) => !r.done && !r.closed);
+  const done = post.requests.filter((r) => r.done).length;
+  const due = open.map((r) => r.due).sort(soonest)[0] ?? null;
 
-  async function act(action: string, body: object, done: string) {
+  /** Whether it was saved. */
+  async function act(action: string, body: object, saved: string) {
     setBusy(true);
     setError("");
     setMessage("");
     try {
       await api(`revisions/${post.revision_id}/${action}`, okSchema, body);
       await changed();
-      setMessage(done);
+      setMessage(saved);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "This was not recorded.");
+      return false;
     } finally {
       setBusy(false);
     }
   }
+  const confirm = () => void act("confirm", {}, "Your confirmation is saved.");
+  const failed = error && (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  );
+
+  const [first] = post.requests;
+  if (active && post.requests.length === 1 && first.kind === "confirm") {
+    const waiting = !first.done;
+    return (
+      <>
+        <section
+          className={`answer answer-confirm${waiting ? "" : " is-quiet"}${waiting || message ? " answer-bar" : ""}`}
+          aria-labelledby={heading}
+        >
+          <div className="answer-heading">
+            <h2 id={heading} ref={title} tabIndex={-1}>
+              {!waiting && <Check size={20} aria-hidden="true" />}
+              {waiting ? "Have you read this?" : "You confirmed this"}
+            </h2>
+            {waiting
+              ? due && <Due at={due} />
+              : first.at && (
+                  <p className="muted small">
+                    {moment(first.at)}
+                    {first.late && ", late"}
+                  </p>
+                )}
+          </div>
+          {waiting && (
+            <button
+              type="button"
+              className="button primary"
+              disabled={busy || offline}
+              onClick={confirm}
+            >
+              {offline ? (
+                "Reconnect to confirm"
+              ) : (
+                <span>
+                  Yes, I have<span className="answer-wide"> read it</span>
+                </span>
+              )}
+            </button>
+          )}
+          {failed}
+          {waiting && (
+            <p className="answer-note answer-wide">{visibility(post)}</p>
+          )}
+        </section>
+        {waiting && (
+          <p className="answer-note answer-narrow">{visibility(post)}</p>
+        )}
+      </>
+    );
+  }
 
   function control(r: PostRequest): ReactNode {
     if (!active) return null;
+    // One blue button at a time: the next thing to do.
+    const style = r.done
+      ? "text-button"
+      : `button${r === open[0] ? " primary" : ""}`;
     if (r.kind === "link" && r.url)
       return (
         <a
-          className={`button ${r.done ? "" : "primary"}`}
+          className={style}
           href={r.url}
           target="_blank"
           rel="noreferrer"
@@ -463,40 +568,41 @@ export function Checklist({
     if (r.kind === "file" && file)
       return (
         <a
-          className={`button ${r.done ? "" : "primary"}`}
+          className={style}
           href={`/api/files/${file.id}`}
           target="_blank"
           rel="noreferrer"
           onClick={() => track("file")}
         >
-          {r.done ? "Open again" : "Open"} {file.filename}
+          {r.done ? "Open again" : "Open the file"}
         </a>
       );
     if (r.kind === "confirm" && !r.done)
       return (
         <button
           type="button"
-          className="button primary"
+          className={style}
           disabled={busy || offline}
-          onClick={() => void act("confirm", {}, "Your confirmation is saved.")}
+          onClick={confirm}
         >
-          {offline ? "Reconnect to confirm" : "Confirm"}
+          {offline ? "Reconnect to confirm" : "Yes, I have read it"}
         </button>
       );
     if (r.kind === "reply")
       return (
         <ReplyForm
-          key={`${r.reply?.choice ?? ""}:${r.reply?.text ?? ""}`}
           request={r}
+          style={style}
           busy={busy}
           offline={offline}
-          send={(body) => void act("reply", body, "Your reply is saved.")}
+          send={(body) => act("reply", body, "Your reply is saved.")}
+          reopened={() => setMessage("")}
         />
       );
     if ((r.kind === "form" || r.kind === "poll") && !r.done && !r.closed)
       return (
         <a
-          className="button primary"
+          className={style}
           href={
             r.kind === "form"
               ? `/forms?version=${r.target}`
@@ -509,92 +615,142 @@ export function Checklist({
     return null;
   }
 
-  const done = post.requests.filter((r) => r.done).length;
+  const several = post.requests.length > 1;
+  // Blue is only for what this reader still has to do.
+  const needed = active && open.length > 0;
   return (
-    <section className="request-list" aria-labelledby={heading}>
-      <h2 id={heading}>What you need to do</h2>
-      <p className="muted small">
-        {post.excused
-          ? "Staff excused you from this post. You do not need to do anything."
-          : active
-            ? `${done} of ${post.requests.length} done`
-            : signedIn
-              ? "This is asked of the students who received this post. It was not sent to you."
-              : "This is asked of the students who received this post."}
-      </p>
-      <ul>
-        {post.requests.map((r) => (
-          <li key={r.kind} className={r.done ? "is-done" : ""}>
-            {r.done ? (
-              <Check size={18} aria-hidden="true" />
-            ) : (
-              <Circle size={18} aria-hidden="true" />
-            )}
-            <div>
-              <strong id={`${heading}-${r.kind}`}>{TITLES[r.kind](r)}</strong>
-              <small className={!r.done && r.late ? "is-late" : ""}>
-                {!post.excused &&
-                  [active && !r.done && !r.closed && "Not done yet", status(r)]
-                    .filter(Boolean)
-                    .join(" · ")}
-              </small>
-              {control(r)}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {!signedIn && (
-        <button type="button" className="button primary" onClick={login}>
-          Sign in to respond
-        </button>
+    <>
+      <section
+        className={`answer${needed ? "" : " is-quiet"}`}
+        aria-labelledby={heading}
+        ref={section}
+      >
+        <div className="answer-heading">
+          <h2 id={heading} ref={title} tabIndex={-1}>
+            {post.excused
+              ? "You do not need to respond"
+              : !active
+                ? "What students are asked to do"
+                : open.length
+                  ? "Needs your response"
+                  : done
+                    ? "You have responded"
+                    : "Closed"}
+          </h2>
+          {!post.excused && due && <Due at={due} />}
+        </div>
+        {(!active || (several && needed)) && (
+          <p className="muted small">
+            {post.excused
+              ? "Staff excused you from this."
+              : active
+                ? `${done} of ${post.requests.length} done`
+                : signedIn
+                  ? "Only the students who received this can respond. It was not sent to you."
+                  : "Only the students who received this can respond."}
+          </p>
+        )}
+        <ul className={several ? "is-numbered" : undefined}>
+          {post.requests.map((r, index) => {
+            const detail = post.excused ? "" : status(r, due);
+            return (
+              <li key={r.kind} className={r.done ? "is-done" : ""}>
+                {several &&
+                  (r.done ? (
+                    <Check size={20} aria-label="Done" />
+                  ) : (
+                    <span aria-hidden="true">{index + 1}</span>
+                  ))}
+                <div>
+                  <strong>{TITLES[r.kind](r)}</strong>
+                  {detail && (
+                    <small className={!r.done && r.late ? "is-late" : ""}>
+                      {detail}
+                    </small>
+                  )}
+                  {control(r)}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {!signedIn && (
+          <button type="button" className="button primary" onClick={login}>
+            Sign in to respond
+          </button>
+        )}
+        {message && (
+          <p className="answer-saved" role="status" ref={result} tabIndex={-1}>
+            {message}
+          </p>
+        )}
+        {failed}
+        {active && <p className="answer-note">{visibility(post)}</p>}
+      </section>
+      {needed && !inView && (
+        <div className="answer-bar answer-jump">
+          <div className="answer-heading">
+            <strong>
+              {done
+                ? `${plural(open.length, "thing")} left`
+                : "Needs your response"}
+            </strong>
+            {due && <Due at={due} />}
+          </div>
+          <button
+            type="button"
+            className="button primary"
+            onClick={() => {
+              section.current?.scrollIntoView();
+              title.current?.focus({ preventScroll: true });
+            }}
+          >
+            Respond
+          </button>
+        </div>
       )}
-      {message && (
-        <p className="notice" role="status" ref={result} tabIndex={-1}>
-          {message}
-        </p>
-      )}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {active && <p className="fine-print">{visibility(post)}</p>}
-    </section>
+    </>
   );
 }
 
 function ReplyForm({
   request,
+  style,
   busy,
   offline,
   send,
+  reopened,
 }: {
   request: PostRequest;
+  style: string;
   busy: boolean;
   offline: boolean;
-  send: (body: { choice: number } | { text: string }) => void;
+  /** Whether the reply was saved. */
+  send: (body: { choice: number } | { text: string }) => Promise<boolean>;
+  /** The student is changing a saved reply. */
+  reopened: () => void;
 }) {
   const name = useId();
   const saved = request.reply;
-  const [editing, setEditing] = useState(!saved);
+  const [changing, setChanging] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (editing && saved)
+    if (changing)
       form.current
         ?.querySelector<HTMLElement>("input:checked, textarea")
         ?.focus();
-  }, [editing, saved]);
-  const [choice, setChoice] = useState(saved?.choice ?? null);
-  const [text, setText] = useState(saved?.text ?? "");
+  }, [changing]);
+  const [choice, setChoice] = useState<number | null>(null);
+  const [text, setText] = useState("");
   const written = !request.options.length;
   const fixed = !!request.due && new Date(request.due).getTime() <= Date.now();
-  if (!editing)
+  if (saved && !changing)
     return (
       <div className="request-reply">
         <p>
           {written
-            ? saved?.text
-            : saved?.choice != null && request.options[saved.choice]}
+            ? saved.text
+            : saved.choice != null && request.options[saved.choice]}
         </p>
         {fixed ? (
           <small>
@@ -603,8 +759,13 @@ function ReplyForm({
         ) : (
           <button
             type="button"
-            className="button"
-            onClick={() => setEditing(true)}
+            className="text-button"
+            onClick={() => {
+              reopened();
+              setChoice(saved.choice ?? null);
+              setText(saved.text ?? "");
+              setChanging(true);
+            }}
           >
             Change your reply
           </button>
@@ -614,10 +775,12 @@ function ReplyForm({
   return (
     <form
       ref={form}
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        if (written) send({ text });
-        else if (choice !== null) send({ choice });
+        if (!written && choice === null) return;
+        // It closes even when the reply is the same as before.
+        if (await send(written ? { text } : { choice: choice! }))
+          setChanging(false);
       }}
     >
       {written ? (
@@ -648,9 +811,24 @@ function ReplyForm({
           ))}
         </fieldset>
       )}
-      <button className="button primary" disabled={busy || offline}>
-        {offline ? "Reconnect to reply" : saved ? "Save reply" : "Send reply"}
-      </button>
+      <div className="reply-actions">
+        <button
+          className={saved ? "button primary" : style}
+          disabled={busy || offline}
+        >
+          {offline ? "Reconnect to reply" : saved ? "Save reply" : "Send reply"}
+        </button>
+        {saved && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => setChanging(false)}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
     </form>
   );
 }
