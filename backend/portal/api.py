@@ -209,6 +209,7 @@ def revision_rows(revisions, request, detail=False, editing=False):
 
 def _revision_row(revision, request, record, imported, versions):
     item = revision.item
+    due = post_requests.deadline(revision, record) if record else revision.deadline
     result = {
         "id": item.pk,
         "revision_id": revision.pk,
@@ -234,7 +235,7 @@ def _revision_row(revision, request, record, imported, versions):
         "mandatory": revision.mandatory or revision.resolved_rule == "forced",
         "eligible": bool(record),
         "excused": bool(record and record.exempt_reason),
-        "deadline": revision.deadline.isoformat() if revision.deadline else None,
+        "deadline": due.isoformat() if due else None,
         "action_label": revision.action_label,
         "action_url": revision.action_url,
         "reminder_of": revision.reminder_of_id

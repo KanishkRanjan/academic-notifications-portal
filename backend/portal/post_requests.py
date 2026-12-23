@@ -14,7 +14,7 @@ from datetime import datetime
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import BooleanField, Case, Exists, Min, OuterRef, Q, Value, When
+from django.db.models import BooleanField, Case, Exists, F, Min, OuterRef, Q, Value, When
 from django.utils import timezone
 
 from . import access
@@ -187,6 +187,17 @@ def _obligation(user, revision, kind):
     return recipient
 
 
+def deadline(revision, recipient):
+    """The post's deadline for this recipient. One that passed before they joined is not theirs."""
+    if recipient.added_at and revision.deadline and revision.deadline <= recipient.added_at:
+        return None
+    return revision.deadline
+
+
+# The same rule in SQL, on recipients.
+NOT_THEIRS = Q(added_at__gte=F("revision__deadline"))
+
+
 STAMPS = {"confirm": "acknowledged_at", "link": "link_opened_at", "file": "file_opened_at"}
 
 
@@ -219,7 +230,8 @@ def reply(user, revision, data):
         return Reply.objects.create(recipient=recipient, choice=choice, text=text, at=now)
     if (previous.choice, previous.text) == (choice, text):
         return previous
-    if revision.deadline and revision.deadline <= now:
+    due = deadline(revision, recipient)
+    if due and due <= now:
         raise ValidationError("The deadline has passed, so your reply can no longer be changed.")
     previous.choice, previous.text, previous.changed_at = choice, text, now
     previous.save(update_fields=["choice", "text", "changed_at"])
@@ -327,7 +339,8 @@ class Asks:
         }
         closed = Q(revision__form__in=[k for k, v in self.versions.items() if v.deadline <= self.now] or [0])
         ended = Q(revision__poll__in=[k for k, p in self.polls.items() if p.deadline <= self.now] or [0])
-        own, late = self.left(OWN), Q(revision__deadline__lt=self.now)
+        own = self.left(OWN)
+        late = Q(revision__deadline__lt=self.now) & (Q(added_at=None) | ~NOT_THEIRS)
         form, poll = self.left(["form"]), self.left(["poll"])
 
         def when(condition):
@@ -409,7 +422,8 @@ class Asks:
                     if key not in may_vote:
                         continue
                     at, done = None, key in voted
-                steps.append(Step(kind, self.due(revision, kind), done, at, self.now))
+                due = deadline(revision, r) if kind in OWN else self.due(revision, kind)
+                steps.append(Step(kind, due, done, at, self.now))
             self.progress[r.pk] = steps
         return self
 

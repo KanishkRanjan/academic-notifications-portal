@@ -18,7 +18,7 @@ from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError
 from rest_framework import serializers
 
-from . import access, account_domains, google_meet
+from . import access, account_domains, google_meet, newcomers
 from .academic_api import StrictInput
 from .models import (
     AccountMail,
@@ -237,6 +237,7 @@ def complete(request):
     request.session.pop("student_recovery", None)
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     request.session["portal_authentication"] = "google"
+    newcomers.ask(user)
 
 
 @transaction.atomic

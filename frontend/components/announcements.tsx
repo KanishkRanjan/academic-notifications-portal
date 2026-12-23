@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { Check, Clock } from "lucide-react";
 import { dateLabel, POST_KINDS, type Post } from "../lib/api";
 import { updatePortalParams } from "../lib/portal-location";
@@ -17,12 +17,14 @@ const KINDS = [
   { type: "policy", label: "Policies" },
 ];
 
-const hrefOf = (post: Post) =>
-  `${post.kind === "subject" ? portalPaths.subject : portalPaths.general}?post=${post.id}${
-    post.announcement_notice
-      ? `&revision=${post.revision_id}&source=notice`
-      : ""
-  }`;
+const hrefOf = (post: Post, onPolicies = false) =>
+  onPolicies
+    ? `${portalPaths.policy}?post=${post.id}`
+    : `${post.kind === "subject" ? portalPaths.subject : portalPaths.general}?post=${post.id}${
+        post.announcement_notice
+          ? `&revision=${post.revision_id}&source=notice`
+          : ""
+      }`;
 
 /** Opens in the page on a plain click, and in a new tab when the reader asks for one. */
 export function plainClick(event: MouseEvent, open: () => void) {
@@ -50,7 +52,7 @@ function excerpt(post: Post) {
 }
 
 /** What the first thing left to do is called on its button. */
-function nextStep(post: Post) {
+export function nextStep(post: Post) {
   const next = post.requests.find((r) => !r.done && !r.closed);
   switch (next?.kind) {
     case "confirm":
@@ -85,7 +87,7 @@ export function dayName(
   });
 }
 
-function Due({ at }: { at: string }) {
+export function Due({ at }: { at: string }) {
   const late = Date.parse(at) < Date.now();
   return (
     <span className="announcement-due">
@@ -100,14 +102,17 @@ function Due({ at }: { at: string }) {
 /**
  * What this student still has to answer, soonest first: up to three cards on a wide screen and one
  * short list on a phone. With `all` it is every one of them, as rows like the page's own list.
+ * Policies have no icons, so that page says which category each one is in with `categoryOf`.
  */
 export function NeedsResponse({
   posts,
   all = false,
+  categoryOf,
   open,
 }: {
   posts: Post[];
   all?: boolean;
+  categoryOf?: (post: Post) => ReactNode;
   open: (post: Post) => void;
 }) {
   if (!posts.length) return null;
@@ -151,18 +156,24 @@ export function NeedsResponse({
             const subject = subjectNames(post);
             return (
               <li key={post.revision_id}>
-                <PostIcon name={post.icon} />
+                {categoryOf?.(post) ?? <PostIcon name={post.icon} />}
                 {post.due ? (
                   <Due at={post.due} />
                 ) : (
-                  <span className="muted small">No deadline</span>
+                  !categoryOf && (
+                    <span className="muted small">No deadline</span>
+                  )
                 )}
                 {subject && <span className="response-subject">{subject}</span>}
                 <h3>{post.title}</h3>
-                <p>{excerpt(post)}</p>
+                <p>
+                  {categoryOf
+                    ? post.description || opening(post.body)
+                    : excerpt(post)}
+                </p>
                 <a
                   className="button primary"
-                  href={hrefOf(post)}
+                  href={hrefOf(post, !!categoryOf)}
                   aria-label={`${nextStep(post)}: ${post.title}`}
                   onClick={(event) => plainClick(event, () => open(post))}
                 >

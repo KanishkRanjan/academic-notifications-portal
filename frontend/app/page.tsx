@@ -54,7 +54,7 @@ import {
 import { PostIcon } from "../components/post-icon";
 import { PostBody } from "../components/post-body";
 import { Checklist, RequestBadge } from "../components/post-requests";
-import { Policies } from "../components/policies";
+import { Policies, WaitingPolicies } from "../components/policies";
 import { useOfflinePolicies } from "../components/offline-policies";
 import {
   offlinePolicies,
@@ -458,12 +458,18 @@ export default function Portal() {
     : found;
   const announcementType = view === "general" ? (params.get("type") ?? "") : "";
   // "See all" shows everything that needs a response, without the rest of the page.
-  const waiting = byDay && !!userId && params.get("type") === "todo";
+  const waiting =
+    (byDay || view === "policy") && !!userId && params.get("type") === "todo";
+  const candidates =
+    view === "policy"
+      ? posts.filter((post) => post.kind === "policy").map(withTodo)
+      : feedPosts;
   // The cards repeat rows of the full list, so a search or filter shows only the list.
   const toAnswer =
     waiting ||
+    view === "policy" ||
     (byDay && !params.get("q") && filtered.length === feedPosts.length)
-      ? feedPosts
+      ? candidates
           .filter((post) => post.todo)
           .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"))
       : [];
@@ -869,7 +875,7 @@ export default function Portal() {
                     title="Needs your response"
                     help={
                       toAnswer.length > 0
-                        ? `${plural(toAnswer.length, view === "subject" ? "update" : "announcement")}, soonest deadline first`
+                        ? `${view === "policy" ? plural(toAnswer.length, "policy", "policies") : plural(toAnswer.length, view === "subject" ? "update" : "announcement")}, soonest deadline first`
                         : personal === "ready" &&
                           "You have answered everything here."
                     }
@@ -935,9 +941,17 @@ export default function Portal() {
                   }
                 />
               )}
-              {view === "policy" && (
+              {view === "policy" && waiting && (
+                <WaitingPolicies
+                  policies={toAnswer}
+                  categories={policyCategories}
+                  openPost={(id) => openPost(id)}
+                />
+              )}
+              {view === "policy" && !waiting && (
                 <Policies
                   posts={posts}
+                  waiting={toAnswer}
                   categories={policyCategories}
                   params={params}
                   tree={readingTree}

@@ -29,7 +29,7 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 
 Other patterns:
 
-- **Categories to browse:** flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **Categories to browse:** what needs a response first, each with the colour and name of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
 - **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.

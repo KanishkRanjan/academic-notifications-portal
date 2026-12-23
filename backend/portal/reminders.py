@@ -116,24 +116,30 @@ def _due(revision, now, asks):
     for kind in asks.kinds(revision):
         deadlines.setdefault(asks.due(revision, kind), []).append(kind)
     for deadline, kinds in sorted(deadlines.items(), key=lambda d: (d[0] is None, d[0] or now)):
-        if deadline is None:
-            rows = waiting(revision, now, asks).filter(asks.left(kinds)).annotate(last=Max("reminders__at"))
+        own = [k for k in kinds if k in post_requests.OWN]
+        # Someone who joined after the deadline has none, so they hear about it weekly.
+        weekly = asks.left(kinds) if deadline is None else asks.left(own) & post_requests.NOT_THEIRS
+        if deadline is None or own:
+            rows = waiting(revision, now, asks).filter(weekly).annotate(last=Max("reminders__at"))
             yield (
                 Reminder.Kind.WEEKLY,
                 None,
-                [r for r in rows if now - max(r.last or shown, shown) >= WEEK],
+                [r for r in rows if now - max(r.last or shown, r.added_at or shown, shown) >= WEEK],
             )
+        if deadline is None:
             continue
         last_day = reports.local_day(deadline)
         if now < deadline and today >= last_day - datetime.timedelta(days=1):
             kind = Reminder.Kind.DUE
         elif now >= deadline and today > last_day:
-            kind, kinds = Reminder.Kind.LATE, [k for k in kinds if k in post_requests.OWN]
+            kind, kinds = Reminder.Kind.LATE, own
         else:
             continue
         if kinds:
             sent = Reminder.objects.filter(kind=kind, deadline=deadline, recipients=OuterRef("pk"))
             rows = waiting(revision, now, asks).filter(asks.left(kinds))
+            if kind == Reminder.Kind.LATE:
+                rows = rows.filter(Q(added_at=None) | ~post_requests.NOT_THEIRS)
             yield kind, deadline, list(rows.filter(~Exists(sent)))
 
 
@@ -177,8 +183,8 @@ def message(row):
         if step.kind not in post_requests.OWN:
             line += f" (closes {step.due.astimezone(reports.zone()):%d %b %Y, %H:%M})"
         lines.append(line)
-    if revision.deadline:
-        moment = revision.deadline.astimezone(reports.zone())
+    if due := post_requests.deadline(revision, row.recipient):
+        moment = due.astimezone(reports.zone())
         lines.append(f"Deadline: {moment:%d %b %Y, %H:%M}")
     return f"Reminder: {revision.title}", "\n".join([*lines, "", revision.body])
 

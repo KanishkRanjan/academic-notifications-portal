@@ -106,6 +106,9 @@ class StudentSignInTests(TestCase):
         client = Client()
         self.assertEqual(self.google(client, "river@adypu.edu.in", "12301"), "/?google-signin=success")
         self.assertEqual(client.get("/api/session").json()["user"]["category"], "student")
+        # The policy is older than this student, and signing in is enough to be asked for it.
+        waiting = [p["title"] for p in client.get("/api/inbox").json() if p["todo"]]
+        self.assertEqual(waiting, ["Academic integrity policy"])
         self.assertEqual(client.get("/api/roles").status_code, 403)
         self.assertEqual(client.get("/api/onboarding").status_code, 403)
 
