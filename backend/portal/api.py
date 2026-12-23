@@ -718,6 +718,8 @@ def handle(request, route):
             raise ValidationError("Choose inbox and email settings.")
         if publishing.notification_rule(cat) == "forced" and not (data["inbox"] and data["email"]):
             raise ValidationError(f"{cat.name} is always sent to your inbox and email.")
+        if data["email"] and not data["inbox"]:
+            raise ValidationError("Choose the inbox and email, the inbox only, or neither.")
         Preference.objects.update_or_create(
             user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
         )

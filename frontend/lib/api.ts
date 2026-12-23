@@ -255,6 +255,9 @@ function apiError(raw: unknown, fallback: string, status?: number) {
     : new ApiError(fallback);
 }
 
+/** Sent when Django says nobody is signed in, so a page left open can stop showing the last person. */
+export const SIGNED_OUT = "portal:signed-out";
+
 export async function api<T>(
   path: string,
   schema: z.ZodType<T>,
@@ -275,8 +278,16 @@ export async function api<T>(
     );
   });
   const raw: unknown = await response.json().catch(() => null);
-  if (!response.ok)
-    throw apiError(raw, "The request could not be completed.", response.status);
+  if (!response.ok) {
+    const error = apiError(
+      raw,
+      "The request could not be completed.",
+      response.status,
+    );
+    if (error.message === "Sign in to continue.")
+      window.dispatchEvent(new Event(SIGNED_OUT));
+    throw error;
+  }
   const parsed = schema.safeParse(raw);
   if (!parsed.success)
     throw new Error(
