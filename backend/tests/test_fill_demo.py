@@ -1,0 +1,29 @@
+"""The larger demo: one student who signs in finds something on every page, and nobody gets email."""
+
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import TestCase, override_settings
+
+from portal import overview
+from portal.models import Membership, Outbox, Poll, Seat
+
+
+@override_settings(DEBUG=True)
+class FillDemoTests(TestCase):
+    def test_the_named_student_has_something_everywhere(self):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        before = Outbox.objects.count()
+        call_command("fill_demo", student="Guest@adypu.edu.in", name="Guest Person", verbosity=0)
+        guest = User.objects.get(email="guest@adypu.edu.in")
+        placed = Membership.objects.get(student__user=guest)
+        self.assertEqual((placed.batch.name, placed.batch.year.number), ("Hopper 2024", 3))
+        seen = overview.read(guest)["student"]
+        self.assertEqual({t["type"] for t in seen["tasks"]}, {"post", "form", "poll"})
+        self.assertTrue(seen["classes"]["covered"] and seen["meetings"])
+        self.assertEqual(Seat.objects.filter(student__user=guest).count(), 2)
+        self.assertEqual(Outbox.objects.count(), before)
+        # Only the invented students answered.
+        self.assertFalse(Poll.objects.filter(participation__user=guest).exists())
+        with self.assertRaisesMessage(CommandError, "full already"):
+            call_command("fill_demo", verbosity=0)

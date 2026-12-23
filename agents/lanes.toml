@@ -116,6 +116,8 @@ owns = [
   "backend/portal/phones.py",
   "backend/portal/ses_mail.py",
   "backend/portal/management/commands/run_jobs.py",
+  "backend/portal/management/commands/fill_demo.py",
+  "backend/tests/test_fill_demo.py",
   "backend/tests/test_jobs.py",
   "backend/tests/test_ses_mail.py",
   "backend/portal/management/commands/push_key.py",

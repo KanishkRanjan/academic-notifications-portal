@@ -790,7 +790,9 @@ export default function Portal() {
               <span className="avatar">{session.user.name.charAt(0)}</span>
               <div>
                 <strong>{session.user.name}</strong>
-                <small>{session.user.username}</small>
+                <small>
+                  {session.user.registration || session.user.username}
+                </small>
               </div>
               <button
                 className="icon-button"

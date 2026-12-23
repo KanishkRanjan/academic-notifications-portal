@@ -19,6 +19,7 @@ The bootstrap creates `.env` with a random local secret if needed, installs depe
 
 ```sh
 ./scripts/manage seed_demo
+./scripts/manage fill_demo  # Optional: a whole invented college for showing the portal.
 ./scripts/dev
 ```
 

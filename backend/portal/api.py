@@ -401,6 +401,8 @@ def handle(request, route):
                     "id": user.pk,
                     "name": user.get_full_name() or user.username,
                     "username": user.username,
+                    # Students who sign in with Google have a generated username that nobody knows.
+                    "registration": user.student.registration if access.is_student(user) else "",
                     "category": "student" if access.is_student(user) else "management",
                     "super_admin": access.is_owner(user),
                     "must_change_password": AccountSecurity.objects.filter(

@@ -62,7 +62,7 @@ compose up -d --wait --wait-timeout 300
 if [ "$demo" = --demo ] && [ ! -e "$data/demo" ]; then
     # Invented people and posts. DEBUG is on for this one command only, never for the website.
     compose run --rm --no-deps -T -e DEBUG=1 backend sh -ec \
-        'python backend/manage.py seed_demo >&2 && cat .runtime/demo-credentials.txt' > "$data/logins"
+        'python backend/manage.py seed_demo >&2 && python backend/manage.py fill_demo >&2 && cat .runtime/demo-credentials.txt' > "$data/logins"
     aws ssm put-parameter --region "$region" --name /campus/logins --type SecureString --overwrite \
         --value "file://$data/logins" >/dev/null
     rm "$data/logins"
