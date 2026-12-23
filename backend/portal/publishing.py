@@ -33,6 +33,12 @@ KIND_ICONS = {
     "policy": Revision.Icon.POLICY,
     "timetable": Revision.Icon.CALENDAR,
 }
+
+
+def icon(revision):
+    return revision.icon or KIND_ICONS[revision.item.kind]
+
+
 # Staff choose the icon of these posts. Every other post uses the icon of its kind.
 CHOSEN_ICON_KINDS = {"general", "subject", "exam"}
 

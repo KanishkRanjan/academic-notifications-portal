@@ -27,7 +27,7 @@ Native immutable published revisions with author/approver/change summary, retain
 ## Overview
 The overview answers what a person has to do and what happens today. Django decides which sections each person gets.
 
-- **Students:** posts, forms and polls still to do, soonest deadline first; today's classes, or the next day with classes within two weeks; an exam seat or meeting on its day; and the newest notices sent to them, with unopened ones marked. A form or poll that a post asks for is listed once, under that post.
+- **Students:** posts, forms and polls that need their response, soonest deadline first, with all of them on a page of their own; what is left of today, which is their classes, exams with the seat, and meetings, or else the next class within two weeks; the next exams and the meetings of the next two weeks; and the newest notices sent to them, with unopened ones marked. A form or poll that a post asks for is listed once, under that post, and a post that needs a response is not listed again as new. A phone shows only the next place to be, the next exam, how much needs a response and how much is unread.
 - **Staff:** drafts they wrote, policies they may approve or publish, unpublished forms, their unfinished timetables and seating plans, and failed emails they may retry; important posts with students missing, by the rules of the report; shortcuts; and classes, batches without a timetable and meetings today. A section the role does not allow is left out. An author is never told to approve their own policy.
 - **Guests:** public notices, exam notices, policy categories and what signing in adds.
 

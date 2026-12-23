@@ -220,7 +220,7 @@ def _revision_row(revision, request, record, imported, versions):
         "body": revision.body,
         "summary": revision.summary,
         "description": revision.description,
-        "icon": revision.icon or publishing.KIND_ICONS[item.kind],
+        "icon": publishing.icon(revision),
         "scope_id": item.area.scope_id,
         "area_id": item.area_id,
         "area": item.area.name,

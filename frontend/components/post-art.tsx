@@ -400,6 +400,11 @@ const ART: Record<
 /** The flat colour a post's drawing stands on. */
 export const postTile = (name: PostIconName) => ART[name][0].tile;
 
+/** The exam paper in the yellow that exams have in the calendar. */
+export const ExamArt = () => (
+  <Drawing viewBox="30 8 178 106">{ART.exam[1](yellow)}</Drawing>
+);
+
 export function PostArt({ name }: { name: PostIconName }) {
   const [colours, art] = ART[name];
   return <Drawing viewBox="30 8 178 106">{art(colours)}</Drawing>;

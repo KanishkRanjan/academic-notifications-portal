@@ -6,6 +6,7 @@ import {
   collegeDate,
   dateLabel,
   dayLabel,
+  roomLabel,
   type Schedule,
 } from "../lib/documents";
 import { Dialog } from "./interaction";
@@ -62,12 +63,6 @@ function nameLines(name: string, size: number, width: number) {
   }
   return lines;
 }
-
-/** Rooms are numbers or names: "Room 101", but "Lab 1" as it is. */
-const roomLabel = (rooms: string[]) =>
-  rooms.length
-    ? rooms.map((room) => (/^\d/.test(room) ? `Room ${room}` : room)).join(", ")
-    : "Room to be announced";
 
 /** Each subject keeps one colour. Two subjects share one only when there are more subjects than colours. */
 function subjectTiles(names: string[]) {

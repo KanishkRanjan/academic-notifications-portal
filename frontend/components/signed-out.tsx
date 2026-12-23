@@ -25,30 +25,28 @@ const STAFF: Page = {
     </>
   ),
 };
+const timetable = (back: string, mark: string) => (
+  <>
+    <path d="M40 89 74 18l41 46 39-43 46 68z" fill={back} stroke="none" />
+    <g transform="rotate(-6 108 65)">
+      <rect x="60" y="28" width="98" height="72" rx="5" fill="white" />
+      <path d="M60 48h98M80 22v13m58-13v13" />
+      <rect x="69" y="57" width="22" height="13" rx="2" fill="#acd2ff" />
+      <rect x="98" y="57" width="22" height="13" rx="2" fill="#ffc895" />
+      <rect x="127" y="78" width="22" height="13" rx="2" fill="#acd2ff" />
+      <rect x="69" y="78" width="22" height="13" rx="2" fill="#e5d2ff" />
+    </g>
+    <circle cx="168" cy="84" r="19" fill={mark} />
+    <path d="M168 73v12l8 5" stroke="white" strokeWidth="3" />
+    <path d="M40 52h11m-5-5v10m150 5h11m-5-5v10" />
+  </>
+);
+
 const PAGES: Record<string, Page | undefined> = {
   timetable: {
     title: "See your class card",
     text: "Your classes, rooms and exam seat, week by week.",
-    art: (
-      <>
-        <path
-          d="M40 89 74 18l41 46 39-43 46 68z"
-          fill="#bee29c"
-          stroke="none"
-        />
-        <g transform="rotate(-6 108 65)">
-          <rect x="60" y="28" width="98" height="72" rx="5" fill="white" />
-          <path d="M60 48h98M80 22v13m58-13v13" />
-          <rect x="69" y="57" width="22" height="13" rx="2" fill="#acd2ff" />
-          <rect x="98" y="57" width="22" height="13" rx="2" fill="#ffc895" />
-          <rect x="127" y="78" width="22" height="13" rx="2" fill="#acd2ff" />
-          <rect x="69" y="78" width="22" height="13" rx="2" fill="#e5d2ff" />
-        </g>
-        <circle cx="168" cy="84" r="19" fill="#81bb51" />
-        <path d="M168 73v12l8 5" stroke="white" strokeWidth="3" />
-        <path d="M40 52h11m-5-5v10m150 5h11m-5-5v10" />
-      </>
-    ),
+    art: timetable("#bee29c", "#81bb51"),
   },
   forms: {
     title: "See your forms",
@@ -164,6 +162,11 @@ const PAGES: Record<string, Page | undefined> = {
     ),
   },
 };
+
+/** The timetable in blue, for the next class. */
+export const ClassArt = () => (
+  <Drawing viewBox="28 8 184 108">{timetable("#acd2ff", "#1781eb")}</Drawing>
+);
 
 /** The drawing that stands for one page. */
 export function PageDrawing({ view }: { view: string }) {

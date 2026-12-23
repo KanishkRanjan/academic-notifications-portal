@@ -10,7 +10,7 @@ Every new or changed page follows these. They come from the pages the owner chos
 
 1. **Easy on the eye.** A student sees what matters in one look down the page. What needs them comes first, then everything else.
 2. **Even.** Things of one kind start and end on the same line. Dates and states end on the right edge, so the eye runs down one side.
-3. **Roomy.** Space is used on both sides. A phone page is never crowded: it shows less, not smaller.
+3. **Roomy.** Space is used on both sides. A phone page is never crowded: it shows less, not smaller, and a page that gathers things from other pages fits one screen.
 4. **Simple.** Plain rows and thin lines before boxes. A box is for something that needs an answer.
 5. **Useful.** A button, icon or number that adds nothing is removed. Nothing is shown twice.
 6. **Its own look.** The portal's drawings and solid icons, never the usual look of a generated page: no gradients, glows, pale circles behind icons or decoration without a purpose.
@@ -29,6 +29,7 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 
 Other patterns:
 
+- **A student's overview:** `/` greets the student, with the date below. A laptop has two columns without boxes: what needs a response and what is new on the left; today, with the next place to be as a coloured block, and what is coming up on the right. A phone has no lists. It shows four things on one screen: the next place to be as a coloured band that reaches both edges, then one line with a small drawing for the next exam, for what needs a response and for the inbox. Each line opens its page. A post that needs a response is not listed again as new.
 - **Categories to browse:** what needs a response first, in the colour and with the drawing of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
 - **Things to work through:** `/forms` starts the same way, shows every waiting item, then what was sent or closed. Nothing waiting shows the drawing and one line.
 - **Polls:** `/polls` is the same, but each open poll in the list has its own **Vote** button, so that it is clear that all of them can be opened, in any order. A poll opens on its own page, built like the page of one post: the choices, and beside them (at the bottom of a phone) what is chosen and the button. After voting, the results take the place of the choices, and **Next poll** leads on.
@@ -99,7 +100,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
 - `NeedsResponse` and `AnnouncementRow`: what waits for the reader, and one row of a list by day. `FirstItem` and `PlainRow` are the coloured area and the rows, for any page. Give a row an `action` when several things can be started.
 - `PostArt`: the drawing and colour that go with each of the 20 icons. A new icon needs both.
-- `PageDrawing`: the drawing that stands for a page, such as Forms.
+- `PageDrawing`: the drawing that stands for a page, such as Forms. `ClassArt` and `ExamArt` are the timetable in blue and the exam paper in yellow, for a class and an exam.
 - `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
 - `moment()` in `lib/reports.ts`: every date with a time, such as "22 Dec, 14:05". `dateLabel()` in `lib/api.ts`: a date alone.

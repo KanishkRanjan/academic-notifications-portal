@@ -345,7 +345,8 @@ export default function Portal() {
 
   const userId = session?.user?.id;
   useEffect(() => {
-    if (view !== "inbox" || !userId || postId || loading) return;
+    if (!["inbox", "overview"].includes(view) || !userId || postId || loading)
+      return;
     void api("inbox", z.array(postSchema))
       .then(setInbox)
       .catch(() => {});
@@ -865,8 +866,10 @@ export default function Portal() {
                   key={userId ?? "guest"}
                   user={session?.user ?? null}
                   posts={posts}
+                  inbox={personal === "ready" ? inbox : null}
                   categories={policyCategories}
                   navigate={followNavigation}
+                  go={go}
                   openPost={openPost}
                   signIn={() => setLoginOpen(true)}
                 />

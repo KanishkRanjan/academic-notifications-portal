@@ -9,8 +9,7 @@ import {
   type Schedule,
 } from "../lib/documents";
 import { AnnouncementRow } from "./announcements";
-import { LoadError } from "./interaction";
-import { useNow } from "./overview";
+import { LoadError, useNow } from "./interaction";
 import { PostIcon } from "./post-icon";
 
 type Seat = Schedule["seats"][number];
