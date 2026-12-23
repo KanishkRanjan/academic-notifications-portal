@@ -51,7 +51,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 
 ## Screen widths
 
-Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs and wide tables, inside their own box.
+Three breakpoints: 1200px (less space around the page), 900px (the menu becomes a drawer, columns stack) and 600px (phone). A part that depends on its own width uses a container query instead of a fourth breakpoint. Nothing scrolls sideways except tabs, filter buttons and wide tables, inside their own box, and the to-do cards on the Announcements page on a phone.
 
 ## Colour
 

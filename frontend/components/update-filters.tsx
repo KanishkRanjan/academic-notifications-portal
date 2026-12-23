@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDownUp, Search, SlidersHorizontal } from "lucide-react";
 import type { Post } from "../lib/api";
 import type { ReadingNode } from "../lib/audiences";
@@ -151,7 +152,10 @@ export function UpdateFilters({
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  // On a phone the Announcements page shows search as an icon until it is used.
+  const [searching, setSearching] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState("");
   const filters = readFilters(params, kind);
   const [audience, setAudience] = useState(filters.audience);
@@ -196,6 +200,9 @@ export function UpdateFilters({
         url.searchParams.append(key, String(value));
       }
     }
+    const sort = data.get("sort");
+    if (sort === "newest") url.searchParams.delete("sort");
+    else if (sort) url.searchParams.set("sort", String(sort));
     updatePortalLocation(url);
     panel.current?.hidePopover();
     trigger.current?.focus();
@@ -203,9 +210,28 @@ export function UpdateFilters({
 
   return (
     <div className="filter-bar updates-toolbar">
-      <label className="search-box">
+      {kind === "general" && (
+        <button
+          type="button"
+          className="icon-button search-toggle"
+          aria-label="Search"
+          aria-expanded={searching || !!filters.query}
+          onClick={() => {
+            const show = !(searching || filters.query);
+            if (!show) updatePortalParams({ q: null }, true);
+            flushSync(() => setSearching(show));
+            if (show) search.current?.focus();
+          }}
+        >
+          <Search size={20} aria-hidden="true" />
+        </button>
+      )}
+      <label
+        className={`search-box${searching || filters.query ? " in-use" : ""}`}
+      >
         <Search size={18} aria-hidden="true" />
         <input
+          ref={search}
           aria-label="Search updates"
           placeholder={
             kind === "policy" ? "Search policies…" : "Search updates…"
@@ -217,14 +243,15 @@ export function UpdateFilters({
         />
       </label>
       <button
-        className="button"
+        className="button filters-button"
         type="button"
         ref={trigger}
         popoverTarget={id}
         aria-expanded={open}
       >
         <SlidersHorizontal size={16} aria-hidden="true" />
-        Filters{count > 0 && ` (${count})`}
+        <span className="filters-label">Filters</span>
+        {count > 0 && <span>({count})</span>}
       </button>
       <div
         id={id}
@@ -252,6 +279,7 @@ export function UpdateFilters({
             filters.to,
             filters.topics,
             filters.exclude,
+            filters.sort,
           ])}
           onSubmit={(event) => {
             event.preventDefault();
@@ -274,6 +302,18 @@ export function UpdateFilters({
                 }
               />
             </>
+          )}
+          {kind === "general" && (
+            <label className="field phone-only">
+              Sort by
+              <select name="sort" defaultValue={filters.sort}>
+                {sortOptions.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
           <fieldset className="update-filter-fields">
             <legend>
