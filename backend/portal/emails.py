@@ -1,0 +1,157 @@
+"""What the portal's emails say.
+
+Plain text and few words: one short line, what to do and until when, and the address where to do it.
+The rest is read in the portal.
+"""
+
+import re
+import textwrap
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+
+from . import documents, post_requests, reports
+from .models import Reminder
+
+# What is left to do, and what a reminder says about it.
+STEPS = {
+    "link": ("Open the link", "You have not opened the link yet."),
+    "file": ("Open the file", "You have not opened the file yet."),
+    "confirm": ("Read and confirm", "You have not confirmed that you read this."),
+    "reply": ("Reply", "You have not replied yet."),
+    "form": ("Fill in the form", "You have not filled in the form yet."),
+    "poll": ("Answer the poll", "You have not answered the poll yet."),
+}
+
+
+def address(path=""):
+    return settings.ACCOUNT_PUBLIC_ORIGIN.rstrip("/") + path
+
+
+def when(moment):
+    """ "Tue 29 Dec, 18:00", with the year only when it is another one."""
+    local = moment.astimezone(reports.zone())
+    year = "" if local.year == timezone.localtime(timezone=reports.zone()).year else f" {local.year}"
+    return f"{local:%a} {local.day} {local:%b}{year}, {local:%H:%M}"
+
+
+def opening(body):
+    """The start of a message without its headings, list marks and links."""
+    text = re.sub(r"^\s*#+\s.*$", "", body, flags=re.M)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"^\s*-\s+", "", text, flags=re.M)
+    return textwrap.shorten(text, 240, placeholder="…")
+
+
+def line(revision):
+    """One line about a post. Only an announcement has a summary; the others have a summary of changes."""
+    summary = revision.summary.strip()
+    if revision.item.kind == "general":
+        return summary if summary and summary != revision.title.strip() else opening(revision.body)
+    if revision.item.revisions.filter(state="published", number__lt=revision.number).exists():
+        return f"What changed: {summary}"
+    return revision.description.strip() or opening(revision.body)
+
+
+def todo(step):
+    """ "Reply by Tue 29 Dec, 18:00", also when that has passed or there is no deadline."""
+    words = STEPS[step.kind][0]
+    if step.due is None:
+        return words
+    if step.due <= step.now:
+        return f"{words}. It was due {when(step.due)}"
+    return f"{words} by {when(step.due)}"
+
+
+def _left(recipient, now):
+    revision = recipient.revision
+    if not post_requests.asked(revision):
+        return []
+    asks = post_requests.Asks([revision], now).load([recipient])
+    return [step for step in asks.steps(recipient) if not step.done and not step.closed]
+
+
+def _where(recipient, left):
+    """What to do, and the address of the post. It opens on its own page, whatever kind it is."""
+    url = address(f"/?post={recipient.revision.item_id}")
+    if len(left) == 1:
+        return [f"{todo(left[0])}:\n{url}"]
+    if left:
+        return ["\n".join(f"- {todo(step)}" for step in left), f"Open it in Campus:\n{url}"]
+    if due := post_requests.deadline(recipient.revision, recipient):
+        return [f"Deadline: {when(due)}", f"Read it in Campus:\n{url}"]
+    return [f"Read it in Campus:\n{url}"]
+
+
+def _document(recipient):
+    """A seating plan says only this student's seat, and a timetable where to see the classes."""
+    revision = recipient.revision
+    document = revision.documents.first() if revision.item.kind in {"exam", "timetable"} else None
+    if document is None:
+        return None
+    changed = document.replaces_id is not None
+    if document.kind == "seating":
+        seat = documents.seat_in(revision, recipient.user)
+        if seat is None:
+            own = "You do not have a seat in this plan any more."
+        else:
+            # "Column 2 · Seat 3" as "column 2, seat 3", but a seat called A12 keeps its name.
+            place = re.sub(r"\b[A-Z][a-z]+\b", lambda word: word[0].lower(), seat.position)
+            ends = timezone.localtime(seat.ends, reports.zone())
+            own = f"Room {seat.room}, {place.replace(' · ', ', ')}\n{when(seat.starts)} to {ends:%H:%M}"
+        news = ["The seating plan has changed."] if changed and seat else []
+        return [*news, own, f"See your exams:\n{address('/examinations')}"]
+    note = document.context.get("note", "").strip()
+    return [
+        "Your timetable has changed." if changed else "Your timetable is ready.",
+        *([note] if note else []),
+        f"See your classes:\n{address('/class-card')}",
+    ]
+
+
+def post(recipient):
+    """Subject and text for a student who gets this post."""
+    revision = recipient.revision
+    parts = _document(recipient)
+    if parts is None:
+        parts = [line(revision), *_where(recipient, _left(recipient, timezone.now()))]
+    return revision.title, "\n\n".join(part for part in parts if part)
+
+
+def reminder(row, prefix):
+    """Subject and text of a queued reminder: the note staff wrote, or else what is missing."""
+    recipient = row.recipient
+    note = Reminder.objects.get(pk=int(row.reason.removeprefix(prefix))).note
+    left = _left(recipient, timezone.now())
+    if len(left) == 1:
+        missing = STEPS[left[0].kind][1]
+    else:
+        missing = f"You still have {len(left)} things to do." if left else "You have not opened this yet."
+    return (
+        f"Reminder: {recipient.revision.title}",
+        "\n\n".join([note or missing, *_where(recipient, left)]),
+    )
+
+
+def account(row, url):
+    """Subject and text for an invitation, a forgotten password or a student's sign-in."""
+    if row.purpose == "welcome":
+        return "Sign in to Campus", f"Sign in with your college Google account:\n{address()}"
+    if row.purpose == "recovery":
+        return (
+            "Connect your new Google account to Campus",
+            f"Sign in with your new college Google account:\n{url}\n\n"
+            f"The link works once, until {when(row.recovery.expires)}.",
+        )
+    minutes = timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT) // timedelta(minutes=1)
+    invited = row.purpose == "invite"
+    text = (
+        f"Hello {row.user.first_name or row.user.username},\n\n"
+        f"Choose {'your' if invited else 'a new'} password:\n{url}\n\n"
+        f"Your username is {row.user.username}.\n"
+        f"The link works once, for {minutes} minutes."
+    )
+    if invited:
+        return "Set up your Campus account", text
+    return "Reset your Campus password", f"{text}\nIf you did not ask for this, ignore this email."

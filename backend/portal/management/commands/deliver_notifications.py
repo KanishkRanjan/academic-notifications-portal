@@ -3,11 +3,10 @@ from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
-from portal import phones, reminders
+from portal import emails, phones, reminders
 from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
 from portal.access import class_card_batch_id, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message
-from portal.documents import personal_lines
 from portal.ses_mail import Postponed
 
 
@@ -55,14 +54,9 @@ class Command(BaseCommand):
                     continue
                 try:
                     # No unique student tracking links. Provider delivery is not a read receipt.
-                    # A seating plan or timetable adds the recipient's own seat or classes.
-                    own = (
-                        personal_lines(revision, row.recipient.user)
-                        if revision.item.kind in {"exam", "timetable"}
-                        else []
+                    subject, body = (
+                        emails.reminder(row, reminders.PREFIX) if reminding else emails.post(row.recipient)
                     )
-                    subject, body = reminders.message(row) if reminding else (revision.title, revision.body)
-                    body += "\n\n" + "\n".join(own) if own else ""
                     send_mail(subject, body, None, [row.recipient.user.email], fail_silently=False)
                     row.status = "sent"
                     row.error = ""

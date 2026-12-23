@@ -1703,17 +1703,20 @@ def my_sessions(user, week=None):
     }
 
 
+def seat_in(revision, user):
+    """This person's seat in the plan that this notice belongs to, as it is now."""
+    return Seat.objects.filter(
+        document__in=live_plans(), student__user=user, document__revisions__item=revision.item
+    ).first()
+
+
 def personal_lines(revision, user):
-    """The recipient's own seat or classes for a document notice, for the inbox and email."""
+    """The recipient's own seat or classes for a document notice, for its page and the inbox."""
     document = revision.documents.first() if revision.pk else None
     if document is None:
         return []
     if document.kind == "seating":
-        seat = Seat.objects.filter(
-            document__in=live_plans(),
-            student__user=user,
-            document__revisions__item=revision.item,
-        ).first()
+        seat = seat_in(revision, user)
         if seat is None:
             return ["You do not have a seat in the current version of this plan."]
         local = seat.starts.astimezone(zone())

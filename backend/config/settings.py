@@ -100,7 +100,7 @@ EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "0") == "1"
 EMAIL_SES_REGION = os.environ.get("EMAIL_SES_REGION") or UPLOAD_S3_REGION
-DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "portal@example.invalid")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Campus <portal@example.invalid>")
 MEET_CLIENT_ID = os.environ.get("MEET_CLIENT_ID", "")
 MEET_CLIENT_SECRET = os.environ.get("MEET_CLIENT_SECRET", "")
 MEET_TOKEN_KEY = os.environ.get("MEET_TOKEN_KEY", "")

@@ -10,7 +10,7 @@ from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from portal import academic, publishing, reminders, reports
+from portal import academic, emails, publishing, reminders, reports
 from portal.models import ContentItem, Outbox, Preference, Recipient, Reminder, Revision
 
 from test_reports import ReportData
@@ -179,8 +179,10 @@ class ReminderTests(ReportData, TestCase):
         self.assertEqual([m.to for m in mail.outbox], [["a1@example.invalid"]])
         message = mail.outbox[0]
         self.assertEqual(message.subject, "Reminder: Notice")
-        for part in ("Bring your ID", "Confirm that you read it", "Deadline:", "Synthetic body."):
-            self.assertIn(part, message.body)
+        link = emails.address(f"/?post={post.item_id}")
+        self.assertEqual(
+            message.body, f"Bring your ID\n\nRead and confirm by {emails.when(post.deadline)}:\n{link}"
+        )
         skipped = Outbox.objects.get(recipient__user=self.people["a2"], reason__startswith="reminder:")
         self.assertEqual((skipped.status, skipped.attempts), ("skipped", 0))
 

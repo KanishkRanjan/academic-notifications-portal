@@ -562,16 +562,3 @@ def for_editor(revisions, now):
         }
         for revision in revisions
     }
-
-
-def sentence(revision, step, asks):
-    """One thing left to do, in the words of a reminder email."""
-    title = asks.title(revision, step.kind)
-    return {
-        "link": f"Open the link: {link(revision)}",
-        "file": "Open the attached file",
-        "confirm": "Confirm that you read it",
-        "reply": f"Reply to the question: {revision.question}",
-        "form": f"Fill in the form: {title}",
-        "poll": f"Answer the poll: {title}",
-    }[step.kind]
