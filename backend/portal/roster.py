@@ -290,6 +290,10 @@ def check_move(actor, data):
             at = plan.starts
         old = predecessor(plan) if plan else current_membership(student, at)
         batch, lab = _destination(student, old, status, data.get("batch"), data.get("lab"), plan)
+        if status == "repeat" and old and batch.year.number > old.batch.year.number:
+            raise ValidationError(
+                f"{person(student)} is in Year {old.batch.year.number} and cannot repeat Year {batch.year.number}."
+            )
         now_at = plan or old
         if now_at and (now_at.batch_id, now_at.lab_group_id, now_at.status) == (
             batch.pk,

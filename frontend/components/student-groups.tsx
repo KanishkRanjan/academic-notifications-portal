@@ -1,12 +1,12 @@
 "use client";
 
 import { groupedOptions, Picker, type PickerNode } from "./picker";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
 import { api } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
-import { FileField } from "./interaction";
+import { Dialog, FileField } from "./interaction";
 import { moment } from "../lib/reports";
 
 const personSchema = z.object({
@@ -269,8 +269,11 @@ export function StudentGroupSetup({
   const [selected, setSelected] = useState<number[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [strategy, setStrategy] =
-    useState<z.infer<typeof strategies>>("balanced");
+  const [strategyChoice, setStrategy] =
+    useState<z.infer<typeof strategies>>("file");
+  // Students ticked from the list without a file have no assignments to read.
+  const noFile = !file && selected.length > 0;
+  const strategy = noFile ? "balanced" : strategyChoice;
   const [moveExisting, setMoveExisting] = useState(false);
   const [sendWelcome, setSendWelcome] = useState(false);
   const [preview, setPreview] = useState<z.infer<typeof previewSchema> | null>(
@@ -757,11 +760,11 @@ export function StudentGroupSetup({
                 update();
               }}
             >
+              <option value="file" disabled={noFile}>
+                Use batch and lab assignments from the file
+              </option>
               <option value="balanced">
                 Balance across configured batches and labs
-              </option>
-              <option value="file">
-                Use batch and lab assignments from the file
               </option>
             </select>
           </label>
@@ -894,15 +897,17 @@ export function StudentGroupSetup({
 }
 
 function MinorGroupFields({
+  legend = "Groups (optional)",
   groups,
   setGroups,
 }: {
+  legend?: string;
   groups: string[];
   setGroups: (groups: string[]) => void;
 }) {
   return (
     <fieldset className="minor-group-fields">
-      <legend>Groups (optional)</legend>
+      <legend>{legend}</legend>
       {groups.map((group, index) => (
         <div className="minor-group-row" key={index}>
           <label className="field">
@@ -944,6 +949,97 @@ function MinorGroupFields({
   );
 }
 
+/** Create a minor, or add groups to one that exists. */
+function MinorDialog({
+  minor,
+  onClose,
+  saved,
+}: {
+  minor?: Directory["minors"][number];
+  onClose: () => void;
+  saved: (id: number, message: string) => Promise<void>;
+}) {
+  const heading = useId();
+  const [name, setName] = useState("");
+  const [groups, setGroups] = useState<string[]>(minor ? [""] : []);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setProblem("");
+    const names = groups.map((item) => item.trim());
+    try {
+      const { id } = await api(
+        minor
+          ? "student-groups/add-minor-groups"
+          : "student-groups/create-minor",
+        z.object({ id: z.number() }),
+        minor ? { minor: minor.id, groups: names } : { name, groups: names },
+      );
+      await saved(
+        id,
+        minor ? `Groups added to ${minor.name}.` : `${name.trim()} added.`,
+      );
+    } catch (err) {
+      setProblem(errorMessage(err));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+      <form className="move-form" onSubmit={(event) => void save(event)}>
+        <h2 id={heading}>
+          {minor ? `Add groups to ${minor.name}` : "Add a minor"}
+        </h2>
+        {minor ? (
+          <p className="muted small">
+            {minor.groups.length
+              ? `Groups now: ${minor.groups.map((group) => group.name).join(", ")}`
+              : "It has no groups yet."}
+          </p>
+        ) : (
+          <label className="field">
+            Minor name
+            <input
+              required
+              maxLength={100}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+        )}
+        <MinorGroupFields
+          legend={minor ? "New groups" : undefined}
+          groups={groups}
+          setGroups={setGroups}
+        />
+        {problem && (
+          <p className="field-error" role="alert">
+            {problem}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            className="button primary"
+            disabled={busy || (!!minor && !groups.length)}
+          >
+            {busy ? "Saving…" : minor ? "Add groups" : "Add minor"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 const allocationFilters = z.enum(["minor", "group", "all"]);
 
 export function MinorAllocations() {
@@ -951,10 +1047,8 @@ export function MinorAllocations() {
   const [cohort, setCohort] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
   const [destination, setDestination] = useState("");
-  const [name, setName] = useState("");
-  const [groups, setGroups] = useState<string[]>([]);
-  const [managedMinorId, setManagedMinorId] = useState(0);
-  const [addedGroups, setAddedGroups] = useState<string[]>([]);
+  // The minor getting new groups, or "new" to add a minor.
+  const [editing, setEditing] = useState<number | "new" | null>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -965,9 +1059,6 @@ export function MinorAllocations() {
   const pendingOnly = filter === "group";
   const chosenMinor = directory?.minors.find((minor) => minor.id === minorId);
   const chosenGroup = chosenMinor?.groups.find((group) => group.id === groupId);
-  const managedMinor = directory?.minors.find(
-    (minor) => minor.id === managedMinorId,
-  );
   const destinationName = chosenMinor
     ? [
         chosenMinor.name,
@@ -1046,112 +1137,89 @@ export function MinorAllocations() {
     );
   return (
     <section>
-      <h2>Minor allocations</h2>
-      <p className="muted small">
-        Assign minors to students with an active Year 2 or later placement.
-      </p>
-      {directory.can_setup && (
-        <div className="two-columns">
-          <details className="panel">
-            <summary>Add minor</summary>
-            <form
-              className="editor"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submit(async () => {
-                  const minor = await api(
-                    "student-groups/create-minor",
-                    z.object({ id: z.number() }),
-                    {
-                      name,
-                      groups: groups.map((item) => item.trim()),
-                    },
-                  );
-                  setFilter("minor");
-                  setSelected([]);
-                  setDestination(String(minor.id));
-                  setName("");
-                  setGroups([]);
-                  setMessage("Minor created.");
-                });
-              }}
-            >
-              <label className="field">
-                Minor name
-                <input
-                  required
-                  maxLength={100}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </label>
-              <MinorGroupFields groups={groups} setGroups={setGroups} />
-              <button className="button primary" disabled={busy}>
-                Create minor
-              </button>
-            </form>
-          </details>
-          <details className="panel">
-            <summary>Manage groups</summary>
-            <form
-              className="editor"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submit(async () => {
-                  await api(
-                    "student-groups/add-minor-groups",
-                    z.object({ id: z.number() }),
-                    {
-                      minor: managedMinorId,
-                      groups: addedGroups.map((item) => item.trim()),
-                    },
-                  );
-                  setAddedGroups([]);
-                  setMessage("Groups added.");
-                });
-              }}
-            >
-              <Picker
-                label="Minor to manage"
-                nodes={groupedOptions(
-                  directory.minors.map((minor) => ({
-                    id: minor.id,
-                    label: minor.name,
-                  })),
-                )}
-                selected={managedMinorId ? [String(managedMinorId)] : []}
-                onChange={([value]) => {
-                  setManagedMinorId(Number(value));
-                  setAddedGroups([]);
-                }}
-              />
-              {managedMinor && (
-                <>
-                  <p className="muted small">
-                    {managedMinor.groups.length
-                      ? managedMinor.groups
-                          .map((group) => group.name)
-                          .join(", ")
-                      : "No groups yet."}
-                  </p>
-                  <MinorGroupFields
-                    groups={addedGroups}
-                    setGroups={setAddedGroups}
-                  />
-                  <button
-                    className="button primary"
-                    disabled={busy || !addedGroups.length}
-                  >
-                    Save groups
-                  </button>
-                </>
-              )}
-            </form>
-          </details>
+      <div className="section-heading">
+        <div>
+          <h2>Minor allocations</h2>
+          <p className="muted small">
+            Assign minors to students with an active Year 2 or later placement.
+          </p>
         </div>
+        {directory.can_setup && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => setEditing("new")}
+          >
+            <Plus size={16} aria-hidden="true" /> Add minor
+          </button>
+        )}
+      </div>
+      {directory.minors.length ? (
+        <ul className="minor-list">
+          {directory.minors.map((minor) => {
+            const taking = directory.students.filter(
+              (student) => student.minor_id === minor.id,
+            );
+            const pending = taking.filter(
+              (student) => student.minor_group_pending,
+            ).length;
+            return (
+              <li key={minor.id}>
+                <div>
+                  <strong>{minor.name}</strong>
+                  <span>
+                    {taking.length}{" "}
+                    {taking.length === 1 ? "student" : "students"}
+                    {pending > 0 && ` · ${pending} without a group`}
+                  </span>
+                  <span>
+                    {minor.groups.length
+                      ? minor.groups
+                          .map(
+                            (group) =>
+                              `${group.name} (${taking.filter((student) => student.minor_group_id === group.id).length})`,
+                          )
+                          .join(" · ")
+                      : "No groups"}
+                  </span>
+                </div>
+                {directory.can_setup && (
+                  <button
+                    type="button"
+                    className="button"
+                    aria-label={`Add groups to ${minor.name}`}
+                    onClick={() => setEditing(minor.id)}
+                  >
+                    Add groups
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="empty">No minors yet.</p>
+      )}
+      {editing !== null && (
+        <MinorDialog
+          minor={directory.minors.find((minor) => minor.id === editing)}
+          onClose={() => setEditing(null)}
+          saved={async (id, text) => {
+            await refresh();
+            if (editing === "new") {
+              setFilter("minor");
+              setSelected([]);
+              setDestination(String(id));
+            }
+            setEditing(null);
+            setFailure("");
+            setMessage(text);
+          }}
+        />
       )}
       <form
         className="editor section-spaced"
+        aria-labelledby="assign-minor-heading"
         onSubmit={(event) => {
           event.preventDefault();
           if (!chosenStudents.length || !chosenMinor) return;
@@ -1175,6 +1243,7 @@ export function MinorAllocations() {
           });
         }}
       >
+        <h3 id="assign-minor-heading">Assign students</h3>
         <div className="two-columns">
           <label className="field">
             Admission year

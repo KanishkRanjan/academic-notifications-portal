@@ -30,6 +30,10 @@ A page title is the page's name in the menu, and the overview greets the person 
 - Buttons, fields, dropdowns and pickers are 40px high, and 44px on phones. Controls in one row have the same height.
 - Words never split inside a button, tab, badge or table heading. Use `overflow-wrap: anywhere` only for text that people or files supply, such as names, links and addresses.
 - One main (blue) button per section.
+- In a list, what a row is stands on the left and its buttons on the far right. The buttons go below only when the name has too little room.
+- A result such as "14 students" goes in the summary above a button, not beside the button.
+- A setting that cannot be changed is shown ticked and disabled, with the reason beside it.
+- A form asks only for what the chosen option needs, and lists only choices that can be saved.
 - Cards or buttons in one group are the same size, whatever they hold. On a phone they share the width, and one left alone on a line fills it.
 - Checkboxes and radio buttons are Grauity's, 20px and drawn in `globals.css` on the browser's own inputs. Write a plain `<input type="checkbox">` inside a `label`; give it no style of its own. Choices that belong to another choice are indented under its words. A setting that turns on or off alone is a switch (`className="switch"`).
 - Corners are 4px for badges, 8px for controls and 12px for panels and dialogs.
@@ -40,6 +44,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - `SectionTabs`: one row that scrolls sideways and fades where more follows. Tabs inside a tab are filled instead of underlined.
 - `FileField`: every place that takes a file. It is the browser's own input underneath, so required, keyboard use and dropping a file work.
 - `Dialog`, `LoadError`, `Picker`: use these instead of new ones.
+- `Steps`: previous, now and next for a week or a day.
 - `stacked-table` with a `data-label` on each cell: on a phone every row becomes a title, then each label on the left with its value on the right, then its buttons.
 - `moment()` in `lib/reports.ts`: every date with a time, such as "22 Dec, 14:05". `dateLabel()` in `lib/api.ts`: a date alone.
 

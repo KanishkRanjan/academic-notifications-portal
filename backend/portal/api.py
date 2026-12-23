@@ -401,7 +401,10 @@ def handle(request, route):
                     }
                     for a in Area.objects.select_related("scope__batch", "scope__offering")
                 ],
-                "categories": list(Category.objects.values("id", "name", "notification_rule")),
+                "categories": [
+                    {"id": c.pk, "name": c.name, "notification_rule": publishing.notification_rule(c)}
+                    for c in Category.objects.select_related("parent")
+                ],
                 "integrations": {
                     "email": "local file transport"
                     if "filebased" in __import__("django.conf", fromlist=["settings"]).settings.EMAIL_BACKEND
@@ -712,6 +715,8 @@ def handle(request, route):
         cat = get_object_or_404(Category, pk=number(data.get("category_id")))
         if type(data.get("inbox")) is not bool or type(data.get("email")) is not bool:
             raise ValidationError("Choose inbox and email settings.")
+        if publishing.notification_rule(cat) == "forced" and not (data["inbox"] and data["email"]):
+            raise ValidationError(f"{cat.name} is always sent to your inbox and email.")
         Preference.objects.update_or_create(
             user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
         )

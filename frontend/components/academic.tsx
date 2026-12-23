@@ -661,9 +661,9 @@ function CollegeCalendar({
           {message}
         </p>
       )}
-      <div className="two-columns section-spaced">
-        <form className="panel editor" onSubmit={(event) => void save(event)}>
-          <h3>Add an academic period</h3>
+      <section className="section-spaced" aria-labelledby="add-period-heading">
+        <h2 id="add-period-heading">Add an academic period</h2>
+        <form className="period-form" onSubmit={(event) => void save(event)}>
           <label className="field">
             Period name
             <input
@@ -673,21 +673,19 @@ function CollegeCalendar({
               placeholder="e.g. 2027–28"
             />
           </label>
-          <div className="two-columns">
-            <label className="field">
-              Starts on
-              <input type="date" name="starts" required />
-            </label>
-            <label className="field">
-              Ends on
-              <input type="date" name="ends" required />
-            </label>
-          </div>
+          <label className="field">
+            Starts on
+            <input type="date" name="starts" required />
+          </label>
+          <label className="field">
+            Ends on
+            <input type="date" name="ends" required />
+          </label>
           <button className="button primary" disabled={busy}>
-            Add academic period
+            Add period
           </button>
         </form>
-      </div>
+      </section>
     </>
   );
 }

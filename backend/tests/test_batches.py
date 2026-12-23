@@ -163,6 +163,16 @@ class BatchMoveTests(TestCase):
         self.move(batch=fourth, lab=None, acknowledged=True)
         self.assertEqual(self.now(), (fourth, "Enigma", "active"))  # the lab of the same name is kept
 
+    def test_a_later_year_cannot_be_repeated(self):
+        for batch in (self.a, self.batches[1, "A"]):
+            check = roster.check_move(self.owner, self.data(batch=batch, lab=None, status="repeat"))
+            self.assertIn(
+                f"Will be recorded as repeating Year {batch.year.number}.", check["changes"][0]["warnings"]
+            )
+        with self.assertRaisesMessage(ValidationError, "is in Year 2 and cannot repeat Year 3."):
+            self.move(batch=self.batches[3, "A"], lab=None, status="repeat", acknowledged=True)
+        self.assertEqual(self.now(), (self.a, "Enigma", "active"))
+
     def test_leave_and_return_stop_and_restart_notices(self):
         self.move(batch=None, lab=None, status="leave", acknowledged=True)
         self.assertEqual(self.now(), (self.a, "Enigma", "leave"))

@@ -1406,36 +1406,41 @@ function ClassEditor({
               <option key={kind} value={kind} />
             ))}
           </datalist>
-          {batches.map((batch) => (
-            <fieldset key={batch} className="document-groups">
-              <legend>{batch}</legend>
-              {options
-                .filter((g) => g.batch === batch)
-                .map((g) => (
-                  <label key={g.group}>
-                    <input
-                      type="checkbox"
-                      checked={has(g) || covered(g)}
-                      disabled={covered(g)}
-                      onChange={(e) =>
-                        setChosen(
-                          e.target.checked
-                            ? [
-                                ...chosen.filter(
-                                  (c) => g.group || c.batch !== g.batch,
-                                ),
-                                g,
-                              ]
-                            : chosen.filter((c) => !sameGroup(c, g)),
-                        )
-                      }
-                    />{" "}
-                    {g.group || "Whole batch"}
-                  </label>
-                ))}
-            </fieldset>
-          ))}
         </div>
+        <fieldset className="class-groups">
+          <legend>Who has this class?</legend>
+          {batches.map((batch) => (
+            <div key={batch} role="group" aria-label={batch}>
+              <strong>{batch}</strong>
+              <div>
+                {options
+                  .filter((g) => g.batch === batch)
+                  .map((g) => (
+                    <label key={g.group} className="choice">
+                      <input
+                        type="checkbox"
+                        checked={has(g) || covered(g)}
+                        disabled={covered(g)}
+                        onChange={(e) =>
+                          setChosen(
+                            e.target.checked
+                              ? [
+                                  ...chosen.filter(
+                                    (c) => g.group || c.batch !== g.batch,
+                                  ),
+                                  g,
+                                ]
+                              : chosen.filter((c) => !sameGroup(c, g)),
+                          )
+                        }
+                      />
+                      <span>{g.group || "Whole batch"}</span>
+                    </label>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </fieldset>
         {read && (
           <label className="field">
             Why does it differ from the sheet? (kept in the audit log)
@@ -1589,6 +1594,16 @@ function Publish({
               : "Nothing. These batches have no timetable on these dates."}
           </dd>
         </div>
+        <div>
+          <dt>Notifies</dt>
+          <dd>
+            {plan.notify
+              ? students(plan.notify)
+              : plan.batches.some((b) => b.changed)
+                ? "No one. The batches have no students yet."
+                : "No one. Nobody’s classes change."}
+          </dd>
+        </div>
       </dl>
       <label className="field">
         Note to students (optional)
@@ -1641,7 +1656,6 @@ function Publish({
               ? "Publish and notify"
               : "Publish"}
         </button>
-        <span className="fine-print">{told}</span>
       </div>
     </section>
   );

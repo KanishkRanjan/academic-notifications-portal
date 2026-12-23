@@ -562,6 +562,25 @@ class PortalTests(TestCase):
         self.assertFalse(recipient.inbox)
         self.assertFalse(Outbox.objects.filter(recipient=recipient).exists())
 
+    def test_always_sent_categories_cannot_be_turned_off(self):
+        parent = self.area.category
+        child = Category.objects.create(
+            name="Synthetic inherited", parent=parent, notification_rule="inherit"
+        )
+        client = Client()
+        client.force_login(self.student)
+
+        def save(**changes):
+            data = {"category_id": child.pk, "inbox": True, "email": True, **changes}
+            return client.post("/api/preferences", data, content_type="application/json").status_code
+
+        Category.objects.filter(pk=parent.pk).update(notification_rule="choice")
+        self.assertEqual(save(email=False), 200)
+        Category.objects.filter(pk=parent.pk).update(notification_rule="forced")
+        self.assertEqual([save(email=False), save(inbox=False), save()], [400, 400, 200])
+        rules = {c["id"]: c["notification_rule"] for c in client.get("/api/session").json()["categories"]}
+        self.assertEqual((rules[parent.pk], rules[child.pk]), ("forced", "forced"))
+
     def test_form_server_validation_receipt_duplicates(self):
         version = FormVersion.objects.first()
         with self.assertRaises(ValidationError):

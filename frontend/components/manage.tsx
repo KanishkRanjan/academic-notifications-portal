@@ -976,8 +976,12 @@ export function Workspace({
                     </div>
                     <div className="draft-actions">
                       {!post.upcoming && (
-                        <a className="button" href={`/?post=${post.id}`}>
-                          Read current version
+                        <a
+                          className="button"
+                          href={`/?post=${post.id}`}
+                          aria-label={`Read ${post.title}`}
+                        >
+                          Read
                         </a>
                       )}
                       {post.announcement_notice && (
@@ -992,6 +996,7 @@ export function Workspace({
                         <button
                           type="button"
                           className="button"
+                          aria-label={`Create a reminder of ${post.title}`}
                           onClick={() => {
                             updatePortalLocation(
                               `${workspacePath("general", "drafts")}?compose=new&reminder=${post.id}`,
@@ -1008,7 +1013,7 @@ export function Workspace({
                           aria-label={`Create new version of ${post.title}`}
                           onClick={() => beginRevision(post)}
                         >
-                          Create new version
+                          New version
                         </button>
                       )}
                     </div>
@@ -1059,7 +1064,12 @@ export function Workspace({
                         <h3>{r.title}</h3>
                         <p className="muted small">
                           Post {r.id} · Version {r.number} · {r.audience} ·{" "}
-                          {r.author}
+                          {r.author} ·{" "}
+                          {r.attachments.length === 0
+                            ? "No files attached"
+                            : r.attachments.length === 1
+                              ? "1 file attached"
+                              : `${r.attachments.length} files attached`}
                         </p>
                       </div>
                       <div className="draft-actions">
@@ -1152,12 +1162,7 @@ export function Workspace({
                               }}
                             />
                             <span className="attachment-feedback" role="status">
-                              {attachmentMessage ??
-                                (r.attachments.length === 0
-                                  ? "No files attached"
-                                  : r.attachments.length === 1
-                                    ? "1 file attached"
-                                    : `${r.attachments.length} files attached`)}
+                              {attachmentMessage}
                             </span>
                           </div>
                         )}
@@ -1285,7 +1290,7 @@ export function Workspace({
                     </div>
                     <div className="draft-actions">
                       <button className="button" onClick={() => build(f)}>
-                        Create next version
+                        New version
                       </button>
                       {!f.published && (
                         <button
@@ -1384,7 +1389,9 @@ export function Preferences({
           <span>Email</span>
         </div>
         {session.categories.map((cat) => {
-          const pref = preferences.find((p) => p.category_id === cat.id) ?? {
+          const always = cat.notification_rule === "forced";
+          const pref = (!always &&
+            preferences.find((p) => p.category_id === cat.id)) || {
             inbox: true,
             email: true,
           };
@@ -1392,7 +1399,7 @@ export function Preferences({
             <div className="preference-row" key={cat.id}>
               <div>
                 <strong>{cat.name}</strong>
-                {cat.notification_rule === "forced" && (
+                {always && (
                   <small className="muted">
                     Always sent to your inbox and email
                   </small>
@@ -1404,6 +1411,7 @@ export function Preferences({
                     aria-label={`${cat.name} ${key}`}
                     type="checkbox"
                     checked={pref[key]}
+                    disabled={always}
                     onChange={(e) => void update(cat.id, key, e.target.checked)}
                   />
                 </label>

@@ -45,7 +45,6 @@ import {
   usePortalTab,
 } from "../lib/portal-location";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
-import { Picker, singleValue, type PickerNode } from "./picker";
 
 type Outcome = NonNullable<BatchStudent["status"]>;
 
@@ -56,6 +55,84 @@ const statusBadge: Partial<Record<Outcome, string>> = {
   withdraw: "Withdrawn",
   graduate: "Graduated",
 };
+
+/** What the Move form can change. Each choice asks only for what it needs. */
+type MoveKind = "batch" | "lab" | "year" | "join" | Exclude<Outcome, "active">;
+
+/**
+ * The changes open to these students, each with the years it can lead to. When a plan for next
+ * year is changed, the students and batches are next year's.
+ */
+function moveChoices(
+  students: BatchStudent[],
+  batches: BatchDirectory["batches"],
+  planned: boolean,
+) {
+  const years = [...new Set(batches.map((item) => item.year))].sort(
+    (a, b) => a - b,
+  );
+  const away = students.some(
+    (student) =>
+      student.status &&
+      student.status !== "active" &&
+      student.status !== "repeat",
+  );
+  const places = new Set(students.map((student) => student.batch_id));
+  const home =
+    places.size === 1 && !away
+      ? batches.find((item) => places.has(item.id))
+      : undefined;
+  const shown = home
+    ? [home.year]
+    : [...new Set(students.map((student) => student.year))];
+  const year = shown.length === 1 ? shown[0] : null;
+  const one = students.length === 1;
+  const others = years.filter((item) => item !== year);
+  const kinds: { value: MoveKind; label: string; years: number[] }[] = [];
+  if (away || year === null)
+    kinds.push({
+      value: "join",
+      label: away
+        ? "Return to study"
+        : students.some((student) => student.year === null)
+          ? "Add to a batch"
+          : "Change batch",
+      years,
+    });
+  else {
+    if (batches.some((item) => item.year === year && item.id !== home?.id))
+      kinds.push({ value: "batch", label: "Change batch", years: [year] });
+    if (
+      home?.labs.some((lab) =>
+        students.some((student) => student.lab_id !== lab.id),
+      )
+    )
+      kinds.push({ value: "lab", label: "Change lab group", years: [year] });
+    if (one && others.length)
+      kinds.push({ value: "year", label: "Change year", years: others });
+    // Someone planned into Year 3 is in Year 2 now, so that is the latest year to repeat.
+    const repeats = years.filter((item) =>
+      planned ? item < year : item <= year,
+    );
+    if (one && repeats.length && students[0].status !== "repeat")
+      kinds.push({ value: "repeat", label: "Repeat a year", years: repeats });
+  }
+  if (one && students[0].batch_id)
+    kinds.push(
+      ...exits
+        .filter((item) => item.value !== students[0].status)
+        .map((item) => ({ ...item, years: [] })),
+    );
+  return { kinds, home, year };
+}
+
+const exits: { value: Exclude<Outcome, "active" | "repeat">; label: string }[] =
+  [
+    { value: "leave", label: "Put on leave" },
+    { value: "defer", label: "Defer" },
+    { value: "withdraw", label: "Record as withdrawn" },
+    { value: "graduate", label: "Record as graduated" },
+  ];
 
 const outcomes: { value: Outcome; label: string }[] = [
   { value: "active", label: "Move to a batch or lab group" },
@@ -429,7 +506,7 @@ function BatchStudents({
                     {item.labs.length > 0 && (
                       <span>
                         {item.labs
-                          .map((lab) => `${lab.name} ${lab.students}`)
+                          .map((lab) => `${lab.name}\u00a0${lab.students}`)
                           .join(" · ")}
                       </span>
                     )}
@@ -650,8 +727,14 @@ function MoveDialog({
   moved: (message: string) => Promise<void>;
 }) {
   const heading = useId();
-  const [status, setStatus] = useState<Outcome>("active");
-  const [batchId, setBatchId] = useState(0);
+  const {
+    kinds,
+    home,
+    year: ownYear,
+  } = moveChoices(students, batches, !!planned);
+  const [kind, setKind] = useState<MoveKind>(kinds[0]?.value ?? "join");
+  const [yearChoice, setYearChoice] = useState(0);
+  const [batchChoice, setBatchChoice] = useState(0);
   const [labId, setLabId] = useState(0);
   const [starts, setStarts] = useState("");
   const [reason, setReason] = useState("");
@@ -667,17 +750,70 @@ function MoveDialog({
     if (confirming) back.current?.focus();
   }, [confirming]);
 
-  const studying = status === "active" || status === "repeat";
-  const batch = batches.find((item) => item.id === batchId);
+  // Another batch or lab group in the same year does not end a repeated year.
+  const repeating = students.every((student) => student.status === "repeat");
+  const status: Outcome =
+    kind === "batch" || kind === "lab"
+      ? repeating
+        ? "repeat"
+        : "active"
+      : kind === "year" || kind === "join"
+        ? "active"
+        : kind;
+  const offered = kinds.find((item) => item.value === kind)?.years ?? [];
+  const studying = offered.length > 0;
+  // The year is known when only one fits, or when it is the one they are in.
+  const year =
+    yearChoice ||
+    (offered.length === 1
+      ? offered[0]
+      : kind === "repeat"
+        ? Math.max(...offered)
+        : ownYear && offered.includes(ownYear)
+          ? ownYear
+          : 0);
+  const destinations = batches.filter(
+    (item) => item.year === year && !(kind === "batch" && item.id === home?.id),
+  );
+  const batch = !studying
+    ? undefined
+    : kind === "lab"
+      ? home
+      : (destinations.find((item) => item.id === batchChoice) ??
+        (kind === "repeat"
+          ? destinations.find((item) => item.id === home?.id)
+          : undefined) ??
+        (destinations.length === 1 ? destinations[0] : undefined));
+  const labNames = new Set(students.map((student) => student.lab));
+  const sameLab = labNames.size === 1 ? students[0].lab : null;
+  // Everyone keeps a lab group of the same name; without one, staff must choose.
+  const keepsLab =
+    kind !== "lab" &&
+    !!batch &&
+    students.every((student) =>
+      batch.labs.some(
+        (lab) => lab.name.toLowerCase() === student.lab?.toLowerCase(),
+      ),
+    );
+  const labs = (batch?.labs ?? []).filter(
+    (lab) =>
+      !(keepsLab || kind === "lab") ||
+      lab.name.toLowerCase() !== sameLab?.toLowerCase(),
+  );
+  const needsLab =
+    kind === "lab" ||
+    (!keepsLab &&
+      labs.length > 0 &&
+      students.some((s) => s.year === null || s.year === batch?.year));
   const choice = {
     students: students.map((student) => student.id),
     status,
-    batch: studying ? batchId || null : null,
-    lab: studying ? labId || null : null,
+    batch: batch?.id ?? null,
+    lab: labId || null,
     starts: starts && !planned ? new Date(starts).toISOString() : null,
     planned: !!planned,
   };
-  const ready = !studying || !!batchId;
+  const ready = !studying || (!!batch && (!needsLab || !!labId));
   const key = JSON.stringify(choice);
 
   useEffect(() => {
@@ -699,25 +835,6 @@ function MoveDialog({
   const serious = !!result?.needs_confirmation;
   const who =
     students.length === 1 ? students[0].name : people(students.length);
-  const options = (year: number): PickerNode[] =>
-    batches
-      .filter((item) => item.year === year)
-      .map((item) => ({
-        value: String(item.id),
-        label: `Batch ${item.name}`,
-        summary: `Year ${year} · Batch ${item.name}`,
-        hint: sized(item.students, item.capacity),
-      }));
-  // Batches in the students' own year come first; changing year is a deliberate extra step.
-  const own = new Set(students.map((student) => student.year));
-  const ownYear = own.size === 1 ? students[0].year : null;
-  const others = [...new Set(batches.map((item) => item.year))]
-    .filter((year) => year !== ownYear)
-    .map((year) => ({ label: `Year ${year}`, children: options(year) }));
-  const nodes = ownYear
-    ? [...options(ownYear), { label: "Another year", children: others }]
-    : others;
-
   async function submit() {
     if (!result) return;
     if (serious && !confirming) {
@@ -794,50 +911,101 @@ function MoveDialog({
             <label className="field">
               What is changing?
               <select
-                value={status}
+                value={kind}
                 onChange={(event) => {
-                  const next = outcomes.find(
+                  const next = kinds.find(
                     (item) => item.value === event.target.value,
                   );
-                  if (next) setStatus(next.value);
+                  if (!next) return;
+                  setKind(next.value);
+                  setYearChoice(0);
+                  setBatchChoice(0);
+                  setLabId(0);
                 }}
               >
-                {outcomes.map((item) => (
+                {kinds.map((item) => (
                   <option key={item.value} value={item.value}>
                     {item.label}
                   </option>
                 ))}
               </select>
             </label>
-            {studying && (
-              <>
-                <Picker
-                  label="New batch"
-                  placeholder="Choose a batch"
-                  nodes={nodes}
-                  selected={singleValue(batchId)}
-                  onChange={([id]) => {
-                    setBatchId(Number(id));
+            {students.length > 1 && (
+              <p className="muted small">
+                To change a year or put someone on leave, choose one student.
+              </p>
+            )}
+            {(offered.length > 1 || kind === "year" || kind === "repeat") && (
+              <label className="field">
+                {kind === "repeat"
+                  ? "Year to repeat"
+                  : kind === "year"
+                    ? "New year"
+                    : "Year"}
+                <select
+                  value={year}
+                  onChange={(event) => {
+                    setYearChoice(Number(event.target.value));
+                    setBatchChoice(0);
                     setLabId(0);
                   }}
-                />
-                {!!batch?.labs.length && (
-                  <label className="field">
-                    Lab group
-                    <select
-                      value={labId}
-                      onChange={(event) => setLabId(Number(event.target.value))}
-                    >
-                      <option value={0}>Same lab name, if there is one</option>
-                      {batch.labs.map((lab) => (
-                        <option key={lab.id} value={lab.id}>
-                          {lab.name} ({people(lab.students)})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </>
+                >
+                  {!year && <option value={0}>Choose a year</option>}
+                  {offered.map((item) => (
+                    <option key={item} value={item}>
+                      Year {item}
+                      {item === ownYear && !planned ? ", now" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {studying && kind !== "lab" && !!year && (
+              <label className="field">
+                {kind === "repeat" ? "Batch" : "New batch"}
+                <select
+                  value={batch?.id ?? 0}
+                  onChange={(event) => {
+                    setBatchChoice(Number(event.target.value));
+                    setLabId(0);
+                  }}
+                >
+                  {!batch && <option value={0}>Choose a batch</option>}
+                  {destinations.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      Batch {item.name}
+                      {item.id === home?.id && !planned ? ", now" : ""} (
+                      {sized(item.students, item.capacity)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {!!batch?.labs.length && (
+              <label className="field">
+                {kind === "lab"
+                  ? `New lab group in Batch ${batch.name}`
+                  : "Lab group"}
+                <select
+                  value={labId}
+                  onChange={(event) => setLabId(Number(event.target.value))}
+                >
+                  <option value={0}>
+                    {needsLab
+                      ? "Choose a lab group"
+                      : keepsLab
+                        ? sameLab
+                          ? `Keep ${sameLab}`
+                          : "Everyone keeps their lab group"
+                        : "Same lab name, if there is one"}
+                  </option>
+                  {labs.map((lab) => (
+                    <option key={lab.id} value={lab.id}>
+                      {lab.name} ({people(lab.students)})
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
             {!planned && (
               <label className="field">
@@ -869,6 +1037,10 @@ function MoveDialog({
                     named={students.length > 1}
                   />
                 ))}
+                {students.length === 1 &&
+                  result.changes[0].warnings.map((warning) => (
+                    <p key={warning}>{warning}</p>
+                  ))}
                 {result.notes.map((note) => (
                   <p key={note} className="over-size">
                     {note} You can still move them.

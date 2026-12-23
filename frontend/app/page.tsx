@@ -1511,45 +1511,60 @@ function PostDetail({
           <ArrowLeft size={17} aria-hidden="true" />
           Back to updates
         </button>
-        <button
-          type="button"
-          className="text-button detail-history-toggle"
-          aria-expanded={showHistory}
-          aria-controls="post-version-history"
-          onClick={() => setShowHistory((visible) => !visible)}
-        >
-          <History size={17} aria-hidden="true" />
-          {showHistory ? "Hide" : "View"} version history ({post.history.length}
-          )
-        </button>
+        {post.history.length > 1 && (
+          <button
+            type="button"
+            className="text-button detail-history-toggle"
+            aria-expanded={showHistory}
+            aria-controls="post-version-history"
+            onClick={() => setShowHistory((visible) => !visible)}
+          >
+            <History size={17} aria-hidden="true" />
+            {showHistory ? "Hide" : "View"} version history (
+            {post.history.length})
+          </button>
+        )}
       </div>
-      <div
+      <section
         id="post-version-history"
-        className="history-list"
+        className="panel version-list"
+        aria-label="Version history"
         hidden={!showHistory}
       >
-        {showHistory &&
-          post.history.map((version) => (
-            <button
-              type="button"
-              key={version.id}
-              onClick={() => history(version.id)}
-            >
-              <span className="history-dot" />
-              <div>
-                <strong>
-                  Version {version.number}
-                  {version.id === post.current_revision ? " · Current" : ""}
-                </strong>
-                <p>{version.summary}</p>
-                <small>
-                  {dateLabel(version.effective_at)} · {version.author}
-                </small>
-              </div>
-              <ChevronRight size={17} aria-hidden="true" />
-            </button>
-          ))}
-      </div>
+        <ol>
+          {post.history.map((version) => {
+            const reading = version.id === post.revision_id;
+            return (
+              <li key={version.id} aria-current={reading || undefined}>
+                <div>
+                  <p className="version-name">
+                    <strong>Version {version.number}</strong>
+                    {version.id === post.current_revision && (
+                      <span className="badge green">Current</span>
+                    )}
+                  </p>
+                  <p>{version.summary}</p>
+                  <small>
+                    {dateLabel(version.effective_at)} · {version.author}
+                  </small>
+                </div>
+                {reading ? (
+                  <span className="muted small">You’re reading this</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="button"
+                    aria-label={`Read version ${version.number}`}
+                    onClick={() => history(version.id)}
+                  >
+                    Read
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
       {edit && (
         <button type="button" className="button version-edit" onClick={edit}>
           <Plus size={16} />
