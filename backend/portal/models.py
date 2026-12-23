@@ -434,7 +434,7 @@ class Revision(models.Model):
     summary = models.CharField(max_length=500)
     # Policies only: one line that says what the policy is about, shown under its title in lists.
     description = models.CharField(max_length=140, blank=True)
-    # Announcements and subject updates only. Without a choice, a post uses the icon of its kind.
+    # Announcements, subject updates and exam notices only. Without a choice, a post uses the icon of its kind.
     icon = models.CharField(max_length=20, choices=Icon.choices, blank=True)
     state = models.CharField(
         max_length=12, choices=[(x, x) for x in ["draft", "review", "approved", "published"]], default="draft"

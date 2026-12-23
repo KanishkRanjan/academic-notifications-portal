@@ -31,6 +31,8 @@ Other patterns:
 
 - **Categories to browse:** flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
 - **Settings:** one row per setting with one clear choice. What cannot be changed goes in a note, not in a locked control. See `/preferences`.
+- **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
+- **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.
 - **Sign in needed:** a drawing, what the page is for, and **Sign in**. See `components/signed-out.tsx`.
 - **Drawings:** a flat coloured shape behind black outlines, through `Drawing`. Decoration only, so screen readers skip them.
 
@@ -105,6 +107,7 @@ Only the variables. Brown means late or required, red means an error or somethin
 
 - Add a text size, weight, breakpoint or colour that is not listed here.
 - Use the browser's own file button, checkbox or radio button, or a raw `toLocaleString()` date.
+- Round the corners of something that touches the edges of the screen.
 - Put a pale square or circle behind an icon.
 - Put a small capital line above a heading, a panel inside a panel, or a coloured bar down one side of a box.
 - Crowd everything to the left while the right side stays empty. Rows use the full width.

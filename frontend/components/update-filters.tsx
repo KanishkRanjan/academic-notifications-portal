@@ -21,9 +21,6 @@ const sortOptions = [
 export const listsByDay = (kind: string) =>
   kind === "general" || kind === "subject";
 
-// Exams have no categories.
-const filtersCategories = (kind: string) => kind !== "exam";
-
 function readFilters(params: URLSearchParams, kind: string) {
   return {
     query: params.get("q") ?? "",
@@ -31,7 +28,7 @@ function readFilters(params: URLSearchParams, kind: string) {
     type: params.get("type") ?? "",
     from: params.get("from") ?? "",
     to: params.get("to") ?? "",
-    topics: filtersCategories(kind) ? params.getAll("topic") : [],
+    topics: params.getAll("topic"),
     exclude: params.get("tag-mode") === "exclude",
     sort:
       sortOptions.find(({ value }) => value === params.get("sort"))?.value ??
@@ -331,7 +328,7 @@ export function UpdateFilters({
               </label>
             </div>
           </fieldset>
-          {filtersCategories(kind) && topics.length > 0 && (
+          {topics.length > 0 && (
             <fieldset className="update-filter-fields">
               <legend>Categories</legend>
               <div className="category-filter-mode">

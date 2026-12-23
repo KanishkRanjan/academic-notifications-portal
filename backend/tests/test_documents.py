@@ -434,6 +434,21 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(documents.my_seats(users[0])[0]["position"], expected[1]["position"])
         self.assertEqual(len(documents.my_seats(users[0])), 1)  # the replaced plan no longer shows
 
+    def test_the_schedule_holds_only_the_readers_own_seat(self):
+        document, expected, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        client = Client()
+
+        def seats(user):
+            client.force_login(user)
+            return client.get("/api/my-schedule").json()["seats"]
+
+        for person, user in zip(expected[:2], users[:2], strict=True):
+            self.assertEqual(
+                [(s["exam"], s["position"]) for s in seats(user)], [(document.title, person["position"])]
+            )
+        self.assertEqual(seats(self.owner), [])  # staff who can read the whole plan have no seat in it
+
     def test_permissions_and_private_paths(self):
         document, _, users = self.seating_ready()
         with self.assertRaises(PermissionDenied):

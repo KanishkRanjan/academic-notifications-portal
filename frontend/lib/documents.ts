@@ -304,11 +304,12 @@ export const WEEKDAYS = [
 export const ZONE = "Asia/Kolkata";
 
 /** Calendar dates in the college's time zone, as YYYY-MM-DD. */
-export function collegeToday() {
+export function collegeDate(value: string | Date) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: ZONE }).format(
-    new Date(),
+    new Date(value),
   );
 }
+export const collegeToday = () => collegeDate(new Date());
 export function addDays(date: string, days: number) {
   const value = new Date(`${date}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);

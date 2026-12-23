@@ -232,7 +232,9 @@ class PortalTests(TestCase):
 
         for wrong in ["rocket", ["library"], {"library": 1}, 7]:
             self.assertEqual(save(icon=wrong).status_code, 400, wrong)
-        self.assertEqual(save(kind="exam", icon="library").status_code, 400)
+        self.assertEqual(save(kind="policy", icon="library").status_code, 400)
+        notice = save(kind="exam", icon="library").json()
+        self.assertEqual(Revision.objects.get(pk=notice["revision_id"]).icon, "library")
         self.assertEqual(save(kind="subject", icon="rocket").status_code, 400)
 
         chosen, plain = save(icon="library").json(), save().json()
