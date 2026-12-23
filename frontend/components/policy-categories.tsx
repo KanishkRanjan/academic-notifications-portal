@@ -1,19 +1,11 @@
 import type { MouseEvent } from "react";
 import type { Session } from "../lib/api";
 import { ChevronRight } from "lucide-react";
+import { Drawing } from "./drawing";
 
 function CategoryArt({ id }: { id: string }) {
   return (
-    <svg
-      viewBox="0 0 240 124"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-      stroke="#20232b"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <Drawing viewBox="0 0 240 124">
       {id === "attendance" ? (
         <>
           <path
@@ -84,7 +76,7 @@ function CategoryArt({ id }: { id: string }) {
           <path d="M62 58h10m-5-5v10m108 15h11m-6-6v12" />
         </>
       )}
-    </svg>
+    </Drawing>
   );
 }
 
