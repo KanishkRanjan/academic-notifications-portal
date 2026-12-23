@@ -957,6 +957,40 @@ class PortalTests(TestCase):
             )
             self.assertIs(row["eligible"], eligible)
 
+    def test_a_form_says_what_it_is_for_and_when_it_was_posted(self):
+        version = FormVersion.objects.first()
+        c = self.client_for(self.owner)
+        payload = {
+            "form_id": version.form_id,
+            "title": "Progress check",
+            "description": " Tell us how far you are. ",
+            "icon": "computer",
+            "schema": version.schema,
+            "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+        }
+
+        def save(**change):
+            return c.post("/api/forms", {**payload, **change}, content_type="application/json")
+
+        for wrong in [{"icon": "rocket"}, {"description": "x" * 501}, {"description": 5}]:
+            self.assertEqual(save(**wrong).status_code, 400)
+        made = save().json()["version_id"]
+        self.assertIsNone(FormVersion.objects.get(pk=made).published_at)
+        before = timezone.now()
+        c.post(f"/api/forms/{made}/publish", {}, content_type="application/json")
+        posted = FormVersion.objects.get(pk=made).published_at
+        self.assertGreaterEqual(posted, before)
+        # Publishing again changes nothing.
+        c.post(f"/api/forms/{made}/publish", {}, content_type="application/json")
+        rows = self.client_for(self.student).get("/api/forms").json()
+        row = next(f for f in rows if f["version_id"] == made)
+        self.assertEqual(
+            (row["description"], row["icon"], row["author"], row["published_at"]),
+            ("Tell us how far you are.", "computer", version.form.author.get_full_name(), posted.isoformat()),
+        )
+        plain = save(icon=None, description="").json()["version_id"]
+        self.assertEqual(FormVersion.objects.get(pk=plain).icon, "form")
+
     def test_private_response_upload_never_becomes_public(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from portal.files import store

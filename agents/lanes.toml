@@ -134,6 +134,8 @@ owns = [
   "backend/tests/test_post_requests.py",
   "backend/tests/test_overview.py",
   "frontend/components/forms.tsx",
+  "frontend/components/form-list.tsx",
+  "frontend/components/form-page.tsx",
   "frontend/components/interaction.tsx",
   "frontend/components/reporting.tsx",
   "frontend/components/reports/**",

@@ -1,6 +1,11 @@
-import type { ReactNode } from "react";
-import { Check, Clock } from "lucide-react";
-import { dateLabel, POST_KINDS, type Post } from "../lib/api";
+import { Fragment, type ReactNode } from "react";
+import { Check, Clock, Search } from "lucide-react";
+import {
+  dateLabel,
+  POST_KINDS,
+  type Post,
+  type PostIconName,
+} from "../lib/api";
 import { plainClick, updatePortalParams } from "../lib/portal-location";
 import { portalPaths } from "../lib/content-navigation";
 import { moment } from "../lib/reports";
@@ -95,6 +100,42 @@ export function Due({ at, closes }: { at: string; closes?: boolean }) {
   );
 }
 
+/** The most urgent item large, then up to two more as rows, with "See all" when there are others. */
+export function Waiting({
+  first,
+  rest,
+}: {
+  first: ReactNode;
+  rest: ReactNode[];
+}) {
+  const more = rest.length >= SHOWN;
+  return (
+    <section className="first-list" aria-label="Needs your response">
+      {first}
+      {rest.length > 0 && (
+        <div>
+          <div className="first-more">
+            <h2>{more ? "Then these" : restTitle(rest.length)}</h2>
+            {more && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  updatePortalParams({ type: "todo" });
+                  window.scrollTo(0, 0);
+                }}
+              >
+                See all {rest.length + 1}
+              </button>
+            )}
+          </div>
+          {rest.slice(0, SHOWN - 1)}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /**
  * What this student still has to answer, soonest first: the first one large, then up to two rows.
  * With `all` it is every one of them, as rows like the page's own list. Policies take their
@@ -130,61 +171,109 @@ export function NeedsResponse({
       </section>
     );
   const [first, ...rest] = posts;
-  const more = posts.length > SHOWN;
   const shown = look?.(first);
   const about = (post: Post) => look?.(post).name || subjectNames(post);
   const due = (post: Post) =>
     post.due ? <Due at={post.due} /> : <span>No deadline</span>;
   return (
-    <section className="first-list" aria-label="Needs your response">
-      <FirstItem
-        art={shown?.art ?? <PostArt name={first.icon} />}
-        tile={shown?.tile ?? postTile(first.icon)}
-        label={rest.length ? "Respond to this first" : "Needs your response"}
-        title={first.title}
-        detail={
-          look ? first.description || opening(first.body) : excerpt(first)
-        }
-        facts={
-          <>
-            {about(first) && <span>{about(first)}</span>}
-            {due(first)}
-          </>
-        }
-        action={nextStep(first)}
-        href={hrefOf(first, !!look)}
-        open={() => open(first)}
-      />
-      {rest.length > 0 && (
-        <div>
-          <div className="first-more">
-            <h2>{more ? "Then these" : restTitle(rest.length)}</h2>
-            {more && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  updatePortalParams({ type: "todo" });
-                  window.scrollTo(0, 0);
-                }}
-              >
-                See all {posts.length}
-              </button>
-            )}
-          </div>
-          {rest.slice(0, SHOWN - 1).map((post) => (
-            <PlainRow
-              key={post.revision_id}
-              title={post.title}
-              detail={about(post) || nextStep(post)}
-              state={due(post)}
-              href={hrefOf(post, !!look)}
-              open={() => open(post)}
-            />
-          ))}
+    <Waiting
+      first={
+        <FirstItem
+          art={shown?.art ?? <PostArt name={first.icon} />}
+          tile={shown?.tile ?? postTile(first.icon)}
+          label={rest.length ? "Respond to this first" : "Needs your response"}
+          title={first.title}
+          detail={
+            look ? first.description || opening(first.body) : excerpt(first)
+          }
+          facts={
+            <>
+              {about(first) && <span>{about(first)}</span>}
+              {due(first)}
+            </>
+          }
+          action={nextStep(first)}
+          href={hrefOf(first, !!look)}
+          open={() => open(first)}
+        />
+      }
+      rest={rest.map((post) => (
+        <PlainRow
+          key={post.revision_id}
+          title={post.title}
+          detail={about(post) || nextStep(post)}
+          state={due(post)}
+          href={hrefOf(post, !!look)}
+          open={() => open(post)}
+        />
+      ))}
+    />
+  );
+}
+
+/** The buttons beside the heading of a list. Two of them, "All" and one more, would change nothing. */
+export function KindButtons({
+  kinds,
+  selected,
+}: {
+  kinds: { type: string; label: string }[];
+  selected: string;
+}) {
+  if (kinds.length < 3) return null;
+  return (
+    <div className="announcement-kinds" role="group" aria-label="Show">
+      {kinds.map(({ type, label }) => (
+        <button
+          key={type}
+          type="button"
+          aria-pressed={selected === type}
+          onClick={() => updatePortalParams({ type: type || null })}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Rows under the day they were posted, or one plain list when they are sorted another way. */
+export function DayList<T>({
+  items,
+  byDay,
+  posted,
+  row,
+  nothing,
+  className = "",
+}: {
+  items: T[];
+  byDay: boolean;
+  posted: (item: T) => string;
+  row: (item: T) => ReactNode;
+  /** What this page lists, for when a search finds none of it. */
+  nothing: string;
+  className?: string;
+}) {
+  return (
+    <div className={`announcement-list${className}`}>
+      {items.map((item, index) => {
+        const day = dateLabel(posted(item));
+        const newDay =
+          byDay && (!index || day !== dateLabel(posted(items[index - 1])));
+        return (
+          <Fragment key={index}>
+            {newDay && <h3 className="notice-day">{dayName(posted(item))}</h3>}
+            {row(item)}
+          </Fragment>
+        );
+      })}
+      {!items.length && (
+        <div className="empty">
+          <Search size={28} aria-hidden="true" />
+          <h3>No {nothing} found</h3>
+          <p>Change the search or clear a filter to see more {nothing}.</p>
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -200,20 +289,54 @@ export function AnnouncementKinds({
     ({ type }) =>
       !type || type === selected || posts.some((post) => post.kind === type),
   );
-  if (kinds.length < 3) return null;
+  return <KindButtons kinds={kinds} selected={selected} />;
+}
+
+/** One line of a list: the icon, the title with a line about it, and what matters most on the right. */
+export function ListRow({
+  id,
+  className = "",
+  icon,
+  posted,
+  title,
+  href,
+  open,
+  excerpt,
+  details,
+  status,
+}: {
+  id?: string;
+  className?: string;
+  icon: PostIconName;
+  posted: string;
+  title: string;
+  href: string;
+  open: () => void;
+  excerpt: string;
+  details: ReactNode[];
+  status: ReactNode;
+}) {
   return (
-    <div className="announcement-kinds" role="group" aria-label="Show">
-      {kinds.map(({ type, label }) => (
-        <button
-          key={type}
-          type="button"
-          aria-pressed={selected === type}
-          onClick={() => updatePortalParams({ type: type || null })}
+    <article id={id} className={`announcement-row${className}`}>
+      <PostIcon name={icon} />
+      <time className="announcement-when phone-only" dateTime={posted}>
+        {dayName(posted, "short")}
+      </time>
+      <div className="announcement-copy">
+        <a
+          className="post-title"
+          href={href}
+          onClick={(event) => plainClick(event, open)}
         >
-          {label}
-        </button>
-      ))}
-    </div>
+          {title}
+        </a>
+        <p className="announcement-excerpt">{excerpt}</p>
+        {details.length > 0 && (
+          <p className="announcement-details">{details}</p>
+        )}
+      </div>
+      <div className="announcement-status">{status}</div>
+    </article>
   );
 }
 
@@ -268,47 +391,38 @@ export function AnnouncementRow({
     )),
   ].filter(Boolean);
   return (
-    <article
+    <ListRow
       id={`notice-${post.revision_id}`}
-      className={`announcement-row${subject ? " with-subject" : ""}${onExams ? " with-date" : ""}${highlighted ? " highlighted" : ""}`}
-    >
-      <PostIcon name={post.icon} />
-      <time className="announcement-when phone-only" dateTime={posted}>
-        {dayName(posted, "short")}
-      </time>
-      <div className="announcement-copy">
-        <a
-          className="post-title"
-          href={onExams ? `${portalPaths.exam}?post=${post.id}` : hrefOf(post)}
-          onClick={(event) => plainClick(event, open)}
-        >
-          {post.title}
-        </a>
-        <p className="announcement-excerpt">{excerpt(post)}</p>
-        {details.length > 0 && (
-          <p className="announcement-details">{details}</p>
-        )}
-      </div>
-      <div className="announcement-status">
-        {subject && <span>{subject}</span>}
-        {done ? (
-          <span className="ack-done">
-            <Check size={15} aria-hidden="true" /> Done
-          </span>
-        ) : showDue ? (
-          <Due at={due!} />
-        ) : asks ? (
-          <span className="ack-pending">Needs a response</span>
-        ) : onExams ? (
-          <time dateTime={posted}>{dayName(posted, "date")}</time>
-        ) : (
-          !subject && (
-            <span className={collegeWide ? "wide-only" : ""}>
-              {post.audience}
+      className={`${subject ? " with-subject" : ""}${onExams ? " with-date" : ""}${highlighted ? " highlighted" : ""}`}
+      icon={post.icon}
+      posted={posted}
+      title={post.title}
+      href={onExams ? `${portalPaths.exam}?post=${post.id}` : hrefOf(post)}
+      open={open}
+      excerpt={excerpt(post)}
+      details={details}
+      status={
+        <>
+          {subject && <span>{subject}</span>}
+          {done ? (
+            <span className="ack-done">
+              <Check size={15} aria-hidden="true" /> Done
             </span>
-          )
-        )}
-      </div>
-    </article>
+          ) : showDue ? (
+            <Due at={due!} />
+          ) : asks ? (
+            <span className="ack-pending">Needs a response</span>
+          ) : onExams ? (
+            <time dateTime={posted}>{dayName(posted, "date")}</time>
+          ) : (
+            !subject && (
+              <span className={collegeWide ? "wide-only" : ""}>
+                {post.audience}
+              </span>
+            )
+          )}
+        </>
+      }
+    />
   );
 }

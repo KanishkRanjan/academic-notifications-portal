@@ -1,5 +1,5 @@
 "use client";
-import { useId, useState } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { z } from "zod";
 import {
   Plus,
@@ -10,7 +10,6 @@ import {
   Save,
   Type,
   ListChecks,
-  Check,
   AlignLeft,
   CalendarDays,
   CircleDot,
@@ -28,16 +27,15 @@ import {
 import {
   type Field,
   type PortalForm,
+  type PostIconName,
   type Session,
   api,
-  dateLabel,
 } from "../lib/api";
 
 import { AudiencePicker } from "./audience-picker";
 import { PageHeading } from "./interaction";
 import { ResponseUpload } from "./uploads";
-import { moment } from "../lib/reports";
-import { useConnection } from "../lib/saved";
+import { IconField, suggestIcon } from "./post-icon";
 
 const fieldLabels: Record<Field["type"], string> = {
   text: "Short answer",
@@ -61,6 +59,27 @@ const fieldIcons = {
   checkbox: SquareCheck,
   upload: FileUp,
 } satisfies Record<Field["type"], typeof Type>;
+/** The most choices of a dropdown that are shown as buttons instead. */
+const FEW = 6;
+const chosenOf = (value: unknown) => z.array(z.string()).catch([]).parse(value);
+/** A whole number of columns that fits these words, so that the choices have the same width. */
+const columns = (options: string[]) =>
+  options.some((option) => option.length > 20)
+    ? 1
+    : options.length % 3 === 1 || options.length === 2
+      ? 2
+      : 3;
+
+/** Whether a question has an answer, the way Django sees it. */
+export const answered = (value: unknown) =>
+  !(
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    value === false ||
+    (Array.isArray(value) && !value.length)
+  );
+
 export function FormFields({
   fields,
   values,
@@ -68,6 +87,7 @@ export function FormFields({
   versionId,
   disabled = false,
   onUploadBusy,
+  missing = [],
 }: {
   fields: Field[];
   values: Record<string, unknown>;
@@ -75,236 +95,132 @@ export function FormFields({
   versionId?: number;
   disabled?: boolean;
   onUploadBusy?: (key: string, busy: boolean) => void;
+  /** Required questions that were still empty when the form was sent. */
+  missing?: string[];
 }) {
   const instance = useId();
   return (
-    <div className="fields">
-      {fields.map((field) => (
-        <div className="field" key={field.id}>
-          <span id={`${instance}-${field.id}-label`}>
-            {field.label} {field.required && <b className="required">*</b>}
-          </span>
-          {field.type === "textarea" ? (
-            <textarea
-              aria-labelledby={`${instance}-${field.id}-label`}
-              disabled={disabled}
-              value={String(values[field.id] ?? "")}
-              onChange={(e) => onChange(field.id, e.target.value)}
-            />
-          ) : field.type === "select" ? (
-            <select
-              aria-labelledby={`${instance}-${field.id}-label`}
-              disabled={disabled}
-              value={String(values[field.id] ?? "")}
-              onChange={(e) => onChange(field.id, e.target.value)}
-            >
-              <option value="">Choose an option</option>
-              {field.options?.map((o) => (
-                <option key={o}>{o}</option>
-              ))}
-            </select>
-          ) : field.type === "radio" || field.type === "multi" ? (
-            <div className="choices">
-              {field.options?.map((o) => (
-                <label className="choice" key={o}>
-                  <input
-                    disabled={disabled}
-                    type={field.type === "radio" ? "radio" : "checkbox"}
-                    name={field.id}
-                    checked={
-                      field.type === "radio"
-                        ? values[field.id] === o
-                        : z
-                            .array(z.string())
-                            .catch([])
-                            .parse(values[field.id])
-                            .includes(o)
-                    }
-                    onChange={(e) => {
-                      const previous = z
-                        .array(z.string())
-                        .catch([])
-                        .parse(values[field.id]);
-                      onChange(
-                        field.id,
-                        field.type === "radio"
-                          ? o
-                          : e.target.checked
-                            ? [...previous, o]
-                            : previous.filter((x) => x !== o),
-                      );
-                    }}
-                  />
-                  {o}
-                </label>
-              ))}
-            </div>
-          ) : field.type === "checkbox" ? (
-            <label className="choice">
-              <input
-                aria-labelledby={`${instance}-${field.id}-label`}
+    <div className="questions">
+      {fields.map((field) => {
+        const label = `${instance}-${field.id}`;
+        const empty = missing.includes(field.id);
+        const about = {
+          "aria-labelledby": label,
+          "aria-required": field.required || undefined,
+          "aria-invalid": empty || undefined,
+          "aria-describedby": empty ? `${label}-missing` : undefined,
+        };
+        const options = field.options ?? [];
+        const one =
+          field.type === "radio" ||
+          (field.type === "select" && options.length <= FEW);
+        return (
+          <div className="question" key={field.id} id={`question-${field.id}`}>
+            <p id={label} className="question-label">
+              {field.label}
+              {!field.required && <span> Optional</span>}
+            </p>
+            {one || field.type === "multi" ? (
+              <div
+                className="question-choices"
+                role={one ? "radiogroup" : "group"}
+                style={{ "--columns": columns(options) } as CSSProperties}
+                {...about}
+              >
+                {options.map((option) => (
+                  <label key={option}>
+                    <input
+                      disabled={disabled}
+                      type={one ? "radio" : "checkbox"}
+                      name={label}
+                      checked={
+                        one
+                          ? values[field.id] === option
+                          : chosenOf(values[field.id]).includes(option)
+                      }
+                      onChange={(e) => {
+                        const before = chosenOf(values[field.id]);
+                        onChange(
+                          field.id,
+                          one
+                            ? option
+                            : e.target.checked
+                              ? [...before, option]
+                              : before.filter((x) => x !== option),
+                        );
+                      }}
+                    />
+                    <span>{option}</span>
+                  </label>
+                ))}
+              </div>
+            ) : field.type === "select" ? (
+              <select
+                {...about}
                 disabled={disabled}
-                type="checkbox"
-                checked={values[field.id] === true}
-                onChange={(e) => onChange(field.id, e.target.checked)}
+                value={String(values[field.id] ?? "")}
+                onChange={(e) => onChange(field.id, e.target.value)}
+              >
+                <option value="">Choose an option</option>
+                {options.map((option) => (
+                  <option key={option}>{option}</option>
+                ))}
+              </select>
+            ) : field.type === "textarea" ? (
+              <textarea
+                {...about}
+                disabled={disabled}
+                value={String(values[field.id] ?? "")}
+                onChange={(e) => onChange(field.id, e.target.value)}
               />
-              I confirm
-            </label>
-          ) : field.type === "upload" ? (
-            <ResponseUpload
-              labelId={`${instance}-${field.id}-label`}
-              versionId={versionId}
-              value={values[field.id]}
-              disabled={disabled}
-              onChange={(value) => onChange(field.id, value)}
-              onBusyChange={(busy) => onUploadBusy?.(field.id, busy)}
-            />
-          ) : (
-            <input
-              aria-labelledby={`${instance}-${field.id}-label`}
-              disabled={disabled}
-              type={
-                field.type === "number"
-                  ? "number"
-                  : field.type === "date"
-                    ? "date"
-                    : "text"
-              }
-              value={String(values[field.id] ?? "")}
-              onChange={(e) =>
-                onChange(
-                  field.id,
-                  field.type === "number" && e.target.value !== ""
-                    ? Number(e.target.value)
-                    : e.target.value,
-                )
-              }
-            />
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-export function ResponseForm({
-  form,
-  done,
-}: {
-  form: PortalForm;
-  done: () => void;
-}) {
-  const [values, setValues] = useState<Record<string, unknown>>(
-    form.answers ?? {},
-  );
-  const [receipt, setReceipt] = useState(form.receipt);
-  const [updated, setUpdated] = useState(form.updated_at);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState<Record<string, boolean>>({});
-  const uploadingAny = Object.values(uploading).some(Boolean);
-  const closed = new Date(form.deadline) < new Date();
-  const { offline } = useConnection();
-  // A copy on this device says that it was sent, never what was answered.
-  const kept = form.submitted && !form.answers;
-  return (
-    <section className="form-response">
-      <h1>{form.title}</h1>
-      <p className="muted">
-        {form.audience} · {closed ? "Closed" : "Closes"}{" "}
-        {dateLabel(form.deadline)}
-      </p>
-      {receipt ? (
-        <div className="success">
-          <Check size={22} />
-          <div>
-            <strong>
-              {saved ? "Your changes are saved." : "Your response is recorded."}
-            </strong>
-            <p>Receipt: {receipt}</p>
-            {updated && (
-              <p>
-                {form.submitted_at && form.submitted_at !== updated
-                  ? "Last changed"
-                  : "Recorded"}{" "}
-                {moment(updated)}
+            ) : field.type === "checkbox" ? (
+              <div className="question-choices">
+                <label>
+                  <input
+                    {...about}
+                    disabled={disabled}
+                    type="checkbox"
+                    checked={values[field.id] === true}
+                    onChange={(e) => onChange(field.id, e.target.checked)}
+                  />
+                  <span>I confirm</span>
+                </label>
+              </div>
+            ) : field.type === "upload" ? (
+              <ResponseUpload
+                labelId={label}
+                versionId={versionId}
+                value={values[field.id]}
+                disabled={disabled}
+                onChange={(value) => onChange(field.id, value)}
+                onBusyChange={(busy) => onUploadBusy?.(field.id, busy)}
+              />
+            ) : (
+              <input
+                {...about}
+                disabled={disabled}
+                type={field.type === "text" ? "text" : field.type}
+                step={field.type === "number" ? "any" : undefined}
+                value={String(values[field.id] ?? "")}
+                onChange={(e) =>
+                  onChange(
+                    field.id,
+                    field.type === "number" && e.target.value !== ""
+                      ? Number(e.target.value)
+                      : e.target.value,
+                  )
+                }
+              />
+            )}
+            {empty && (
+              <p id={`${label}-missing`} className="question-missing">
+                Answer this question to send the form.
               </p>
             )}
           </div>
-        </div>
-      ) : null}
-      {receipt && form.editable && !closed && (
-        <p className="muted">
-          You can change your answers until {moment(form.deadline)}. Staff see
-          only your latest answers.
-        </p>
-      )}
-      {kept && form.editable ? (
-        <p className="muted">Your answers show when you’re back online.</p>
-      ) : !receipt || form.editable ? (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            setError("");
-            setSaved(false);
-            try {
-              const result = await api(
-                `forms/${form.version_id}/submit`,
-                z.object({ receipt: z.string(), updated_at: z.string() }),
-                { answers: values },
-              );
-              setSaved(Boolean(receipt));
-              setReceipt(result.receipt);
-              setUpdated(result.updated_at);
-              done();
-            } catch (err) {
-              setError(
-                err instanceof Error ? err.message : "Submission failed.",
-              );
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <FormFields
-            fields={form.schema.fields}
-            values={values}
-            versionId={form.version_id}
-            disabled={closed || busy}
-            onUploadBusy={(key, pending) =>
-              setUploading((current) => ({ ...current, [key]: pending }))
-            }
-            onChange={(key, value) =>
-              setValues((v) => ({ ...v, [key]: value }))
-            }
-          />
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          <button
-            disabled={busy || closed || uploadingAny || offline}
-            className="button primary"
-          >
-            {closed
-              ? "Form closed"
-              : offline
-                ? "Reconnect to submit"
-                : busy
-                  ? "Submitting…"
-                  : receipt
-                    ? "Update response"
-                    : "Submit response"}
-          </button>
-          <p className="fine-print">
-            Your response is linked to your college account and visible to
-            authorized staff.
-          </p>
-        </form>
-      ) : null}
-    </section>
+        );
+      })}
+    </div>
   );
 }
 export function FormBuilder({
@@ -317,6 +233,8 @@ export function FormBuilder({
   saved: (version: number) => void;
 }) {
   const [title, setTitle] = useState(initial?.title ?? "Untitled form");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [icon, setIcon] = useState<PostIconName | "">(initial?.icon ?? "");
   const [audience, setAudience] = useState<string[]>([]);
   const [deadline, setDeadline] = useState(
     initial ? initial.deadline.slice(0, 16) : "",
@@ -416,9 +334,27 @@ export function FormBuilder({
           Allow edits until the deadline
         </label>
       </div>
+      <div className="form-meta form-about">
+        <label className="field">
+          What this form is for (optional)
+          <textarea
+            value={description}
+            maxLength={500}
+            placeholder="One or two sentences. Students read them in the list and above the questions."
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <IconField
+          title={title}
+          value={icon}
+          fallback="form"
+          onChange={setIcon}
+        />
+      </div>
       {preview ? (
-        <div className="form-response">
+        <div className="form-preview">
           <h2>{title}</h2>
+          {description && <p>{description}</p>}
           <FormFields
             fields={fields}
             values={values}
@@ -568,6 +504,8 @@ export function FormBuilder({
                 z.object({ id: z.number(), version_id: z.number() }),
                 {
                   title,
+                  description,
+                  icon: icon || suggestIcon(title, "form"),
                   schema: { fields },
                   deadline: new Date(deadline).toISOString(),
                   editable,

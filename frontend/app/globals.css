@@ -1171,7 +1171,7 @@ main {
   .post-page:has(.answer-bar) {
     margin-bottom: calc(-1 * var(--page-bottom));
   }
-  .post-text:has(.poll-choices) {
+  .post-text:has(.poll-choices, .questions) {
     padding-bottom: 16px;
   }
 }
@@ -1336,12 +1336,6 @@ main {
   min-width: 0;
   margin-bottom: 16px;
 }
-.fields {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 24px 0;
-}
 /* Help inside a label is not part of the label. */
 .field :is(.fine-print, .muted, small) {
   margin: 0;
@@ -1416,13 +1410,162 @@ main {
   font-size: var(--text-14);
   overflow-wrap: anywhere;
 }
-.form-response {
-  max-width: 750px;
+.form-preview {
+  max-width: 672px;
   margin-bottom: 24px;
 }
-.form-response > .muted {
-  font-size: var(--text-14);
+.form-preview > p,
+.form-description {
+  margin: 0;
+  line-height: 1.6;
+}
+.form-preview > p {
   margin-top: 8px;
+}
+/* The questions of a form. Each one is closer to its own answer than to the next question. */
+.questions {
+  display: grid;
+  gap: 28px;
+  padding: 24px 0;
+}
+.post-text > form:first-child .questions {
+  padding-top: 0;
+}
+.question {
+  min-width: 0;
+}
+.question-label {
+  margin: 0 0 8px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.question-label span {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: var(--text-14);
+  font-weight: 400;
+}
+.question > :is(input, select, textarea) {
+  width: 100%;
+  font-size: var(--text-14);
+}
+.question > textarea {
+  min-height: 104px;
+}
+.question > :is([type="number"], [type="date"]) {
+  max-width: 200px;
+}
+.question [aria-invalid="true"]:not(.question-choices, [type="checkbox"]),
+.question-choices[aria-invalid="true"] label {
+  border-color: var(--error-700);
+}
+.question-missing {
+  margin: 8px 0 0;
+  color: var(--error-700);
+  font-size: var(--text-14);
+}
+.form-preview {
+  container-type: inline-size;
+}
+.question-choices {
+  display: grid;
+  grid-template-columns: repeat(var(--columns, 1), minmax(0, 1fr));
+  gap: 8px;
+}
+.question-choices label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  font-size: var(--text-14);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.question-choices label:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 550;
+}
+.question-choices label:has(:disabled) {
+  cursor: default;
+}
+.question-choices span {
+  min-width: 0;
+}
+.form-answers dd .muted {
+  font-weight: 400;
+}
+.page-heading-actions:has(> .create-form) {
+  align-items: flex-start;
+}
+@media (max-width: 600px) {
+  .page-heading .create-form {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
+.form-progress {
+  overflow: hidden;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--brand-200);
+}
+.form-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.form-answers {
+  margin: 0;
+}
+.form-description + .form-answers {
+  margin-top: 12px;
+}
+.form-answers > div {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.form-answers dt {
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.form-answers dd {
+  margin: 4px 0 0;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.form-change {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  font-size: var(--text-14);
+}
+.form-change p {
+  margin: 0;
+  color: var(--muted);
+}
+/* Beside the questions, the box with the button says when the form is due. */
+.form-page .post-heading .announcement-due {
+  display: none;
+}
+@container (max-width: 699px) {
+  .form-page .post-heading .announcement-due {
+    display: inline-flex;
+  }
+  .form-page .answer-heading .announcement-due,
+  .form-progress {
+    display: none;
+  }
+  .question-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .form-page .form-change {
+    margin-top: 16px;
+  }
 }
 .form-meta {
   display: grid;
@@ -1430,6 +1573,10 @@ main {
   gap: 16px;
   padding-bottom: 8px;
   margin-bottom: 24px;
+}
+.form-about {
+  grid-template-columns: 2fr 1.3fr;
+  align-items: start;
 }
 .builder-grid {
   display: grid;

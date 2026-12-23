@@ -124,7 +124,7 @@ def tasks(user, records, now):
             "type": "form",
             "id": v.pk,
             "title": v.title or v.form.title,
-            "icon": Revision.Icon.FORM,
+            "icon": v.icon,
             "left": ["form"],
             "due": v.deadline,
         }

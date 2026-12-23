@@ -17,9 +17,23 @@ const sortOptions = [
   { value: "title", label: "Title A–Z" },
 ] as const;
 
+/** What these pages need to know of a post or a form to search, filter and sort it. */
+export type Listed = Pick<
+  Post,
+  | "kind"
+  | "title"
+  | "description"
+  | "summary"
+  | "body"
+  | "topics"
+  | "audience_keys"
+  | "published_at"
+  | "effective_at"
+>;
+
 /** These pages list posts by the day they were posted, with search and sort beside the title. */
 export const listsByDay = (kind: string) =>
-  kind === "general" || kind === "subject";
+  kind === "general" || kind === "subject" || kind === "forms";
 
 function readFilters(params: URLSearchParams, kind: string) {
   return {
@@ -43,7 +57,7 @@ const localDate = new Intl.DateTimeFormat("sv-SE", {
   day: "2-digit",
 });
 
-function updateDate(post: Post, kind: string) {
+function updateDate(post: Listed, kind: string) {
   return listsByDay(kind)
     ? (post.published_at ?? post.effective_at)
     : post.effective_at;
@@ -64,7 +78,7 @@ function relatedAudiences(tree: ReadingNode[]) {
 }
 
 function concerns(
-  post: Post,
+  post: Listed,
   audience: string,
   related: Map<string, Set<string>>,
 ) {
@@ -74,7 +88,7 @@ function concerns(
 }
 
 /** The audiences that listed posts concern, or nothing when no choice would shorten the list. */
-function audienceChoices(posts: Post[], tree: ReadingNode[]) {
+function audienceChoices(posts: Listed[], tree: ReadingNode[]) {
   const related = relatedAudiences(tree);
   let narrows = false;
   function prune(nodes: ReadingNode[]): PickerNode[] {
@@ -102,8 +116,8 @@ function audienceChoices(posts: Post[], tree: ReadingNode[]) {
   return narrows ? (only?.children ?? nodes) : [];
 }
 
-export function filterUpdates(
-  posts: Post[],
+export function filterUpdates<T extends Listed>(
+  posts: T[],
   params: URLSearchParams,
   kind: string,
   tree: ReadingNode[],
@@ -144,11 +158,12 @@ export function UpdateFilters({
   params,
   kind,
 }: {
-  posts: Post[];
+  posts: Listed[];
   tree: ReadingNode[];
   params: URLSearchParams;
   kind: string;
 }) {
+  const things = kind === "forms" ? "forms" : "updates";
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -232,8 +247,8 @@ export function UpdateFilters({
         <Search size={18} aria-hidden="true" />
         <input
           ref={search}
-          aria-label="Search updates"
-          placeholder="Search updates…"
+          aria-label={`Search ${things}`}
+          placeholder={`Search ${things}…`}
           value={filters.query}
           onChange={(event) =>
             updatePortalParams({ q: event.target.value }, true)
@@ -292,7 +307,7 @@ export function UpdateFilters({
             <>
               <input type="hidden" name="for" value={audience} />
               <Picker
-                label="Show posts for"
+                label={`Show ${kind === "forms" ? "forms" : "posts"} for`}
                 nodes={[{ value: "all", label: "All audiences" }, ...choices]}
                 selected={[audience || "all"]}
                 onChange={([value]) =>
@@ -400,7 +415,7 @@ export function UpdateFilters({
       <label className="updates-sort">
         <ArrowDownUp size={16} aria-hidden="true" />
         <select
-          aria-label="Sort updates"
+          aria-label={`Sort ${things}`}
           value={filters.sort}
           onChange={(event) =>
             updatePortalParams({
