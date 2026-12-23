@@ -49,7 +49,7 @@ type Navigate = (event: MouseEvent<HTMLAnchorElement>) => void;
 const SHOWN = 5;
 
 /** The time, moving on while the page stays open, so “Now” and “Next” stay right. */
-function useNow() {
+export function useNow() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);

@@ -3534,6 +3534,143 @@ pre {
   opacity: 0;
   pointer-events: none;
 }
+.examinations {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+}
+.examinations .section-heading {
+  margin-bottom: 0;
+}
+.exam-rows {
+  container-type: inline-size;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.exam-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 16px 0;
+}
+.exam-row + .exam-row {
+  border-top: 1px solid var(--line);
+}
+.exam-row h3,
+.exam-seat strong {
+  font-size: var(--text-16);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.2px;
+}
+.exam-seat strong {
+  display: block;
+  text-wrap: balance;
+}
+.exam-time {
+  white-space: nowrap;
+}
+.exam-row h3 {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.exam-row p,
+.exam-none p,
+.exam-sign-in p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.exam-date {
+  display: grid;
+  justify-items: center;
+  color: var(--muted);
+  font-size: var(--text-14);
+  line-height: 1.2;
+}
+.exam-date strong {
+  color: var(--brand-700);
+  font-size: var(--text-20);
+  font-weight: 650;
+}
+.exam-seat {
+  max-width: min(16rem, 38cqi);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+/* The image is wider than the row, so the blue reaches both edges of the page at every width. */
+.exam-row.today,
+.exam-row.today + .exam-row {
+  border-top: 0;
+}
+.exam-row.today {
+  padding-block: 20px;
+  border-image: linear-gradient(var(--brand-0) 0 0) fill 0 / 0 / 0 100vw;
+}
+.exam-row.today:first-child {
+  margin-top: 16px;
+}
+.exam-row.today + .exam-row.today {
+  border-image-source: linear-gradient(var(--brand-200) 1px, var(--brand-0) 0);
+}
+.exam-row.today :is(h3, .exam-seat strong) {
+  font-size: var(--text-18);
+}
+.exam-row.today p strong {
+  color: var(--warning-700);
+  font-weight: 650;
+}
+@container (max-width: 330px) {
+  .exam-row.today :is(h3, .exam-seat strong) {
+    font-size: var(--text-16);
+  }
+}
+/* On the narrowest phones the seat goes under the exam, so long names keep their words whole. */
+@container (max-width: 320px) {
+  .exam-rows > .exam-row {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+  .exam-seat {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 2;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    max-width: none;
+    text-align: left;
+  }
+  .exam-seat p {
+    flex: none;
+    margin: 0;
+  }
+}
+.exam-none {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-block: 16px;
+}
+.exam-none h3 {
+  font-size: var(--text-16);
+}
+.exam-sign-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--brand-0);
+}
+.exam-sign-in h2 {
+  font-size: var(--text-16);
+}
+.exam-sign-in .button {
+  flex: none;
+}
 .phone-only,
 .search-toggle {
   display: none;
@@ -3647,6 +3784,35 @@ pre {
   }
   .announcement-details {
     margin-top: 0;
+  }
+  .exam-row {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+  /* The date stands beside the title, on the right edge. */
+  .announcement-row.with-date {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    padding-block: 16px;
+  }
+  .with-date .announcement-when {
+    display: none;
+  }
+  .with-date .announcement-copy {
+    grid-column: 2;
+  }
+  .with-date .announcement-status {
+    max-width: 6.5rem;
+  }
+  .with-date .announcement-due svg {
+    display: none;
+  }
+  .exam-none {
+    gap: 12px;
+  }
+  .exam-none .post-icon {
+    width: 24px;
+    height: 24px;
   }
   .subject-kinds {
     flex-wrap: nowrap;

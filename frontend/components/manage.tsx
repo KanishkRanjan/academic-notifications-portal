@@ -265,7 +265,9 @@ export function Workspace({
       ? "announcement"
       : kind === "subject"
         ? "subject"
-        : undefined;
+        : kind === "exam"
+          ? "exam"
+          : undefined;
   const editorLabel = {
     general: "announcement",
     exam: "exam notice",

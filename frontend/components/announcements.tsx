@@ -66,7 +66,11 @@ function nextStep(post: Post) {
   }
 }
 
-export function dayName(value: string, length: "long" | "short" = "long") {
+/** "Tuesday, 22 December", "Tue, 22 Dec", or "22 Dec" for a day alone. */
+export function dayName(
+  value: string,
+  length: "long" | "short" | "date" = "long",
+) {
   const day = new Date(value);
   const today = new Date();
   const yesterday = new Date();
@@ -74,9 +78,9 @@ export function dayName(value: string, length: "long" | "short" = "long") {
   if (day.toDateString() === today.toDateString()) return "Today";
   if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
   return day.toLocaleDateString("en-IN", {
-    weekday: length,
+    weekday: length === "date" ? undefined : length,
     day: "numeric",
-    month: length,
+    month: length === "long" ? "long" : "short",
     ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
   });
 }
@@ -202,15 +206,18 @@ export function AnnouncementKinds({
   );
 }
 
+/** One post in a list. The Examinations page has no day headings, so its rows end with the date. */
 export function AnnouncementRow({
   post,
   highlighted,
   showDate,
+  onExams = false,
   open,
 }: {
   post: Post;
   highlighted: boolean;
   showDate: boolean;
+  onExams?: boolean;
   open: () => void;
 }) {
   const posted = post.published_at ?? post.effective_at;
@@ -228,17 +235,17 @@ export function AnnouncementRow({
   const narrow = post.audience_keys.some((key) => key.includes("/"));
   const details = [
     post.mandatory && <strong key="required">Required notification</strong>,
-    post.announcement_notice && (
+    post.announcement_notice && !onExams && (
       <span key="kind">
         {POST_KINDS[post.kind as keyof typeof POST_KINDS]}, effective{" "}
         {dateLabel(post.effective_at)}
       </span>
     ),
     post.reminder_of && <span key="reminder">Reminder</span>,
-    (subject ? narrow : status && !collegeWide) && (
+    (subject ? narrow : (status || onExams) && !collegeWide) && (
       <span key="audience">{post.audience}</span>
     ),
-    showDate && (
+    (showDate || (onExams && status)) && (
       <span className={subject ? undefined : "wide-only"} key="date">
         Posted <time dateTime={posted}>{dateLabel(posted)}</time>
       </span>
@@ -252,7 +259,7 @@ export function AnnouncementRow({
   return (
     <article
       id={`notice-${post.revision_id}`}
-      className={`announcement-row${subject ? " with-subject" : ""}${highlighted ? " highlighted" : ""}`}
+      className={`announcement-row${subject ? " with-subject" : ""}${onExams ? " with-date" : ""}${highlighted ? " highlighted" : ""}`}
     >
       <PostIcon name={post.icon} />
       <time className="announcement-when phone-only" dateTime={posted}>
@@ -261,7 +268,7 @@ export function AnnouncementRow({
       <div className="announcement-copy">
         <a
           className="post-title"
-          href={hrefOf(post)}
+          href={onExams ? `${portalPaths.exam}?post=${post.id}` : hrefOf(post)}
           onClick={(event) => plainClick(event, open)}
         >
           {post.title}
@@ -281,6 +288,8 @@ export function AnnouncementRow({
           <Due at={due!} />
         ) : asks ? (
           <span className="ack-pending">Needs a response</span>
+        ) : onExams ? (
+          <time dateTime={posted}>{dayName(posted, "date")}</time>
         ) : (
           !subject && (
             <span className={collegeWide ? "wide-only" : ""}>
