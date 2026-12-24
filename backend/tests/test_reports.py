@@ -548,6 +548,12 @@ class ClassCardOpenTests(ReportData, TestCase):
 
 @override_settings(DEBUG=True)
 class ReportQueryTests(ReportData, TestCase):
+    def test_the_database_does_not_compile_queries_first(self):
+        """Compiling made each report take 4 seconds instead of 0.06 on the small demo server."""
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW jit")
+            self.assertEqual(cursor.fetchone()[0], "off")
+
     def test_query_counts_do_not_grow_with_posts_or_students(self):
         mentor = self.staff("mentor", ["content.reports"], academic.batch_areas(self.a))
         post = self.publish("First")
