@@ -64,7 +64,7 @@ function outcome(poll: Poll) {
   if (results.suppressed)
     return closed(poll)
       ? `No results, because fewer than ${poll.threshold} people voted`
-      : `Results appear once ${poll.threshold} people have voted`;
+      : "Results appear when the poll closes";
   if (!results.total) return closed(poll) ? "Nobody voted" : "No votes yet";
   const most = Math.max(...results.counts);
   const top = poll.options.filter((_, i) => results.counts[i] === most);

@@ -1,12 +1,14 @@
-import math
 from datetime import date
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Min, Q
 from django.utils import timezone
 from .access import lock_portal
+from .account_recovery import allowed
 from .models import Submission, SubmissionRevision, Upload, FormVersion
 
+LARGEST = 1e15  # beyond this a number loses digits, and a report cannot add it up
+CHANGES = 30  # times that one person may change the answers to one form in a day
 FIELD_TYPES = {"text", "textarea", "number", "date", "select", "radio", "checkbox", "multi", "upload"}
 
 
@@ -62,7 +64,7 @@ def validate_answers(version, data, user):
         if kind in {"text", "textarea"}:
             valid = isinstance(value, str) and len(value) <= 10000
         elif kind == "number":
-            valid = type(value) in {int, float} and math.isfinite(value)
+            valid = type(value) in {int, float} and abs(value) <= LARGEST
         elif kind == "date":
             try:
                 date.fromisoformat(value)
@@ -102,6 +104,18 @@ def validate_answers(version, data, user):
     return data
 
 
+def latest(submissions):
+    """The answers that count of each submission, with when it was first and last sent."""
+    saved = SubmissionRevision.objects.filter(submission__in=submissions)
+    first = dict(saved.values_list("submission").annotate(Min("at")))
+    return [
+        {**row, "first": first[row["submission_id"]]}
+        for row in saved.order_by("submission", "-at", "-pk")
+        .distinct("submission")
+        .values("submission_id", "submission__user_id", "submission__version_id", "at", "data")
+    ]
+
+
 @transaction.atomic
 def submit(user, version, data):
     lock_portal()
@@ -117,6 +131,11 @@ def submit(user, version, data):
     previous = Submission.objects.filter(version=version, user=user).first()
     if previous and not version.editable:
         raise ValidationError("A response has already been recorded. This form does not allow changes.")
+    if previous:
+        if next(iter(latest([previous])))["data"] == data:
+            return previous
+        if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES, 86400):
+            raise ValidationError("You changed these answers many times today. Try again tomorrow.")
     submission = previous or Submission.objects.create(version=version, user=user)
     SubmissionRevision.objects.create(submission=submission, data=data)
     for field in version.schema["fields"]:

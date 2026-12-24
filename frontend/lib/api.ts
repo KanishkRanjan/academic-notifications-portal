@@ -374,7 +374,10 @@ export async function api<T>(
       window.dispatchEvent(new Event(SIGNED_OUT));
     throw error;
   }
-  if (path === "logout") await forget();
+  if (path === "logout") {
+    await forget();
+    tellOtherTabs();
+  }
   const parsed = schema.safeParse(raw);
   if (!parsed.success)
     throw new Error(
@@ -386,7 +389,25 @@ export async function api<T>(
 export async function loadSession() {
   const session = await api("session", sessionSchema);
   if (session.csrf) csrf = session.csrf;
+  const person = session.user?.id ?? 0;
+  // Other tabs of this browser still show whoever was signed in before.
+  if (shown !== null && shown !== person) tellOtherTabs();
+  shown = person;
   return session;
+}
+
+/** Who this tab shows: a person's number, 0 for a visitor, null before the portal has said. */
+let shown: number | null = null;
+const tabs =
+  typeof window === "undefined" || !("BroadcastChannel" in window)
+    ? null
+    : new BroadcastChannel("campus-person");
+const tellOtherTabs = () => tabs?.postMessage(null);
+
+/** Runs when another tab of this browser signed somebody in or out. */
+export function onOtherTab(listener: () => void) {
+  tabs?.addEventListener("message", listener);
+  return () => tabs?.removeEventListener("message", listener);
 }
 export const okSchema = z.object({ ok: z.boolean() });
 export async function upload(path: string, file: File, reason?: string) {
@@ -471,6 +492,10 @@ const workspacePostSchema = detailSchema.extend({
   correction: z
     .object({ students: z.number(), problem: z.string() })
     .nullable(),
+  /** Names this content, so that nobody approves or publishes something they have not seen. */
+  version: z.string(),
+  /** This person wrote it or changed its text or files, and so cannot approve it. */
+  own_work: z.boolean(),
 });
 export type WorkspacePost = z.infer<typeof workspacePostSchema>;
 export const workspaceSchema = z.object({

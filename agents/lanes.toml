@@ -93,6 +93,7 @@ owns = [
   "backend/portal/management_views.py",
   "backend/portal/middleware.py",
   "backend/tests/test_security.py",
+  "backend/tests/test_misuse.py",
   "backend/portal/management/commands/deliver_account_mail.py",
   "backend/portal/management/commands/prune_auth_limits.py",
   "backend/tests/test_management.py",

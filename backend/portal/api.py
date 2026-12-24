@@ -2,7 +2,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
-from django.db.models import prefetch_related_objects, Prefetch, Q
+from django.db.models import prefetch_related_objects, Q
 from django.http import Http404
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -59,7 +59,6 @@ from .models import (
     Form,
     FormVersion,
     Submission,
-    SubmissionRevision,
     Poll,
     Participation,
     Role,
@@ -206,6 +205,7 @@ def revision_rows(revisions, request, detail=False, editing=False):
     written = post_requests.for_editor(revisions, now) if editing else {}
     corrections = publishing.corrections(revisions) if editing else {}
     saved = publishing.saved_at(revisions) if editing else {}
+    wrote = publishing.contributors(revisions) if editing else {}
     written_by = publishing.from_document({r.item_id for r in revisions}) if editing else set()
     subjects = audiences.subjects({r.item_id: r.item.audience_keys for r in revisions})
     for revision, row in zip(revisions, rows):
@@ -222,6 +222,9 @@ def revision_rows(revisions, request, detail=False, editing=False):
             row["taken_down"] = revision.item.withdrawn
             row["seating_plan"] = revision.item_id in written_by
             row["correction"] = corrections.get(revision.pk)
+            row["version"] = publishing.version(revision)
+            # Whoever worked on a version may not approve it.
+            row["own_work"] = request.user.pk in wrote[revision.pk]
     return rows
 
 
@@ -331,17 +334,14 @@ def form_rows(versions, user):
     """Response data for many form versions, with this user's own submissions."""
     versions = list(versions)
     submissions = {
-        s.version_id: s
-        for s in Submission.objects.filter(version__in=versions, user=user).prefetch_related(
-            Prefetch("revisions", SubmissionRevision.objects.order_by("at", "pk"))
-        )
+        saved["submission__version_id"]: saved
+        for saved in forms.latest(Submission.objects.filter(version__in=versions, user=user))
     }
     asked = set(user.eligible_forms.filter(pk__in=[v.pk for v in versions]).values_list("pk", flat=True))
     return [{**_form_row(v, submissions.get(v.pk)), "eligible": v.pk in asked} for v in versions]
 
 
-def _form_row(version, submission):
-    revisions = list(submission.revisions.all()) if submission else []
+def _form_row(version, saved):
     return {
         "id": version.form_id,
         "version_id": version.pk,
@@ -358,11 +358,11 @@ def _form_row(version, submission):
         "published_at": version.published_at.isoformat() if version.published_at else None,
         "deadline": version.deadline.isoformat(),
         "editable": version.editable,
-        "submitted": bool(submission),
-        "receipt": str(submission.pk) if submission else None,
-        "answers": revisions[-1].data if revisions else None,
-        "submitted_at": revisions[0].at.isoformat() if revisions else None,
-        "updated_at": revisions[-1].at.isoformat() if revisions else None,
+        "submitted": bool(saved),
+        "receipt": str(saved["submission_id"]) if saved else None,
+        "answers": saved["data"] if saved else None,
+        "submitted_at": saved["first"].isoformat() if saved else None,
+        "updated_at": saved["at"].isoformat() if saved else None,
     }
 
 
@@ -636,9 +636,13 @@ def handle(request, route):
     if route == "password" and method == "POST":
         parsed = academic_api.PasswordInput(data=data)
         parsed.is_valid(raise_exception=True)
+        # Counted before the password is checked, like a sign-in, and taken back when it was right.
+        if not account_recovery.allowed("password-change", str(request.user.pk), 10, 900):
+            raise ValidationError("Too many attempts. Try again in 15 minutes.")
         user = academic.change_password(
             request.user, parsed.validated_data["current_password"], parsed.validated_data["new_password"]
         )
+        account_recovery.forgive("password-change", str(request.user.pk))
         update_session_auth_hash(request, user)
         return Response({"ok": True})
     if route == "account-domains" and method in {"GET", "POST"}:
@@ -903,7 +907,10 @@ def handle(request, route):
             tell = data.get("tell", True)
             if type(tell) is not bool:
                 raise ValidationError("Choose whether to tell students again.")
-            publishing.transition(request.user, rev, action, tell=tell)
+            seen = data.get("version")
+            if seen is not None and not isinstance(seen, str):
+                raise ValidationError("Load the page again.")
+            publishing.transition(request.user, rev, action, tell=tell, seen=seen)
         elif action == "delete":
             publishing.delete_draft(request.user, rev)
         elif action in {"confirm", "open-link", "open-file"}:

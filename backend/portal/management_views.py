@@ -83,17 +83,12 @@ def overview(actor):
 
 def area_controls(actor, area):
     access.require(actor, "overwrites.manage", area)
-    permissions = access.resolve(actor, area)
     query = (
         Overwrite.objects.filter(category=area.category, area=None)
         if area.synced
         else Overwrite.objects.filter(area=area, category=None)
     )
-    candidates = set(publishing.audience(area.scope))
-    if permissions["bypass"]:
-        users = User.objects.filter(is_active=True)
-    else:
-        users = User.objects.filter(is_active=True, pk__in=candidates | {actor.pk})
+    users = User.objects.filter(is_active=True, student__isnull=True)  # students cannot have overrides
     return {
         "id": area.pk,
         "synced": area.synced,

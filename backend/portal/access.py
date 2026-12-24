@@ -2,6 +2,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth import SESSION_KEY
+from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
@@ -14,6 +16,7 @@ from .models import (
     Membership,
     Offering,
     Overwrite,
+    Phone,
     PortalState,
     Role,
     Scope,
@@ -391,6 +394,14 @@ class Resolver:
                     self._overwrites["category"].setdefault(o.category_id, []).append(o)
         return self._overwrites
 
+    def area_overwrites(self, area):
+        """The overrides that count in an area: its category's when synced, else its own."""
+        table = self.overwrites()
+        source = (
+            table["category"].get(area.category_id, []) if area.synced else table["area"].get(area.pk, [])
+        )
+        return [o for o in source if self.contains(o.scope, area.scope)]
+
     def resolve(self, area=None, scope=None):
         scope = area.scope if area else scope
         if self.inactive:
@@ -412,11 +423,7 @@ class Resolver:
             }
         ]
         if area:
-            table = self.overwrites()
-            source = (
-                table["category"].get(area.category_id, []) if area.synced else table["area"].get(area.pk, [])
-            )
-            overwrites = [o for o in source if self.contains(o.scope, area.scope)]
+            overwrites = self.area_overwrites(area)
             role_ids = {a.role_id for a in applicable}
             groups = [
                 ("baseline", [o for o in overwrites if o.role_id is None and o.member_id is None]),
@@ -512,6 +519,17 @@ def audit(actor, action, target, reason="", details=None):
     Audit.objects.create(actor=actor, action=action, target=str(target), reason=reason, details=details or {})
 
 
+def sign_out_everywhere(user):
+    """End every session of an account, and its phone notifications.
+
+    Sessions of an inactive account stay stored, and would work again as soon as the account does.
+    """
+    for session in Session.objects.filter(expire_date__gt=timezone.now()).iterator():
+        if session.get_decoded().get(SESSION_KEY) == str(user.pk):
+            session.delete()
+    Phone.objects.filter(user=user).delete()
+
+
 def lock_portal():
     return PortalState.objects.select_for_update().get(pk=1)
 
@@ -540,6 +558,12 @@ class Delegation:
     def __init__(self, actor):
         self.actor = actor
         self.resolver = Resolver(actor)
+        # With the roles that start later: editing one of those would extend the actor's own authority.
+        self.own_roles = set(
+            Assignment.objects.filter(user=actor, revoked_at=None)
+            .filter(Q(ends__isnull=True) | Q(ends__gt=self.resolver.now))
+            .values_list("role_id", flat=True)
+        )
         self.areas = list(Area.objects.select_related("scope__batch"))
         self._area_permissions = None
         self._scope_permissions = {}
@@ -567,7 +591,7 @@ class Delegation:
         requested = set(role.capabilities if permissions is None else permissions)
         if (requested | set(role.capabilities)) & OWNER_ONLY:
             return "Only the portal owner can grant or change the Administrator permission."
-        if any(a.role_id == role.pk for a in self.resolver.assignments if role.pk):
+        if role.pk in self.own_roles:
             return "Cannot change your own authority."
         own_rank = self.own_rank(scope)
         if not own_rank or role.rank >= own_rank:
@@ -619,7 +643,7 @@ def current_assignments(role, now=None):
 @transaction.atomic
 def save_role(actor, data, role_id=None):
     lock_portal()
-    scope = Scope.objects.get(pk=data.get("scope_id") or 1)
+    scope = college_scope()  # a role has one rank everywhere, so the actor's rank everywhere counts
     require(actor, "roles.manage", scope=scope)
     reason = clean_reason(data.get("reason"))
     context = Delegation(actor)
@@ -754,12 +778,12 @@ def assign_role(actor, data):
     role = Role.objects.get(pk=data["role_id"], archived_at=None)
     require(actor, "roles.assign", scope=scope)
     reason = clean_reason(data.get("reason"))
-    if data["user_id"] == actor.pk and not is_owner(actor):
-        raise PermissionDenied("Cannot change your own assignments.")
-    delegation_guard(actor, role, scope)
     from django.contrib.auth.models import User
 
     target = User.objects.get(pk=data["user_id"])
+    if target.pk == actor.pk and not is_owner(actor):
+        raise PermissionDenied("Cannot change your own assignments.")
+    delegation_guard(actor, role, scope)
     require_management_target(actor, target, scope)
     if role.google_required:
         require_google_ready(target)
@@ -795,6 +819,24 @@ def assign_role(actor, data):
     return obj
 
 
+def _lifted(existing, denies, expires, now):
+    """What a saved override denies today and its replacement no longer does, or not for as long."""
+    if not existing or (existing.expires and existing.expires <= now):
+        return set()
+    shorter = expires is not None and (existing.expires is None or expires < existing.expires)
+    return set(existing.denies) - (set() if shorter else set(denies))
+
+
+def _rules(resolver, area):
+    """What the overrides of an area allow and deny, for each role, member and everybody signed in."""
+    rules = {}
+    for overwrite in resolver.area_overwrites(area):
+        allows, denies = rules.setdefault((overwrite.role_id, overwrite.member_id), (set(), set()))
+        allows.update(overwrite.allows)
+        denies.update(overwrite.denies)
+    return rules
+
+
 @transaction.atomic
 def set_overwrite(actor, area, data):
     lock_portal()
@@ -810,8 +852,20 @@ def set_overwrite(actor, area, data):
     if member_id:
         from django.contrib.auth.models import User
 
-        require_management_target(actor, User.objects.get(pk=member_id), area.scope)
+        member = User.objects.get(pk=member_id)
+        member_id = member.pk
+        require_management_target(actor, member, area.scope)
+    lookup = {
+        "category": area.category if area.synced else None,
+        "area": None if area.synced else area,
+        "role": role,
+        "member_id": member_id,
+        "scope": area.scope,
+    }
+    existing = Overwrite.objects.filter(**lookup).first()
     resolver = Resolver(actor)
+    # Taking a Deny away gives that permission back, so it needs the same authority as an Allow.
+    given = set(allows) | _lifted(existing, denies, data.get("expires"), resolver.now)
     if not resolver.owner:
         if member_id == actor.pk:
             raise PermissionDenied("Cannot change your own authority.")
@@ -822,8 +876,8 @@ def set_overwrite(actor, area, data):
         ):
             raise PermissionDenied("Changing the signed-in baseline requires the baseline permission.")
         if role:
-            delegation_guard(actor, role, area.scope, allows)
-        if not set(allows).issubset(resolver.resolve(area)["permissions"]):
+            delegation_guard(actor, role, area.scope, given)
+        if not given.issubset(resolver.resolve(area)["permissions"]):
             raise PermissionDenied("Cannot grant unavailable permissions.")
     if area.synced:
         siblings = Area.objects.filter(category=area.category, synced=True).select_related("scope__batch")
@@ -831,16 +885,8 @@ def set_overwrite(actor, area, data):
             permissions = resolver.resolve(sibling)["permissions"]
             if "overwrites.manage" not in permissions:
                 raise PermissionDenied(f"Missing permission: overwrites.manage in {sibling.name}.")
-            if not set(allows).issubset(permissions):
+            if not given.issubset(permissions):
                 raise PermissionDenied("Category change exceeds delegated permissions.")
-    lookup = {
-        "category": area.category if area.synced else None,
-        "area": None if area.synced else area,
-        "role": role,
-        "member_id": member_id,
-        "scope": area.scope,
-    }
-    existing = Overwrite.objects.filter(**lookup).first()
     before = {"allows": existing.allows, "denies": existing.denies} if existing else None
     obj, _ = Overwrite.objects.update_or_create(
         **lookup, defaults={"allows": allows, "denies": denies, "expires": data.get("expires")}
@@ -872,7 +918,8 @@ def set_area_sync(actor, area, synced, reason):
         raise ValidationError("Choose synchronized or independent permissions.")
     reason = clean_reason(reason)
     area = Area.objects.select_for_update().get(pk=area.pk)
-    before = set(resolve(actor, area)["permissions"])
+    resolver = Resolver(actor)
+    before, old = set(resolver.resolve(area)["permissions"]), _rules(resolver, area)
     if area.synced and not synced:
         Overwrite.objects.filter(area=area).delete()
         for overwrite in Overwrite.objects.filter(category=area.category, area=None):
@@ -882,11 +929,20 @@ def set_area_sync(actor, area, synced, reason):
             overwrite.save()
     area.synced = synced
     area.save(update_fields=["synced"])
-    gained = set(resolve(actor, area)["permissions"]) - before
+    resolver = Resolver(actor)
+    gained, new = set(resolver.resolve(area)["permissions"]) - before, _rules(resolver, area)
     if gained:
         # Switching sets can drop a restriction on the manager; never let them widen their own authority.
         raise PermissionDenied(
             "This change would give you permissions you do not have now: " + ", ".join(sorted(gained))
+        )
+    given, nothing = set(), (set(), set())
+    for who in old.keys() | new.keys():
+        (had, denied), (has, denies) = old.get(who, nothing), new.get(who, nothing)
+        given |= (has - had) | (denied - denies)
+    if given - before:
+        raise PermissionDenied(
+            "This change would give others permissions you do not have: " + ", ".join(sorted(given - before))
         )
     audit(actor, "area.sync", area.pk, reason, {"area": area.name, "synced": synced})
     return area
