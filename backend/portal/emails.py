@@ -110,9 +110,24 @@ def _document(recipient):
     ]
 
 
+def _meeting(revision):
+    """When the meeting is, or that it is called off and why."""
+    found = revision.item.meeting
+    url = f"Open it in Campus:\n{address(f'/meetings?meeting={found.pk}')}"
+    if found.cancelled_at:
+        return f"Cancelled: {found.title}", "\n\n".join(
+            [f"The meeting on {when(found.starts)} is cancelled.", found.cancel_reason, url]
+        )
+    moved = revision.number > 1
+    line = f"New time: {when(found.starts)}" if moved else when(found.starts)
+    return f"New time: {found.title}" if moved else found.title, f"{line}\n\n{url}"
+
+
 def post(recipient):
     """Subject and text for a student who gets this post."""
     revision = recipient.revision
+    if revision.item.kind == "meeting":
+        return _meeting(revision)
     parts = _document(recipient)
     if parts is None:
         parts = [line(revision), *_where(recipient, _left(recipient, timezone.now()))]

@@ -7,10 +7,12 @@ import {
   classTitle,
   clockLabel,
   collegeToday,
+  dateLabel,
   dayLabel,
   mondayOf,
   scheduleSchema,
   type ClassRow,
+  type HolidayDay,
   type Schedule,
   type WeekNote,
 } from "../lib/documents";
@@ -66,6 +68,17 @@ export function ClassItem({
   );
 }
 
+/** The days of a week that are holidays, one line each. */
+export function HolidayDays({ days }: { days: HolidayDay[] }) {
+  return days.map(({ date, name }) => (
+    <p key={date} className="holiday-line">
+      <strong>{name}</strong>{" "}
+      {dateLabel(date, { weekday: "long", day: "numeric", month: "short" })}, no
+      classes
+    </p>
+  ));
+}
+
 /** What staff told students about the newest timetable for these dates. */
 export function StaffNote({ note }: { note: WeekNote }) {
   if (!note) return null;
@@ -114,6 +127,7 @@ export function MySchedule() {
       active = false;
     };
   }, [week, attempt]);
+  const holidays = shown?.data.classes.holidays ?? [];
   const missing =
     shown && !shown.data.classes.covered
       ? "No timetable has been published for this week yet."
@@ -155,15 +169,16 @@ export function MySchedule() {
       ) : (
         <>
           <StaffNote note={shown.data.classes.note} />
-          {entries.length ? (
+          {entries.length || holidays.length ? (
             <>
-              {!shown.data.classes.sessions.length && (
+              {!shown.data.classes.sessions.length && !holidays.length && (
                 <p className="staff-note">{missing}</p>
               )}
               <WeekCalendar
                 key={shown.monday}
                 monday={shown.monday}
                 entries={entries}
+                holidays={holidays}
                 now={now}
               />
             </>

@@ -148,7 +148,8 @@
 
 <h3>Before classes start</h3>
 <table>
-<tr><td>Publish the timetable of every batch, with its days off</td><td><b>Workspace</b> → <b>Timetables</b></td></tr>
+<tr><td>Mark the holidays of the year</td><td><b>Academic administration</b> → <b>College calendar</b></td></tr>
+<tr><td>Publish the timetable of every batch</td><td><b>Workspace</b> → <b>Timetables</b></td></tr>
 <tr><td>Publish the policies students must read</td><td><b>Workspace</b> → <b>Policies</b></td></tr>
 </table>
 
@@ -168,6 +169,7 @@
 
 <h3>When a student’s situation changes</h3>
 <table>
+<tr><td>Correct a name or a roll number</td><td><b>Academic administration</b> → <b>Students &amp; accounts</b></td></tr>
 <tr><td>Change a student’s batch or year</td><td><b>Academic administration</b> → <b>Batches</b></td></tr>
 <tr><td>Help a student who cannot sign in</td><td><b>Academic administration</b> → <b>Account access</b></td></tr>
 </table>
@@ -196,13 +198,27 @@
 <h3>Create the year</h3>
 <ol class="steps">
 <li>Open <b>College calendar</b>.</li>
-<li>Under <b>Add an academic period</b>, enter a name, such as 2026–27, and the first and last day.</li>
-<li>Press <b>Add period</b>. It says <b>Current</b> when today is between its dates.</li>
+<li>Under <b>Add an academic year</b>, enter a name, such as 2026–27, and the first and last day.</li>
+<li>Press <b>Add year</b>. It says <b>Current</b> when today is between its dates.</li>
 </ol>
 <figure>
-<img src="pictures/year-period.png" alt="College calendar with one academic period and the form to add another">
-<figcaption>Two years cannot overlap. The dates cannot be changed here afterwards, so check them.</figcaption>
+<img src="pictures/year-period.png" alt="College calendar with one academic year, a holiday and the form to add another year">
+<figcaption>Two years cannot overlap. To correct a name or a date, press <b>Change dates</b> beside the year.</figcaption>
 </figure>
+
+<h3 class="new-page" id="holidays">Mark a holiday</h3>
+<ol class="steps">
+<li>In <b>College calendar</b>, press <b>Add holiday</b>.</li>
+<li>Enter its name, the first day and the last day. The window says how many classes will not show.</li>
+<li>Tick <b>Tell students with an announcement</b> if they should get a message.</li>
+<li>Press <b>Add holiday</b>.</li>
+</ol>
+<figure class="small">
+<img src="pictures/year-holiday.png" alt="The Add holiday window for a spring break of three days">
+<figcaption>You see the tick box only if you may publish announcements for the whole college.</figcaption>
+</figure>
+<p>A holiday is for the whole college. Class card shows its name on that day, and no classes. Exams and meetings still show. To change it, press <b>Edit</b>. <b>Remove</b> brings the classes back.</p>
+<p>If only some batches are free that day, use <a href="#timetables-day-off">a day off in their timetable</a>.</p>
 
 <h3 class="new-page">Create the batches</h3>
 <p>The four study years are already there. Each needs its batches, and a batch can have lab groups.</p>
@@ -379,7 +395,18 @@
 <li>Under <b>Batches</b>, record that the student has withdrawn or graduated. See <a href="#moving">Moving students</a>.</li>
 <li>Under <b>Students &amp; accounts</b>, press <b>Deactivate</b> beside the name if they should no longer sign in. <b>Reactivate</b> undoes it.</li>
 </ol>
-<p class="tip"><strong>A wrong name or roll number.</strong> Campus has no page to correct these yet. Check them in the preview before you confirm. A wrong email address can be replaced, see <a href="#cannot-sign-in">A student who cannot sign in</a>.</p>
+
+<h3 class="new-page">Correct a name or a roll number</h3>
+<ol class="steps">
+<li>Open <b>Students &amp; accounts</b> and press <b>Edit</b> beside the student.</li>
+<li>Correct the name or the roll number, and give a reason.</li>
+<li>Press <b>Save changes</b>. The new name shows everywhere.</li>
+</ol>
+<figure class="small">
+<img src="pictures/students-edit.png" alt="The Edit student window with a corrected last name">
+<figcaption>Two students cannot have the same roll number.</figcaption>
+</figure>
+<p>For a wrong email address, see <a href="#cannot-sign-in">A student who cannot sign in</a>. For a wrong batch, see <a href="#moving">Moving students</a>.</p>
 </section>
 
 <section class="chapter" id="minors">
@@ -577,16 +604,17 @@
 </figure>
 <p class="tip"><strong>Check that it worked.</strong> Open <b>Class card</b>, choose the year and the batch, and move to a week between your dates. You see the same week that students see.</p>
 
-<h3 class="new-page">Change one week, or mark a day off</h3>
+<h3 class="new-page" id="timetables-day-off">Change one week, or mark a day off</h3>
 <p>You change a copy. Students keep seeing the old classes until you publish it.</p>
 <ol class="steps">
 <li>Under <b>Published</b>, press <b>Change</b> beside the timetable.</li>
 <li>Press <b>1. Batches and dates</b> and set <b>From</b> and <b>To</b> to the days that change.</li>
-<li>For a holiday, open <b>Days off</b>, choose the date and press <b>Add day off</b>.</li>
+<li>If these batches have a day off, open <b>Days off</b>, choose the date and press <b>Add day off</b>.</li>
 <li>Press <b>Save and check classes</b>, then <b>Edit</b>, <b>Remove</b> or <b>Add class</b>.</li>
 <li>Press <b>Continue to publish</b>, then <b>Publish and notify</b>.</li>
 </ol>
 <p>After those dates the usual timetable comes back by itself. If a day off leaves out a whole weekday, Campus asks about it once. Press <b>It’s fine</b>.</p>
+<p>For a holiday of the whole college, <a href="#holidays">mark it in College calendar</a> instead.</p>
 
 <h3>Undo a timetable</h3>
 <ol class="steps">
@@ -784,12 +812,14 @@
 <p>Categories help students find a post, for example everything about the hostel. Policies are grouped by them.</p>
 <ol class="steps">
 <li>In <b>Workspace</b>, press <b>Manage categories</b>.</li>
-<li>Enter a name, choose where it is used and press <b>Add category</b>.</li>
+<li>Press <b>Add category</b>. Enter a name, choose where it is used, and press <b>Add category</b> again.</li>
+<li>To correct one, press <b>Edit</b> beside it.</li>
 </ol>
 <figure class="small">
-<img src="pictures/posts-categories.png" alt="The Categories window with four categories">
-<figcaption>You need <b>Manage categories</b>. A category cannot be renamed or deleted, so choose its name with care.</figcaption>
+<img src="pictures/posts-categories.png" alt="The Categories window: every category, where it is used, and an Edit button">
+<figcaption>You need <b>Manage categories</b>. Posts get the new name of their category too.</figcaption>
 </figure>
+<p>To delete a category, press <b>Edit</b>, then <b>Delete</b>. The window says how many posts have it. They stay, without a category. This cannot be undone.</p>
 </section>
 
 <section class="chapter" id="forms">
@@ -849,17 +879,28 @@
 <li>Write the question, and each option on its own line.</li>
 <li>Choose whether the answers have names. See below.</li>
 <li>Choose who receives it and when it closes. To choose a year or a batch, press the arrow beside <b>College-wide</b>.</li>
-<li>Press <b>Open poll</b>. Students can vote at once, and nothing can be changed any more.</li>
+<li>Press <b>Open poll</b>. Students can vote at once.</li>
 </ol>
 <figure>
 <img src="pictures/polls-create.png" alt="A new poll about when the library should close in exam weeks">
-<figcaption>There is no draft. Check everything before you press <b>Open poll</b>.</figcaption>
+<figcaption>There is no draft. Check everything before you press <b>Open poll</b>. After the first vote, only the deadline can change.</figcaption>
 </figure>
 <table>
 <tr><th>Answer privacy</th><th>What staff see</th></tr>
 <tr><td><b>Identified answers</b></td><td>Who voted and what they chose.</td></tr>
 <tr><td><b>Anonymous answers, participation tracked</b></td><td>Who voted, but never what they chose. If only a few people vote, there are no results at all, so that nobody can be guessed.</td></tr>
 </table>
+
+<h3 class="new-page">Correct a poll, or close it early</h3>
+<ol class="steps">
+<li>Open the poll and press <b>Change poll</b>.</li>
+<li>Correct it and press <b>Save changes</b>.</li>
+</ol>
+<figure class="small">
+<img src="pictures/polls-change.png" alt="The Change poll window with the question, the options, the privacy and the deadline">
+<figcaption>Before the first vote you can change all of this. After it, the window shows only the deadline.</figcaption>
+</figure>
+<p>To end a poll early, open it and press <b>Close now</b>. Nobody can vote after that, and students see the result. This cannot be undone. Students get no message about a change or about the end.</p>
 </section>
 
 <section class="chapter" id="meetings">
@@ -879,13 +920,23 @@
 <li>Make the meeting in Google Meet or Google Calendar and copy its link.</li>
 <li>In Campus, press <b>Share a meeting</b>.</li>
 <li>Enter the title, paste the link, and choose the start and who it is for. To choose a year or a batch, press the arrow beside <b>College-wide</b>.</li>
-<li>Press <b>Share meeting</b>.</li>
+<li>Press <b>Share meeting</b>. These students get a message in their inbox, by email and on their phone.</li>
 </ol>
 <figure>
 <img src="pictures/meetings-share.png" alt="A mentor meeting for Year 1 with a Google Meet link">
-<figcaption>Check the time and the link. A meeting cannot be changed or deleted after you share it.</figcaption>
+<figcaption>Check who it is for. The time and the link can be corrected later, but not the students.</figcaption>
 </figure>
-<p>Students get no message about it. Write an announcement if they should know.</p>
+<h3 class="new-page">Change or cancel a meeting</h3>
+<ol class="steps">
+<li>Open the meeting and press <b>Change meeting</b>.</li>
+<li>Correct the title, the start or the link, and press <b>Save changes</b>.</li>
+</ol>
+<figure class="small">
+<img src="pictures/meetings-change.png" alt="The Change meeting window with a new start, and a line that says how many students get a message">
+<figcaption>Students get a message only when the start changes. A link that Campus made at Google cannot be changed.</figcaption>
+</figure>
+<p>To call it off, press <b>Cancel meeting</b> and give a reason. Students get a message with your reason, and the meeting shows <b>Cancelled</b> until that day is over. This cannot be undone. To invite other students, cancel the meeting and share a new one.</p>
+<p>You can do this for meetings that you shared. With <b>Manage meetings</b> you can do it for others too. A meeting that is over stays as it is.</p>
 
 <h3 class="new-page">With your Google account</h3>
 <p>This part works only if your college has turned on Google Meet for Campus. If not, <b>Google account</b> at the bottom of the page says that Google is not set up.</p>
@@ -1220,7 +1271,7 @@
 <tr><td><b>Publish</b></td><td>Publish, and send reminders.</td></tr>
 <tr><td><b>Reports</b></td><td>See by name who opened or missed a post.</td></tr>
 <tr><td><b>Export</b></td><td>Download those lists.</td></tr>
-<tr><td><b>Manage categories</b> *</td><td>Add categories and choose where they are used.</td></tr>
+<tr><td><b>Manage categories</b> *</td><td>Add, rename and delete categories, and choose where they are used.</td></tr>
 <tr><td><b>Import seating plans</b> *</td><td>Upload and check seating plans.</td></tr>
 <tr><td><b>Manage calendar sync</b> *</td><td>See whether Google Calendar is up to date, and try again.</td></tr>
 </table>
@@ -1237,7 +1288,7 @@
 <tr><td><b>Manage forms</b></td><td>Make, change and publish forms.</td></tr>
 <tr><td><b>Read responses</b></td><td>Read the answers and their files.</td></tr>
 <tr><td><b>Export responses</b></td><td>Download the answers.</td></tr>
-<tr><td><b>Manage polls</b></td><td>Make polls.</td></tr>
+<tr><td><b>Manage polls</b></td><td>Make polls, correct them and close them early.</td></tr>
 <tr><td><b>See participation</b></td><td>See who has voted.</td></tr>
 <tr><td><b>See identified answers</b></td><td>See each person’s vote in a poll with names.</td></tr>
 <tr><td><b>Export poll reports</b></td><td>Download the results.</td></tr>
@@ -1252,8 +1303,8 @@
 
 <h3>Meetings</h3>
 <table class="tight">
-<tr><td><b>Create meetings</b></td><td>Share a meeting.</td></tr>
-<tr><td><b>Manage meetings</b></td><td>Connect a meeting to Google and check its link.</td></tr>
+<tr><td><b>Create meetings</b></td><td>Share a meeting, and change or cancel your own.</td></tr>
+<tr><td><b>Manage meetings</b></td><td>Connect a meeting to Google and check its link. Change or cancel a meeting that someone else shared.</td></tr>
 <tr><td><b>Import attendance</b></td><td>Get the attendance from Google Meet.</td></tr>
 <tr><td><b>Read attendance</b></td><td>See who was connected, and for how long.</td></tr>
 </table>

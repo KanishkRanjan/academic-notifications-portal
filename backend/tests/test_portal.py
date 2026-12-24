@@ -436,21 +436,35 @@ class PortalTests(TestCase):
         writer = self.client_for(self.publisher)
         owner = self.client_for(self.owner)
         self.assertEqual(
-            writer.post(path, {"usage": "both"}, content_type="application/json").status_code, 403
+            writer.post(
+                path, {"label": "Internships", "usage": "both"}, content_type="application/json"
+            ).status_code,
+            403,
         )
         self.assertEqual(
-            owner.post(path, {"usage": "exam"}, content_type="application/json").status_code, 400
+            owner.post(
+                path, {"label": "Internships", "usage": "exam"}, content_type="application/json"
+            ).status_code,
+            400,
         )
         self.assertEqual(
-            owner.post(path, {"usage": "both"}, content_type="application/json").json()["usage"], "both"
+            owner.post(
+                path, {"label": "Internships", "usage": "both"}, content_type="application/json"
+            ).json()["usage"],
+            "both",
         )
-        changes = Audit.objects.filter(action="announcement.topic.usage")
-        self.assertEqual(changes.get().details, {"from": "announcements", "to": "both"})
-        owner.post(path, {"usage": "both"}, content_type="application/json")
+        changes = Audit.objects.filter(action="announcement.topic.change")
+        self.assertEqual(
+            changes.get().details,
+            {"before": {"label": "Internships", "usage": "announcements"}, "usage": "both"},
+        )
+        owner.post(path, {"label": "Internships", "usage": "both"}, content_type="application/json")
         self.assertEqual(changes.count(), 1)
         self.assertEqual(
             owner.post(
-                "/api/announcement-topics/missing", {"usage": "both"}, content_type="application/json"
+                "/api/announcement-topics/missing",
+                {"label": "Internships", "usage": "both"},
+                content_type="application/json",
             ).status_code,
             404,
         )
@@ -481,13 +495,13 @@ class PortalTests(TestCase):
             return [topic["id"] for topic in post["topics"]], [row["id"] for row in found]
 
         self.assertEqual(shown(), (["activities", "clubs"], [notice.item_id]))
-        publishing.change_topic_usage(self.owner, clubs, "policies")
+        publishing.change_topic(self.owner, clubs, "Clubs", "policies")
         self.assertEqual(shown(), (["activities"], []))
         notice.refresh_from_db()
         self.assertCountEqual(notice.topics, ["clubs", "activities"])
         with self.assertRaises(ValidationError):
             self.create_revision(topics=["clubs"])
-        publishing.change_topic_usage(self.owner, clubs, "both")
+        publishing.change_topic(self.owner, clubs, "Clubs", "both")
         self.assertEqual(shown(), (["activities", "clubs"], [notice.item_id]))
 
     def test_category_selection_rejects_unknown_categories_and_unsupported_content(self):

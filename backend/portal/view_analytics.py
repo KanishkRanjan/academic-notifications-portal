@@ -16,7 +16,7 @@ def utc_day():
 @transaction.atomic
 def record_guest_view(request, revision_id):
     revision = get_object_or_404(
-        Revision.objects.exclude(item__kind="timetable"),
+        Revision.objects.exclude(item__kind__in=["timetable", "meeting"]),
         pk=revision_id,
         state="published",
         effective_at__lte=timezone.now(),

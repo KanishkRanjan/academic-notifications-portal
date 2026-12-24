@@ -23,7 +23,13 @@ import {
   usePortalTab,
 } from "../lib/portal-location";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
-import { ClassDays, ClassItem, StaffNote, Steps } from "./my-schedule";
+import {
+  ClassDays,
+  ClassItem,
+  HolidayDays,
+  StaffNote,
+  Steps,
+} from "./my-schedule";
 import { addTimetablePath, changeTimetable } from "./timetables";
 
 /** Loads a route, keeping nothing from the previous one so old classes never sit under a new heading. */
@@ -226,6 +232,7 @@ function BatchWeek({
               </p>
             )}
             {found && <StaffNote note={found.note} />}
+            {found && <HolidayDays days={found.holidays} />}
             {loaded.error ? (
               <LoadError message={loaded.error} retry={loaded.retry} />
             ) : !found ? (
@@ -242,12 +249,14 @@ function BatchWeek({
                 }
               />
             ) : (
-              <p className="empty">
-                {found.covered
-                  ? `Batch ${batch.name} has no classes`
-                  : `No timetable has been published for Batch ${batch.name}`}{" "}
-                {week === thisWeek ? "this week" : "that week"}.
-              </p>
+              !(found.covered && found.holidays.length) && (
+                <p className="empty">
+                  {found.covered
+                    ? `Batch ${batch.name} has no classes`
+                    : `No timetable has been published for Batch ${batch.name}`}{" "}
+                  {week === thisWeek ? "this week" : "that week"}.
+                </p>
+              )
             )}
           </section>
         </>
@@ -324,6 +333,8 @@ function CollegeDayView() {
           <LoadError message={error} retry={retry} />
         ) : !data ? (
           <p role="status">Loading classes…</p>
+        ) : data.holiday ? (
+          <HolidayDays days={[{ date: data.date, name: data.holiday }]} />
         ) : (
           <>
             {data.missing.length > 0 && (

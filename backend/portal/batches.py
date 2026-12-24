@@ -78,14 +78,7 @@ def add(actor, data):
 def _refresh_names(batch):
     """Scope and subject area names are stored too; bring them in line with the batch's names now."""
     Scope.objects.filter(batch=batch).update(name=academic.batch_scope_name(batch))
-    for offering in (
-        Offering.objects.filter(Q(batches=batch) | Q(labs__batch=batch))
-        .distinct()
-        .select_related("subject", "period")
-    ):
-        label = academic.offering_name(offering)
-        Scope.objects.filter(offering=offering).update(name=label[:120])
-        Area.objects.filter(scope__offering=offering, category__name="Academics").update(name=label[:100])
+    academic.refresh_offering_names(Offering.objects.filter(Q(batches=batch) | Q(labs__batch=batch)))
 
 
 def _draft_entries(batch, name):

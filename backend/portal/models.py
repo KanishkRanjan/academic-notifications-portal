@@ -16,6 +16,20 @@ class AcademicPeriod(models.Model):
         return self.name
 
 
+class Holiday(models.Model):
+    """Days without classes for the whole college. The classes stay stored, and only stop showing."""
+
+    name = models.CharField(max_length=80)
+    starts = models.DateField()
+    ends = models.DateField()
+
+    class Meta:
+        ordering = ["starts"]
+        constraints = [
+            models.CheckConstraint(condition=Q(ends__gte=models.F("starts")), name="holiday_in_order")
+        ]
+
+
 class StudyYear(models.Model):
     number = models.PositiveSmallIntegerField(unique=True)
 
@@ -385,7 +399,8 @@ class AnnouncementTopic(models.Model):
 class ContentItem(models.Model):
     title = models.CharField(max_length=200)
     kind = models.CharField(
-        max_length=20, choices=[(x, x) for x in ["general", "subject", "exam", "policy", "timetable"]]
+        max_length=20,
+        choices=[(x, x) for x in ["general", "subject", "exam", "policy", "timetable", "meeting"]],
     )
     area = models.ForeignKey(Area, on_delete=models.PROTECT)
     withdrawn = models.BooleanField(default=False)
@@ -730,6 +745,10 @@ class Meeting(models.Model):
     creation_mode = models.CharField(max_length=12, default="link")
     audience = models.ManyToManyField(USER, related_name="meeting_audience", blank=True)
     audience_snapshotted = models.BooleanField(default=False)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=500, blank=True)
+    # What the invited people have in their inbox about it. Every message is a version of this.
+    notice = models.OneToOneField(ContentItem, null=True, blank=True, on_delete=models.PROTECT)
 
 
 class Conference(models.Model):

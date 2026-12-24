@@ -163,6 +163,7 @@ def day(value=None):
 
     return {
         "date": chosen.isoformat(),
+        "holiday": documents.holidays(chosen, chosen).get(chosen),
         "sessions": [
             {
                 **documents.class_row(session),

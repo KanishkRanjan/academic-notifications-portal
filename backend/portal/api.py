@@ -111,7 +111,12 @@ def area_for(request, data, capability):
 
 
 def current_items():
-    return ContentItem.objects.filter(withdrawn=False).select_related("area__scope", "area__category")
+    """Posts anybody may read. A meeting's messages are only for the people it invited."""
+    return (
+        ContentItem.objects.filter(withdrawn=False)
+        .exclude(kind="meeting")
+        .select_related("area__scope", "area__category")
+    )
 
 
 def announcement_topics(request):
@@ -256,6 +261,7 @@ def _revision_row(revision, request, record, imported, versions):
         else None,
         "announcement_notice": revision.announce and item.kind in publishing.NOTICE_KINDS,
         "state": revision.state,
+        "meeting_id": item.meeting.pk if item.kind == "meeting" else None,
         # The recipient's own seat or classes, never shown to anyone else.
         "personal": documents.personal_lines(revision, request.user)
         if imported and item.kind in {"exam", "timetable"}
@@ -361,13 +367,11 @@ def _form_row(version, submission):
 
 
 def poll_data(poll, user, eligible):
+    permissions = access.resolve(user, poll.area)["permissions"]
+    open_ = poll.deadline > timezone.now()
     voted = Participation.objects.filter(poll=poll, user=user).exists()
     # Seeing how others voted first could sway a vote.
-    shown = (
-        voted or poll.deadline <= timezone.now()
-        if eligible
-        else "poll.answers" in access.resolve(user, poll.area)["permissions"]
-    )
+    shown = voted or not open_ if eligible else "poll.answers" in permissions
     return {
         "id": poll.pk,
         "title": poll.title,
@@ -381,6 +385,11 @@ def poll_data(poll, user, eligible):
         "threshold": poll.threshold,
         "eligible": eligible,
         "voted": voted,
+        "version": polls.version(poll),
+        # What staff may still change: "all", or the "deadline" once someone has voted.
+        "change": ("deadline" if Participation.objects.filter(poll=poll).exists() else "all")
+        if open_ and "poll.manage" in permissions
+        else None,
         "results": polls.aggregate(poll) if shown else None,
     }
 
@@ -695,6 +704,8 @@ def handle(request, route):
         return Response({"ok": True})
     if route == "academic" and method == "GET":
         return Response(academic_api.metadata(request.user))
+    if route == "academic/holiday-classes" and method == "GET":
+        return academic_api.holiday_classes(request)
     if len(parts) == 2 and parts[0] == "academic" and method == "POST":
         return academic_api.mutate(request, parts[1])
     if route == "workspace" and method == "GET":
@@ -791,14 +802,31 @@ def handle(request, route):
     if route == "phones/remove" and method == "POST":
         phones.remove(data)
         return Response({"ok": True})
+    if route == "announcement-topics" and method == "GET":
+        counts = publishing.topic_counts(request.user)
+        return Response(
+            [
+                {**topic_data(topic), "posts": counts[topic.slug]}
+                for topic in announcement_topics(request).values()
+            ]
+        )
     if route == "announcement-topics" and method == "POST":
         topic = publishing.create_announcement_topic(
             request.user, text(data, "label", 60), data.get("usage", AnnouncementTopic.Usage.ANNOUNCEMENTS)
         )
         return Response(topic_data(topic), status=201)
     if route.startswith("announcement-topics/") and method == "POST":
-        topic = get_object_or_404(AnnouncementTopic, slug=route.split("/", 1)[1])
-        return Response(topic_data(publishing.change_topic_usage(request.user, topic, data.get("usage"))))
+        topic = get_object_or_404(AnnouncementTopic, slug=parts[1])
+        if parts[2:] == ["delete"]:
+            publishing.delete_topic(request.user, topic)
+            return Response({"ok": True})
+        if parts[2:]:
+            raise Http404
+        return Response(
+            topic_data(
+                publishing.change_topic(request.user, topic, text(data, "label", 60), data.get("usage"))
+            )
+        )
     if route == "audiences" and method == "GET":
         return Response(audiences.tree(request.user, request.query_params.get("kind", "")))
     if route == "audiences/count" and method == "GET":
@@ -969,28 +997,16 @@ def handle(request, route):
         )
     if route == "polls" and method == "POST":
         chosen = audiences.plan(request.user, "poll", data.get("audience"))
-        options = data.get("options")
-        if (
-            data.get("mode") not in {"identified", "anonymous"}
-            or not isinstance(options, list)
-            or not 2 <= len(options) <= 20
-            or any(not isinstance(o, str) or not o.strip() or len(o) > 200 for o in options)
-            or len(set(options)) != len(options)
-        ):
-            raise ValidationError("Choose a mode and 2–20 unique options.")
-        deadline = moment(data.get("deadline"))
-        if not deadline or deadline <= timezone.now():
-            raise ValidationError("Choose a future deadline.")
+        words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
+        deadline = polls.clean_deadline(moment(data.get("deadline")))
         with transaction.atomic():
             access.lock_portal()
             poll = Poll.objects.create(
-                title=text(data, "title"),
+                **words,
                 area=chosen.area,
                 author=request.user,
                 audience_keys=chosen.keys,
                 audience_label=chosen.label,
-                mode=data["mode"],
-                options=options,
                 deadline=deadline,
                 opened=True,
                 threshold=5,
@@ -1000,7 +1016,16 @@ def handle(request, route):
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])
         if parts[2] == "vote" and method == "POST":
-            polls.vote(request.user, poll, data.get("choice"))
+            polls.vote(request.user, poll, data.get("choice"), text(data, "version"))
+            return Response({"ok": True})
+        if parts[2] == "change" and method == "POST":
+            words = None
+            if "title" in data:
+                words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
+            polls.change(request.user, poll, moment(data.get("deadline")), words)
+            return Response({"ok": True})
+        if parts[2] == "close" and method == "POST":
+            polls.close(request.user, poll)
             return Response({"ok": True})
     if route == "management" and method == "GET":
         found = management_views.overview(request.user)
@@ -1175,11 +1200,16 @@ def handle(request, route):
     if len(parts) == 3 and parts[0] == "meetings" and parts[1].isdecimal():
         meeting = get_object_or_404(Meeting, pk=parts[1])
         if parts[2] == "join" and method == "POST":
-            if request.user.pk != meeting.organizer_id and not meetings.member(request.user, meeting):
-                access.require(request.user, "meeting.manage", meeting.area)
-            if not meeting.join_uri:
-                raise ValidationError("This meeting has no available join link yet.")
-            return Response({"url": meetings.link(meeting.join_uri)})
+            return Response({"url": meetings.join(request.user, meeting)})
+        if parts[2] in {"change", "cancel"} and method == "POST":
+            schema = meetings.ChangeInput if parts[2] == "change" else meetings.CancelInput
+            parsed = schema(data=data)
+            parsed.is_valid(raise_exception=True)
+            if parts[2] == "change":
+                meetings.change(request.user, meeting, parsed.validated_data)
+            else:
+                meetings.cancel(request.user, meeting, parsed.validated_data["reason"])
+            return Response({"ok": True})
         if parts[2] == "jobs" and method == "POST":
             parsed = meetings.JobInput(data=data)
             parsed.is_valid(raise_exception=True)

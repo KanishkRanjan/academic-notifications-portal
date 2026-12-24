@@ -18,7 +18,9 @@ import {
   dateLabel,
 } from "../lib/api";
 
+import { dateTimeInput, typedMoment } from "../lib/documents";
 import { useConnection } from "../lib/saved";
+import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
 import { InstallBand } from "./install";
 import { PhoneNotifications } from "./phone";
@@ -70,34 +72,6 @@ const publicationTabs = [
 
 function workspaceType(kind: string): WorkspaceType {
   return workspaceTypes.find((item) => item.id === kind)?.id ?? "general";
-}
-
-const topicUsageLabels: Record<TopicUsage, string> = {
-  announcements: "Announcements",
-  policies: "Policies",
-  both: "Both",
-};
-
-function TopicUsageOptions() {
-  return topicUsageSchema.options.map((usage) => (
-    <option value={usage} key={usage}>
-      {topicUsageLabels[usage]}
-    </option>
-  ));
-}
-
-/** What a date field starts with, and the exact moment it stands for until somebody changes it. */
-const unchanged = (typed: string, before: string | null | undefined) =>
-  before && typed === dateTimeInput(before)
-    ? before
-    : typed
-      ? new Date(typed).toISOString()
-      : null;
-function dateTimeInput(value: string | null | undefined) {
-  if (!value) return "";
-  const date = new Date(value);
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
 }
 
 export function Workspace({
@@ -202,30 +176,6 @@ export function Workspace({
   const showTopicMenu =
     supportsContentCategories(category) &&
     session.can_manage_announcement_topics;
-  async function updateTopicUsage(id: string, requested: string) {
-    if (addingTopic) return;
-    const usage = topicUsageSchema.parse(requested);
-    setAddingTopic(true);
-    setTopicError("");
-    setTopicStatus("");
-    try {
-      const updated = await api(
-        `announcement-topics/${encodeURIComponent(id)}`,
-        announcementTopicSchema,
-        { usage },
-      );
-      setAvailableTopics((current) =>
-        current.map((topic) => (topic.id === id ? updated : topic)),
-      );
-      setTopicStatus(`${updated.label} updated.`);
-      changed();
-    } catch (error) {
-      setTopicError(errorText(error));
-    } finally {
-      setAddingTopic(false);
-    }
-  }
-
   function closeTopicManager() {
     setTopicManagerOpen(false);
     requestAnimationFrame(() => topicMenu.current?.focus());
@@ -459,14 +409,7 @@ export function Workspace({
                 aria-label="Manage categories"
                 aria-haspopup="dialog"
                 title="Manage categories"
-                onClick={() => {
-                  setTopicStatus("");
-                  setTopicError("");
-                  setTopicUsage(
-                    category === "policy" ? "policies" : "announcements",
-                  );
-                  setTopicManagerOpen(true);
-                }}
+                onClick={() => setTopicManagerOpen(true)}
               >
                 <Tags size={20} aria-hidden="true" />
               </button>
@@ -488,103 +431,14 @@ export function Workspace({
         <LoadError message={loadError} retry={() => void reload()} />
       )}
       {showTopicMenu && topicManagerOpen && (
-        <Dialog
-          heading="workspace-topics-heading"
-          onDismiss={closeTopicManager}
-          dismissOnBackdrop
-        >
-          <button
-            type="button"
-            className="icon-button modal-close"
-            aria-label="Close category manager"
-            onClick={closeTopicManager}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
-          <h2 id="workspace-topics-heading">Categories</h2>
-          <form
-            className="editor"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              if (!topicName.trim() || addingTopic) return;
-              setAddingTopic(true);
-              setTopicError("");
-              setTopicStatus("");
-              try {
-                const topic = await api(
-                  "announcement-topics",
-                  announcementTopicSchema,
-                  { label: topicName.trim(), usage: topicUsage },
-                );
-                setAvailableTopics((current) => [...current, topic]);
-                setTopicName("");
-                setTopicStatus(`${topic.label} added.`);
-                changed();
-              } catch (error) {
-                setTopicError(errorText(error));
-              } finally {
-                setAddingTopic(false);
-              }
-            }}
-          >
-            <div
-              className="category-manager-list"
-              aria-label="Existing categories"
-            >
-              {availableTopics.map((topic) => (
-                <label key={topic.id}>
-                  <span>{topic.label}</span>
-                  <select
-                    aria-label={`Where ${topic.label} can be used`}
-                    value={topic.usage}
-                    onChange={(event) =>
-                      void updateTopicUsage(topic.id, event.target.value)
-                    }
-                  >
-                    <TopicUsageOptions />
-                  </select>
-                </label>
-              ))}
-            </div>
-            <label className="field">
-              New category name
-              <input
-                data-initial-focus
-                value={topicName}
-                onChange={(event) => setTopicName(event.target.value)}
-                maxLength={60}
-                required
-              />
-            </label>
-            <label className="field">
-              Available in
-              <select
-                value={topicUsage}
-                onChange={(event) =>
-                  setTopicUsage(topicUsageSchema.parse(event.target.value))
-                }
-              >
-                <TopicUsageOptions />
-              </select>
-            </label>
-            {topicStatus && (
-              <p role="status" className="notice">
-                {topicStatus}
-              </p>
-            )}
-            {topicError && (
-              <p role="alert" className="error">
-                {topicError}
-              </p>
-            )}
-            <button
-              className="button primary"
-              disabled={addingTopic || !topicName.trim()}
-            >
-              Add category
-            </button>
-          </form>
-        </Dialog>
+        <Categories
+          usage={category === "policy" ? "policies" : "announcements"}
+          changed={(topics) => {
+            setAvailableTopics(topics);
+            changed();
+          }}
+          close={closeTopicManager}
+        />
       )}
       {missing && (
         <p className="notice" role="status">
@@ -634,11 +488,14 @@ export function Workspace({
                   mandatory,
                   mandatory_reason: reason,
                   ...fields(asks),
-                  deadline: unchanged(deadline, (source ?? reminder)?.deadline),
+                  deadline: typedMoment(
+                    deadline,
+                    (source ?? reminder)?.deadline,
+                  ),
                   action_label: includeAction ? actionLabel : "",
                   action_url: includeAction ? actionUrl : "",
                   effective_at:
-                    unchanged(effective, source?.effective_at) ??
+                    typedMoment(effective, source?.effective_at) ??
                     new Date().toISOString(),
                   links: links.split("\n").filter(Boolean),
                   ...(editsDraft

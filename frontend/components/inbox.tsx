@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { POST_KINDS, type Post } from "../lib/api";
-import { portalPaths } from "../lib/content-navigation";
+import { inboxHref } from "../lib/content-navigation";
 import { clockLabel } from "../lib/documents";
 import { plainClick } from "../lib/portal-location";
 import { useConnection } from "../lib/saved";
 import { dayName, excerpt } from "./announcements";
 import { PageHeading } from "./interaction";
+import { MEETING_TILE } from "./meetings";
 import { PostArt, postTile } from "./post-art";
 import { PageDrawing } from "./signed-out";
 import { subjectNames } from "./subject-updates";
@@ -119,24 +120,32 @@ function InboxRow({
   open: () => void;
 }) {
   const at = postedAt(post);
+  // A message about a meeting is short: what happened to it.
   const from =
+    (post.meeting_id && post.summary) ||
     (post.kind === "subject" && subjectNames(post)) ||
     POST_KINDS[post.kind as keyof typeof POST_KINDS];
   const due = post.todo ? dueWords(post.due) : "";
-  const text = excerpt(post);
+  const text = post.meeting_id ? "" : excerpt(post);
   return (
     <article className={`inbox-row${post.unread ? " unread" : ""}`}>
       <span
         className="inbox-art"
-        style={{ background: postTile(post.icon) }}
+        style={{
+          background: post.meeting_id ? MEETING_TILE : postTile(post.icon),
+        }}
         aria-hidden="true"
       >
-        <PostArt name={post.icon} />
+        {post.meeting_id ? (
+          <PageDrawing view="meetings" />
+        ) : (
+          <PostArt name={post.icon} />
+        )}
       </span>
       <div className="inbox-copy">
         <a
           className="post-title"
-          href={`${portalPaths.inbox}?post=${post.id}`}
+          href={inboxHref(post)}
           onClick={(event) => plainClick(event, open)}
         >
           {post.unread && <span className="visually-hidden">Unread: </span>}

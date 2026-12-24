@@ -12,7 +12,14 @@ import { z } from "zod";
 import { ArrowLeft, ChevronRight, Clock, Plus } from "lucide-react";
 import { api, capital, okSchema, type Session } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
-import { clockLabel, collegeDate, collegeToday, ZONE } from "../lib/documents";
+import {
+  clockLabel,
+  collegeDate,
+  collegeToday,
+  dateTimeInput,
+  typedMoment,
+  ZONE,
+} from "../lib/documents";
 import {
   attendanceSchema,
   googleStatusSchema,
@@ -31,7 +38,7 @@ import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, restTitle } from "./first-item";
-import { LoadError, PageHeading, useNow } from "./interaction";
+import { FormDialog, LoadError, PageHeading, useNow } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const MEETING_STATUS: Record<string, string> = {
@@ -54,7 +61,7 @@ const JOB_STATUS: Record<string, string> = {
   failed: "Failed",
   uncertain: "Needs checking",
 };
-const TILE = "#e0eeff";
+export const MEETING_TILE = "#e0eeff";
 const MINUTE = 60_000;
 type Mode = "link" | "create" | "associate";
 type Conference = Meeting["conferences"][number];
@@ -66,6 +73,9 @@ const errorText = (error: unknown) =>
 const hrefOf = (meeting: Meeting) =>
   `${portalPaths.meetings}?meeting=${meeting.id}`;
 const at = (meeting: Meeting) => Date.parse(meeting.starts);
+/** A cancelled meeting stays in the list until its day is over. */
+const listed = (meeting: Meeting) =>
+  !meeting.cancelled || collegeDate(meeting.starts) >= collegeToday();
 const isToday = (meeting: Meeting) =>
   collegeDate(meeting.starts) === collegeToday();
 const part = (value: string, options: Intl.DateTimeFormatOptions) =>
@@ -100,9 +110,10 @@ const working = (meeting: Meeting) =>
  * waited an hour, and otherwise until the end of its day.
  */
 export function arrange(meetings: Meeting[], now: number) {
-  const sorted = [...meetings].sort((a, b) => at(a) - at(b));
-  const ahead = sorted.filter((meeting) => at(meeting) > now);
-  const begun = sorted.filter((meeting) => at(meeting) <= now);
+  const sorted = meetings.filter(listed).sort((a, b) => at(a) - at(b));
+  const on = sorted.filter((meeting) => !meeting.cancelled);
+  const ahead = on.filter((meeting) => at(meeting) > now);
+  const begun = on.filter((meeting) => at(meeting) <= now);
   const last = begun.at(-1);
   const next = ahead.at(0);
   const replaced =
@@ -113,7 +124,10 @@ export function arrange(meetings: Meeting[], now: number) {
   const first = last && isToday(last) && !replaced ? last : next;
   return {
     first,
-    rest: ahead.filter((meeting) => meeting !== first),
+    rest: sorted.filter(
+      (meeting) =>
+        meeting !== first && (meeting.cancelled || at(meeting) > now),
+    ),
     earlier: begun.filter((meeting) => meeting !== first).reverse(),
   };
 }
@@ -154,7 +168,7 @@ const when = (meeting: Meeting) =>
 
 function When({ meeting, day }: { meeting: Meeting; day?: boolean }) {
   return (
-    <span className="announcement-due">
+    <span className={`announcement-due${meeting.cancelled ? " is-off" : ""}`}>
       <Clock size={15} aria-hidden="true" />
       <time dateTime={meeting.starts}>
         {day && isToday(meeting) && "Today, "}
@@ -194,7 +208,7 @@ function Fold({
 function MeetingRow({ meeting }: { meeting: Meeting }) {
   const year = part(meeting.starts, { year: "numeric" });
   return (
-    <article className="meeting-row">
+    <article className={`meeting-row${meeting.cancelled ? " is-off" : ""}`}>
       <div className="meeting-day" aria-hidden="true">
         <span>{part(meeting.starts, { month: "short" })}</span>
         <strong>{part(meeting.starts, { day: "numeric" })}</strong>
@@ -210,24 +224,32 @@ function MeetingRow({ meeting }: { meeting: Meeting }) {
           {meeting.title}
         </a>
         <p>{meeting.audience}</p>
-        {at(meeting) > Date.now() && !meeting.joinable && (
-          <p>
-            <LinkState meeting={meeting} />
-          </p>
-        )}
+        {at(meeting) > Date.now() &&
+          !meeting.joinable &&
+          !meeting.cancelled && (
+            <p>
+              <LinkState meeting={meeting} />
+            </p>
+          )}
         {toImport(meeting) && <p>Attendance ready to import</p>}
       </div>
       <time className="meeting-time" dateTime={meeting.starts}>
         <span className="visually-hidden">
           {part(meeting.starts, { day: "numeric", month: "long" })}{" "}
         </span>
-        <strong>{clockLabel(meeting.starts)}</strong>
-        {isToday(meeting)
-          ? "Today"
-          : year === part(new Date().toISOString(), { year: "numeric" }) ||
-              at(meeting) > Date.now()
-            ? part(meeting.starts, { weekday: "short" })
-            : year}
+        {meeting.cancelled ? (
+          <em>Cancelled</em>
+        ) : (
+          <strong>{clockLabel(meeting.starts)}</strong>
+        )}
+        {meeting.cancelled
+          ? null
+          : isToday(meeting)
+            ? "Today"
+            : year === part(new Date().toISOString(), { year: "numeric" }) ||
+                at(meeting) > Date.now()
+              ? part(meeting.starts, { weekday: "short" })
+              : year}
       </time>
     </article>
   );
@@ -264,7 +286,7 @@ function MeetingList({
       {first ? (
         <FirstItem
           art={<PageDrawing view="meetings" />}
-          tile={TILE}
+          tile={MEETING_TILE}
           label={
             today
               ? distance(first, now).replace(/^Starts/, "Today, starts")
@@ -304,7 +326,11 @@ function MeetingList({
       )}
       {rest.length > 0 && (
         <section>
-          <h2>{restTitle(rest.length)}</h2>
+          <h2>
+            {first || rest.some(({ cancelled }) => !cancelled)
+              ? restTitle(rest.length)
+              : "Cancelled"}
+          </h2>
           {rest.map((meeting) => (
             <MeetingRow key={meeting.id} meeting={meeting} />
           ))}
@@ -690,6 +716,122 @@ function StaffTools({
   );
 }
 
+/** Correct a meeting. A new time sends a message, and the window says so. */
+function ChangeMeeting({
+  meeting,
+  change: { invited, join_uri },
+  reload,
+  close,
+}: {
+  meeting: Meeting;
+  change: NonNullable<Meeting["change"]>;
+  reload: () => Promise<void>;
+  close: () => void;
+}) {
+  const before = dateTimeInput(meeting.starts);
+  const [title, setTitle] = useState(meeting.title);
+  const [starts, setStarts] = useState(before);
+  const [uri, setUri] = useState(join_uri ?? "");
+  return (
+    <FormDialog
+      title="Change meeting"
+      confirm="Save changes"
+      close={close}
+      save={async () => {
+        await api(`meetings/${meeting.id}/change`, okSchema, {
+          title: title.trim(),
+          starts: typedMoment(starts, meeting.starts),
+          ...(join_uri !== null && { join_uri: uri.trim() }),
+        });
+        await reload();
+      }}
+    >
+      <label className="field">
+        Title
+        <input
+          required
+          maxLength={200}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        Starts
+        <input
+          type="datetime-local"
+          required
+          value={starts}
+          onChange={(event) => setStarts(event.target.value)}
+        />
+      </label>
+      {join_uri !== null && (
+        <label className="field">
+          Google Meet link
+          <input
+            type="url"
+            required
+            value={uri}
+            onChange={(event) => setUri(event.target.value)}
+          />
+        </label>
+      )}
+      {starts !== before && invited > 0 && (
+        <p className="muted" role="status">
+          The time is new, so {plural(invited, "student gets", "students get")}{" "}
+          a message.
+        </p>
+      )}
+    </FormDialog>
+  );
+}
+
+function CancelMeeting({
+  meeting,
+  invited,
+  reload,
+  close,
+}: {
+  meeting: Meeting;
+  invited: number;
+  reload: () => Promise<void>;
+  close: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  return (
+    <FormDialog
+      title="Cancel this meeting?"
+      confirm="Cancel meeting"
+      back="Keep meeting"
+      danger
+      ready={!!reason.trim()}
+      close={close}
+      save={async () => {
+        await api(`meetings/${meeting.id}/cancel`, okSchema, {
+          reason: reason.trim(),
+        });
+        await reload();
+      }}
+    >
+      <p className="muted">
+        {invited > 0 &&
+          `${plural(invited, "student gets", "students get")} a message with your reason. `}
+        This cannot be undone.
+      </p>
+      <label className="field">
+        Reason for students
+        <textarea
+          data-initial-focus
+          required
+          maxLength={500}
+          rows={3}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+    </FormDialog>
+  );
+}
+
 /** One meeting, built like the page of a post: a phone keeps the button to join at the bottom. */
 function MeetingPage({
   meeting,
@@ -713,12 +855,25 @@ function MeetingPage({
   const { offline } = useConnection();
   const today = isToday(meeting);
   const over = !today && at(meeting) < now;
+  const [shown, setShown] = useState<"change" | "cancel" | null>(null);
+  const { change } = meeting;
+  const changeButton = (place: string) =>
+    change && (
+      <button
+        type="button"
+        className={`button ${place}`}
+        disabled={busy || offline}
+        onClick={() => setShown("change")}
+      >
+        Change meeting
+      </button>
+    );
   return (
     <div className="post-frame">
       <div className="post-page">
         <header
           className="post-top"
-          style={{ "--band": TILE } as CSSProperties}
+          style={{ "--band": MEETING_TILE } as CSSProperties}
         >
           <button
             type="button"
@@ -741,63 +896,101 @@ function MeetingPage({
         </header>
         <div className="post-text meeting-text">
           {notice}
-          <p>
-            {over
-              ? "The call took place on Google Meet."
-              : "The call takes place on Google Meet."}
-            {!over &&
-              !looksAfter(meeting) &&
-              (connection.identity_connected
-                ? " Join with your college Google account, so that your attendance can be matched to you."
-                : connection.configured &&
-                  " To have your attendance counted, connect your college Google account on the Meetings page once, and join with it.")}
-          </p>
-          {looksAfter(meeting) && (
-            <StaffTools
-              meeting={meeting}
-              connection={connection}
-              busy={busy}
-              act={act}
-              reload={reload}
-            />
+          {meeting.cancelled ? (
+            <section className="called-off">
+              <h2>This meeting is cancelled</h2>
+              <p>{meeting.cancel_reason}</p>
+            </section>
+          ) : (
+            <p>
+              {over
+                ? "The call took place on Google Meet."
+                : "The call takes place on Google Meet."}
+              {!over &&
+                !looksAfter(meeting) &&
+                (connection.identity_connected
+                  ? " Join with your college Google account, so that your attendance can be matched to you."
+                  : connection.configured &&
+                    " To have your attendance counted, connect your college Google account on the Meetings page once, and join with it.")}
+            </p>
           )}
-        </div>
-        <aside aria-label="Join this meeting">
-          <section
-            className={`answer answer-bar${today && meeting.joinable ? "" : " is-quiet"}`}
-            aria-labelledby={heading}
-          >
-            <div className="answer-heading">
-              <h2 id={heading}>{distance(meeting, now)}</h2>
-              {!meeting.joinable && (
-                <p className="muted small">
-                  <LinkState meeting={meeting} />
-                </p>
-              )}
-            </div>
-            {meeting.joinable && (
-              <button
-                type="button"
-                className={`button${today ? " primary" : ""}`}
-                disabled={busy || offline}
-                onClick={() => join(meeting)}
-              >
-                {offline
-                  ? "Reconnect to join"
-                  : over
-                    ? "Open Google Meet"
-                    : "Join on Google Meet"}
-              </button>
+          {looksAfter(meeting) &&
+            (!meeting.cancelled || meeting.conferences.length > 0) && (
+              <StaffTools
+                meeting={meeting}
+                connection={connection}
+                busy={busy}
+                act={act}
+                reload={reload}
+              />
             )}
-          </section>
+        </div>
+        <aside aria-label={meeting.cancelled ? "Details" : "Join this meeting"}>
+          {!meeting.cancelled && (
+            <section
+              className={`answer answer-bar${today && meeting.joinable ? "" : " is-quiet"}`}
+              aria-labelledby={heading}
+            >
+              <div className="answer-heading">
+                <h2 id={heading}>{distance(meeting, now)}</h2>
+                {!meeting.joinable && (
+                  <p className="muted small">
+                    <LinkState meeting={meeting} />
+                  </p>
+                )}
+              </div>
+              {meeting.joinable && (
+                <button
+                  type="button"
+                  className={`button${today ? " primary" : ""}`}
+                  disabled={busy || offline}
+                  onClick={() => join(meeting)}
+                >
+                  {offline
+                    ? "Reconnect to join"
+                    : over
+                      ? "Open Google Meet"
+                      : "Join on Google Meet"}
+                </button>
+              )}
+              {changeButton("answer-wide")}
+            </section>
+          )}
+          {changeButton("answer-narrow")}
           <dl className="post-facts">
             <div>
               <dt>For</dt>
               <dd>{meeting.audience}</dd>
             </div>
           </dl>
+          {change && (
+            <button
+              type="button"
+              className="text-button post-remove"
+              disabled={busy || offline}
+              onClick={() => setShown("cancel")}
+            >
+              Cancel meeting
+            </button>
+          )}
         </aside>
       </div>
+      {change && shown === "change" && (
+        <ChangeMeeting
+          meeting={meeting}
+          change={change}
+          reload={reload}
+          close={() => setShown(null)}
+        />
+      )}
+      {change && shown === "cancel" && (
+        <CancelMeeting
+          meeting={meeting}
+          invited={change.invited}
+          reload={reload}
+          close={() => setShown(null)}
+        />
+      )}
     </div>
   );
 }

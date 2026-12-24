@@ -11,12 +11,18 @@ import { ArrowLeft, Check, Plus } from "lucide-react";
 import { z } from "zod";
 import { api, okSchema, type Poll } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
+import {
+  collegeDate,
+  collegeToday,
+  dateTimeInput,
+  typedMoment,
+} from "../lib/documents";
 import { openItem, returnToPortalList } from "../lib/portal-location";
 import { plural } from "../lib/reports";
 import { dayName, Due } from "./announcements";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
-import { PageHeading } from "./interaction";
+import { FormDialog, PageHeading } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const TILE = "#f0e6ff";
@@ -40,6 +46,16 @@ const kept = (poll: Poll) =>
       : "With names";
 const about = (poll: Poll) =>
   `${plural(poll.options.length, "choice")}, ${kept(poll).toLowerCase()}`;
+
+/** How long staff still have: "Open for 14 days", "Closes today" or "Closed". */
+function left(poll: Poll) {
+  if (closed(poll)) return "Closed";
+  const days = Math.round(
+    (Date.parse(collegeDate(poll.deadline)) - Date.parse(collegeToday())) /
+      86_400_000,
+  );
+  return days > 0 ? `Open for ${plural(days, "day")}` : "Closes today";
+}
 
 /** What came out of a poll, in one line. */
 function outcome(poll: Poll) {
@@ -198,6 +214,113 @@ function Results({ poll }: { poll: Poll }) {
   );
 }
 
+/** "8 people have voted", as far as this person may know. */
+const voters = (poll: Poll) =>
+  poll.change === "all"
+    ? "Nobody has voted yet"
+    : poll.results
+      ? plural(poll.results.total, "person has voted", "people have voted")
+      : "People have voted";
+
+/** Correct an open poll: everything before the first vote, then only the deadline. */
+function ChangePoll({
+  poll,
+  changed,
+  close,
+}: {
+  poll: Poll;
+  changed: () => Promise<void>;
+  close: () => void;
+}) {
+  const [title, setTitle] = useState(poll.title);
+  const [options, setOptions] = useState(poll.options.join("\n"));
+  const [mode, setMode] = useState<string>(poll.mode);
+  const [deadline, setDeadline] = useState(dateTimeInput(poll.deadline));
+  const words = poll.change === "all";
+  return (
+    <FormDialog
+      title="Change poll"
+      confirm="Save changes"
+      close={close}
+      save={async () => {
+        await api(`polls/${poll.id}/change`, okSchema, {
+          deadline: typedMoment(deadline, poll.deadline),
+          ...(words && {
+            title: title.trim(),
+            options: lines(options),
+            mode,
+          }),
+        });
+        await changed();
+      }}
+    >
+      {words ? (
+        <>
+          <label className="field">
+            Question
+            <input
+              required
+              maxLength={200}
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            Options, one per line
+            <textarea
+              required
+              rows={5}
+              value={options}
+              onChange={(event) => setOptions(event.target.value)}
+            />
+          </label>
+          <AnswerPrivacy value={mode} onChange={setMode} />
+        </>
+      ) : (
+        <p className="muted">
+          {voters(poll)}, so only the deadline can change.
+        </p>
+      )}
+      <label className="field">
+        Closes at
+        <input
+          type="datetime-local"
+          required
+          value={deadline}
+          onChange={(event) => setDeadline(event.target.value)}
+        />
+      </label>
+    </FormDialog>
+  );
+}
+
+/** The answers as they were typed, without empty lines. */
+const lines = (options: string) =>
+  options
+    .split("\n")
+    .map((option) => option.trim())
+    .filter(Boolean);
+
+function AnswerPrivacy({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (mode: string) => void;
+}) {
+  return (
+    <label className="field">
+      Answer privacy
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="identified">Identified answers</option>
+        <option value="anonymous">
+          Anonymous answers, participation tracked
+        </option>
+      </select>
+    </label>
+  );
+}
+
 /**
  * One poll. Like a post, a wide screen has the answer beside the choices, and a phone keeps it at
  * the bottom of the screen.
@@ -225,6 +348,18 @@ function PollPage({
   useEffect(() => {
     if (saved) title.current?.focus();
   }, [saved]);
+  const [shown, setShown] = useState<"change" | "close" | null>(null);
+  const changeButton = (place: string) =>
+    poll.change && (
+      <button
+        type="button"
+        className={`button ${place}`}
+        disabled={busy || offline}
+        onClick={() => setShown("change")}
+      >
+        Change poll
+      </button>
+    );
   const open = waiting(poll);
   const privacy = `${poll.mode === "anonymous" ? "Staff can see that you voted, not what you chose." : "Staff can see your name and what you chose."} You cannot change your vote.`;
 
@@ -234,7 +369,10 @@ function PollPage({
     setBusy(true);
     setError("");
     try {
-      await api(`polls/${poll.id}/vote`, okSchema, { choice });
+      await api(`polls/${poll.id}/vote`, okSchema, {
+        choice,
+        version: poll.version,
+      });
       await changed();
       setSaved(true);
     } catch (e) {
@@ -323,7 +461,7 @@ function PollPage({
                 ) : poll.eligible ? (
                   "You did not vote"
                 ) : (
-                  "Not sent to you"
+                  left(poll)
                 )}
               </h2>
               {!open && next.length > 0 && (
@@ -357,13 +495,15 @@ function PollPage({
               </p>
             )}
             {open && <p className="answer-note answer-wide">{privacy}</p>}
-            {!poll.eligible && (
+            {!poll.eligible && !closed(poll) && (
               <p className="answer-note">
                 Only the people it was sent to can vote.
               </p>
             )}
+            {changeButton("answer-wide")}
           </section>
           {open && <p className="answer-note answer-narrow">{privacy}</p>}
+          {changeButton("answer-narrow")}
           <dl className="post-facts">
             <div>
               <dt>Answers</dt>
@@ -380,8 +520,42 @@ function PollPage({
               </div>
             )}
           </dl>
+          {poll.change && (
+            <button
+              type="button"
+              className="text-button post-remove"
+              disabled={busy || offline}
+              onClick={() => setShown("close")}
+            >
+              Close now
+            </button>
+          )}
         </aside>
       </div>
+      {poll.change && shown === "change" && (
+        <ChangePoll
+          poll={poll}
+          changed={changed}
+          close={() => setShown(null)}
+        />
+      )}
+      {poll.change && shown === "close" && (
+        <FormDialog
+          title="Close this poll now?"
+          confirm="Close poll"
+          danger
+          save={async () => {
+            await api(`polls/${poll.id}/close`, okSchema, {});
+            await changed();
+          }}
+          close={() => setShown(null)}
+        >
+          <p className="muted">
+            {voters(poll)}. Nobody can vote after this, and students see the
+            result. This cannot be undone.
+          </p>
+        </FormDialog>
+      )}
     </div>
   );
 }
@@ -401,7 +575,7 @@ function PollCreator({ created }: { created: () => void }) {
         try {
           await api("polls", z.object({ id: z.number() }), {
             title,
-            options: options.split("\n"),
+            options: lines(options),
             mode,
             audience,
             deadline: new Date(deadline).toISOString(),
@@ -428,15 +602,7 @@ function PollCreator({ created }: { created: () => void }) {
           required
         />
       </label>
-      <label className="field">
-        Answer privacy
-        <select value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="identified">Identified answers</option>
-          <option value="anonymous">
-            Anonymous answers, participation tracked
-          </option>
-        </select>
-      </label>
+      <AnswerPrivacy value={mode} onChange={setMode} />
       <AudiencePicker kind="poll" value={audience} onChange={setAudience} />
       <label className="field">
         Closes at
@@ -449,8 +615,8 @@ function PollCreator({ created }: { created: () => void }) {
         />
       </label>
       <p className="notice">
-        Privacy mode is locked when the poll opens. Students will see the chosen
-        mode before voting.
+        After the first vote only the deadline can change. Students see the
+        chosen privacy before they vote.
       </p>
       <button className="button primary">Open poll</button>
       {message && (
@@ -487,7 +653,8 @@ export function Polls({
   if (poll)
     return (
       <PollPage
-        key={poll.id}
+        // A corrected poll starts afresh, so that an old choice never counts for a new answer.
+        key={`${poll.id}-${poll.version}`}
         poll={poll}
         next={polls
           .filter((other) => other.id !== poll.id && waiting(other))

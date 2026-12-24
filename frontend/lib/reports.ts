@@ -422,6 +422,8 @@ export const homeSchema = z.object({
         date: z.string().nullable(),
         sessions: scheduleSchema.shape.classes.shape.sessions,
         covered: z.boolean(),
+        /** The name of today's holiday. */
+        holiday: z.string().nullable(),
       }),
       seats: scheduleSchema.shape.seats,
       meetings: homeMeetings,
@@ -436,6 +438,7 @@ export const homeSchema = z.object({
       ),
       today: z.object({
         classes: z.number(),
+        holiday: z.string().nullable(),
         now: collegeClasses,
         next: collegeClasses,
         missing: collegeDaySchema.shape.missing,

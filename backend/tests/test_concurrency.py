@@ -56,6 +56,35 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(Participation.objects.count(), 1)
         self.assertEqual(AnonymousAnswer.objects.count(), 1)
 
+    def test_a_poll_never_changes_under_a_vote(self):
+        """A change and a first vote at one moment: whichever comes second is refused."""
+        for turn in range(4):
+            poll = Poll.objects.get(mode="anonymous")
+            Participation.objects.filter(poll=poll).delete()
+            AnonymousAnswer.objects.filter(poll=poll).delete()
+            seen, words = polls.version(poll), polls.clean(f"Question {turn}", ["Yes", "No"], "anonymous")
+
+            def vote():
+                polls.vote(User.objects.get(username="student"), poll, 1, seen)
+                return "vote"
+
+            def change():
+                polls.change(User.objects.get(username="owner"), poll, poll.deadline, words)
+                return "change"
+
+            def attempt(work):
+                try:
+                    return work()
+                except ValidationError:
+                    return "refused"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(self.worker, [lambda: attempt(vote), lambda: attempt(change)]))
+            self.assertEqual(results.count("refused"), 1, results)
+            poll.refresh_from_db()
+            self.assertEqual(poll.title == words["title"], "change" in results)
+            self.assertEqual(AnonymousAnswer.objects.filter(poll=poll).count(), int("vote" in results))
+
     def test_simultaneous_publication_retry_has_unique_obligations(self):
         publishing.write_revision(
             User.objects.get(username="publisher"),

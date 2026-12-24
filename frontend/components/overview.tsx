@@ -524,10 +524,14 @@ function CollegeToday({
       )}
       {!today.now.length && !today.next.length && (
         <p className="muted">
-          {today.classes ? "No more classes today." : "No classes today."}
+          {today.holiday
+            ? `${today.holiday}, no classes today.`
+            : today.classes
+              ? "No more classes today."
+              : "No classes today."}
         </p>
       )}
-      {without > 0 && (
+      {without > 0 && !today.holiday && (
         <p className="home-note">
           {plural(without, "batch has", "batches have")} no timetable for today:{" "}
           {today.missing

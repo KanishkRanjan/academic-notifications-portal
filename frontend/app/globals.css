@@ -1020,7 +1020,8 @@ main {
   outline: none;
 }
 .answer-narrow,
-.answer-jump {
+.answer-jump,
+.button.answer-narrow {
   display: none;
 }
 .answer ul {
@@ -1192,8 +1193,16 @@ main {
     display: block;
     margin: 0;
   }
-  .answer-wide {
+  .answer-wide,
+  .button.answer-wide {
     display: none;
+  }
+  .button.answer-narrow {
+    display: flex;
+    margin-top: 24px;
+  }
+  .post-text:has(.poll-results, .poll-options, .poll-outcome) {
+    padding-bottom: 24px;
   }
   .answer-bar {
     position: sticky;
@@ -2742,8 +2751,9 @@ pre {
 .academic-search {
   margin: 24px 0;
 }
-.account-status {
-  display: block;
+.account-links {
+  display: flex;
+  gap: 16px;
   margin-top: 8px;
 }
 .academic-summary + .editor {
@@ -3260,6 +3270,35 @@ pre {
   color: var(--ink);
   font-size: var(--text-16);
   font-weight: 600;
+}
+/* A meeting that is called off: everything about it steps back except that word. */
+.meeting-row.is-off .post-title {
+  color: var(--muted);
+}
+.meeting-time em {
+  color: var(--error-700);
+  font-style: normal;
+  font-weight: 550;
+}
+.announcement-due.is-off {
+  color: var(--muted);
+}
+.announcement-due.is-off time {
+  text-decoration: line-through;
+}
+.called-off {
+  padding: 20px 24px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--error-0) 70%, white);
+}
+.called-off h2 {
+  margin: 0 0 4px;
+  font-size: var(--text-18);
+}
+.called-off p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .meeting-trouble {
   color: var(--error-700);
@@ -3870,6 +3909,76 @@ pre {
 @media (max-width: 900px) {
   .minor-list li > div {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.year-table td:last-child {
+  text-align: right;
+}
+.holidays-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 4px;
+}
+.holiday-rows,
+.category-rows {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-14);
+}
+.holiday-rows li,
+.category-rows li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.category-rows li {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  min-height: 48px;
+  padding: 0;
+}
+.category-rows + .button {
+  margin-top: 24px;
+}
+.holiday-rows strong,
+.category-rows strong {
+  font-weight: 550;
+}
+.holiday-rows strong {
+  font-size: var(--text-16);
+}
+.holiday-rows span,
+.category-rows span {
+  color: var(--muted);
+}
+.holiday-line {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #ffedd9;
+  font-size: var(--text-14);
+}
+
+@media (max-width: 600px) {
+  .year-table td:last-child {
+    text-align: left;
+  }
+  .holiday-rows li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 14px 0;
+  }
+  .holiday-rows span {
+    grid-row: 2;
+  }
+  .holiday-rows .text-button {
+    grid-area: 1 / 2 / 3;
   }
 }
 
@@ -5104,19 +5213,6 @@ h2 + .policy-tiles {
   min-height: 44px;
   margin-top: 4px;
 }
-.category-manager-list {
-  display: grid;
-  max-height: 12rem;
-  margin-bottom: 16px;
-  overflow: auto;
-}
-.category-manager-list label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  padding-block: 4px;
-}
 @media (max-width: 600px) {
   .policy-search {
     width: 100%;
@@ -5396,6 +5492,20 @@ input.switch:focus-visible {
 .dialog-actions {
   margin-top: 8px;
 }
+.modal .form-window {
+  margin-top: 0;
+}
+.form-window .choice {
+  gap: 12px;
+}
+.form-window .choice + .dialog-actions {
+  margin-top: 24px;
+}
+/* Getting rid of the thing stands apart from leaving and saving. */
+.dialog-remove {
+  margin-right: auto;
+  color: var(--error-700);
+}
 .two-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -5501,6 +5611,14 @@ input.switch:focus-visible {
 @media (max-width: 600px) {
   .two-fields {
     grid-template-columns: 1fr;
+  }
+  .form-window .two-fields {
+    grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+    column-gap: 12px;
+    row-gap: 0;
+  }
+  .account-links {
+    justify-content: flex-end;
   }
   .role-editor-head {
     flex-direction: column;
@@ -5940,6 +6058,46 @@ dialog .document-editor-grid + .field {
   .page-heading-actions:has(.week-switch) {
     margin-right: -12px;
   }
+}
+/* A holiday fills its day. An exam on it stays on top, and the name keeps clear of it. */
+.calendar-holiday {
+  position: absolute;
+  z-index: 0;
+  right: 3px;
+  left: 1px;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  height: calc(var(--rows) * var(--hour));
+  padding: calc(var(--from) * var(--hour) + 32px) 8px 0;
+  border-radius: 8px;
+  background: #ffedd9;
+  color: var(--muted);
+  font-size: var(--text-14);
+  text-align: center;
+}
+.calendar-holiday + ul {
+  background: none;
+}
+.calendar-holiday svg {
+  width: 96px;
+  height: auto;
+  margin-bottom: 8px;
+}
+.calendar-holiday strong {
+  max-width: 100%;
+  color: var(--ink);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.single .calendar-holiday {
+  padding-top: calc(var(--from) * var(--hour) + 96px);
+}
+.single .calendar-holiday svg {
+  width: 150px;
+}
+.single .calendar-holiday strong {
+  font-size: var(--text-18);
 }
 .calendar-free {
   position: absolute;
@@ -7090,6 +7248,9 @@ dialog:has(.class-groups) .document-editor-grid {
 .next-up.meeting {
   background: #e4e9f2;
 }
+.next-up.holiday {
+  background: #ffedd9;
+}
 .next-up > span:first-child {
   font-weight: 550;
 }
@@ -7375,12 +7536,6 @@ dialog:has(.class-groups) .document-editor-grid {
   }
   .choices {
     gap: 0;
-  }
-  .category-manager-list {
-    max-height: none;
-  }
-  .category-manager-list label {
-    grid-template-columns: minmax(0, 1fr) 176px;
   }
   /* Each kind of post gets its name on one line and its six choices below, so nothing hides
      off the side. */

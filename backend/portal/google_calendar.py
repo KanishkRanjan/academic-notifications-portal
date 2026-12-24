@@ -102,13 +102,24 @@ def _remove(events):
 
 
 def _queue_classes(document):
-    """Bring the class calendars in line with what students see, from today to the timetable's end.
+    first, last = documents.span(document)
+    return _queue_dates(documents.batch_ids(document), first, last)
+
+
+def queue_holiday(*dates):
+    """Queue calendar changes after a holiday is added, moved or removed. Takes (first, last) pairs."""
+    if not configured():
+        return 0
+    first, last = min(d for d, _ in dates), max(d for _, d in dates)
+    return _queue_dates(list(documents.Shown(first, last).by_batch), first, last)
+
+
+def _queue_dates(batches, first, last):
+    """Bring the class calendars in line with what students see on these dates, from today on.
 
     An event for a class that did not change moves to the new timetable's record without a call to
     Google, so changing one class of a long timetable changes only that class's events.
     """
-    batches = documents.batch_ids(document)
-    first, last = documents.span(document)
     first = max(first, documents.today())
     if last < first:
         return 0

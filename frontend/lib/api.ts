@@ -26,6 +26,9 @@ export const announcementTopicSchema = z.object({
   label: z.string(),
   usage: topicUsageSchema,
 });
+export const topicCountsSchema = z.array(
+  announcementTopicSchema.extend({ posts: z.number() }),
+);
 export const sessionSchema = z.object({
   csrf: z.string(),
   google_signin: z.boolean(),
@@ -83,6 +86,7 @@ export const POST_KINDS = {
   exam: "Exam notice",
   policy: "Policy",
   timetable: "Class card",
+  meeting: "Meeting",
 };
 /** The same requests as staff write them. */
 export const requestFieldsSchema = z.object({
@@ -132,6 +136,8 @@ export const postSchema = z.object({
   revision_id: z.number(),
   number: z.number(),
   kind: z.string(),
+  /** Inbox only: the meeting that a message is about. */
+  meeting_id: z.number().nullable(),
   topics: z.array(announcementTopicSchema),
   title: z.string(),
   body: z.string(),
@@ -250,6 +256,10 @@ export const pollSchema = z.object({
   deadline: z.string(),
   opened: z.boolean(),
   threshold: z.number(),
+  /** Names what a voter reads, so that nobody votes in a poll that was corrected meanwhile. */
+  version: z.string(),
+  /** What this person may still correct. After the first vote it is only the deadline. */
+  change: z.enum(["all", "deadline"]).nullable(),
   /** Whether this person is asked to vote. */
   eligible: z.boolean(),
   voted: z.boolean(),

@@ -16,6 +16,12 @@ export const meetingsSchema = z.array(
     area_id: z.number(),
     audience: z.string(),
     joinable: z.boolean(),
+    cancelled: z.boolean(),
+    cancel_reason: z.string(),
+    /** For whoever may change it: how many people get a message, and the link if staff typed it. */
+    change: z
+      .object({ invited: z.number(), join_uri: z.string().nullable() })
+      .nullable(),
     can_import: z.boolean(),
     can_read: z.boolean(),
     can_associate: z.boolean(),

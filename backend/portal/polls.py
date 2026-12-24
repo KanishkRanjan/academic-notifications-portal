@@ -1,20 +1,88 @@
+"""Voting, and correcting a poll that is still open."""
+
+import hashlib
+import json
+
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
-from .access import lock_portal
-from .models import Participation, IdentifiedAnswer, AnonymousAnswer
+from .access import audit, lock_portal, require
+from .models import AnonymousAnswer, IdentifiedAnswer, Participation, Poll
+
+
+def version(poll):
+    """Names what a voter reads: the question, the answers and whether the vote is anonymous."""
+    shown = json.dumps([poll.title, poll.options, poll.mode])
+    return hashlib.sha256(shown.encode()).hexdigest()[:16]
+
+
+def clean(title, options, mode):
+    if (
+        mode not in {"identified", "anonymous"}
+        or not isinstance(options, list)
+        or not 2 <= len(options) <= 20
+        or any(not isinstance(o, str) or not o.strip() or len(o) > 200 for o in options)
+        or len({o.strip() for o in options}) != len(options)
+    ):
+        raise ValidationError("Choose a mode and 2–20 unique options.")
+    return {"title": title, "options": [o.strip() for o in options], "mode": mode}
+
+
+def clean_deadline(deadline):
+    if not deadline or deadline <= timezone.now():
+        raise ValidationError("Choose a future deadline.")
+    return deadline
+
+
+def _open_poll(user, poll):
+    lock_portal()
+    poll = Poll.objects.select_for_update().get(pk=poll.pk)
+    require(user, "poll.manage", poll.area)
+    if poll.deadline <= timezone.now():
+        raise ValidationError("This poll is closed, and stays closed.")
+    return poll
 
 
 @transaction.atomic
-def vote(user, poll, choice):
+def change(user, poll, deadline, words=None):
+    """Correct an open poll. After the first vote only its deadline may change."""
+    poll = _open_poll(user, poll)
+    old = {"deadline": poll.deadline.isoformat()}
+    if words is not None and words != {k: getattr(poll, k) for k in words}:
+        if Participation.objects.filter(poll=poll).exists():
+            raise ValidationError("Someone has already voted, so only the deadline can change.")
+        old |= {k: getattr(poll, k) for k in words}
+        for field, value in words.items():
+            setattr(poll, field, value)
+    poll.deadline = clean_deadline(deadline)
+    poll.save()
+    audit(user, "poll.change", poll.pk, details={"before": old})
+    return poll
+
+
+@transaction.atomic
+def close(user, poll):
+    poll = _open_poll(user, poll)
+    before, poll.deadline = poll.deadline, timezone.now()
+    poll.save(update_fields=["deadline"])
+    audit(user, "poll.close", poll.pk, details={"deadline": before.isoformat()})
+    return poll
+
+
+@transaction.atomic
+def vote(user, poll, choice, seen=None):
+    """Record one vote. `seen` is the version on the voter's screen, which may have changed since."""
     lock_portal()
+    poll = Poll.objects.get(pk=poll.pk)
     if not poll.opened or poll.deadline <= timezone.now() or not poll.audience.filter(pk=user.pk).exists():
         raise ValidationError("Poll closed or you are outside its audience.")
     if type(choice) is not int or not 0 <= choice < len(poll.options):
         raise ValidationError("Choose one available option.")
     if Participation.objects.filter(poll=poll, user=user).exists():
         raise ValidationError("You have already voted.")
+    if seen is not None and seen != version(poll):
+        raise ValidationError("This poll was corrected a moment ago. Load the page again before you vote.")
     participation = Participation.objects.create(poll=poll, user=user)
     if poll.mode == "identified":
         IdentifiedAnswer.objects.create(participation=participation, choice=choice)

@@ -82,6 +82,92 @@ export function Dialog({
   );
 }
 
+/** A window with a few fields. It stays open, with what went wrong, until it is saved. */
+export function FormDialog({
+  title,
+  confirm,
+  back = "Go back",
+  danger = false,
+  ready = true,
+  remove,
+  save,
+  close,
+  children,
+}: {
+  title: string;
+  confirm: string;
+  back?: string;
+  /** What it does cannot be undone, so its button is red. */
+  danger?: boolean;
+  ready?: boolean;
+  /** A red link at the left for getting rid of the thing itself. */
+  remove?: { label: string; run: () => Promise<unknown> | void };
+  save: () => Promise<unknown>;
+  close: () => void;
+  children?: ReactNode;
+}) {
+  const heading = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async (work: () => Promise<unknown> | void) => {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+      close();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The request failed.");
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog heading={heading} onDismiss={busy ? undefined : close}>
+      <h2 id={heading}>{title}</h2>
+      <form
+        className="form-window"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void run(save);
+        }}
+      >
+        {children}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions">
+          {remove && (
+            <button
+              type="button"
+              className="text-button dialog-remove"
+              disabled={busy}
+              onClick={() => void run(remove.run)}
+            >
+              {remove.label}
+            </button>
+          )}
+          <button
+            type="button"
+            className="button"
+            data-initial-focus={danger ? "" : undefined}
+            disabled={busy}
+            onClick={close}
+          >
+            {back}
+          </button>
+          <button
+            className={`button primary${danger ? " danger-button" : ""}`}
+            disabled={busy || !ready}
+          >
+            {confirm}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 /** The time, moving on while the page stays open, so “Now” and “Next” stay right. */
 export function useNow() {
   const [now, setNow] = useState(() => Date.now());
