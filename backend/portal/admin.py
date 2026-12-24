@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.apps import apps
+from django.http import HttpResponseRedirect
 from .access import is_owner
 from .models import AccountSecurity, AnonymousAnswer, Phone
 
@@ -13,6 +14,12 @@ class PortalAdminSite(admin.AdminSite):
             and is_owner(request.user)
             and not AccountSecurity.objects.filter(user=request.user, must_change_password=True).exists()
         )
+
+    def login(self, request, extra_context=None):
+        """People sign in and choose passwords on the portal's own pages, which limit wrong guesses."""
+        return HttpResponseRedirect("/")
+
+    password_change = login
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):

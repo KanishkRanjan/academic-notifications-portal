@@ -8,6 +8,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.admin import site
+from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -278,6 +279,30 @@ class PermissionTests(Misuse):
                 self.role.pk,
             )
 
+    def test_somebody_whose_higher_role_starts_later_is_protected_already(self):
+        clerk = self.staff("clerk", ["accounts.provision", "roles.assign"])
+        dean = User.objects.create_user("next.dean", email="next.dean@example.invalid")
+        high = Role.objects.create(name="Dean", rank=99, capabilities=["accounts.provision"])
+        low = Role.objects.create(name="Helper", rank=1, capabilities=["accounts.provision"])
+        Assignment.objects.create(
+            user=dean,
+            role=high,
+            scope=self.college,
+            assigned_by=self.owner,
+            starts=timezone.now() + timedelta(days=1),
+            reason="Test",
+        )
+        self.send(
+            clerk, "onboarding/staff-status", {"user_id": dean.pk, "active": False, "reason": "Test"}, 403
+        )
+        dean.refresh_from_db()
+        self.assertTrue(dean.is_active)
+        with self.assertRaisesMessage(PermissionDenied, "higher or equal authority"):
+            access.assign_role(
+                clerk,
+                {"user_id": dean.pk, "role_id": low.pk, "scope_id": self.college.pk, "reason": "Test"},
+            )
+
     def test_students_are_not_listed_among_the_people_with_rights(self):
         listed = {person["id"] for person in area_controls(self.manager, self.area)["users"]}
         self.assertIn(self.manager.pk, listed)
@@ -336,6 +361,19 @@ class AccountTests(Misuse):
         self.assertContains(change(PASSWORD), "Too many attempts", status_code=400)
         self.publisher.refresh_from_db()
         self.assertTrue(self.publisher.check_password(PASSWORD))
+
+    def test_the_data_inspector_has_no_sign_in_of_its_own(self):
+        self.owner.set_password(PASSWORD)
+        self.owner.is_staff = True
+        self.owner.save()
+        client = Client()
+        sent = {"username": self.owner.username, "password": PASSWORD}
+        self.assertRedirects(client.post("/admin/login/", sent), "/", fetch_redirect_response=False)
+        self.assertIsNone(client.get("/api/session").json()["user"])
+        signed_in = self.client_for(self.owner)
+        self.assertEqual(signed_in.get("/admin/").status_code, 200)
+        changed = signed_in.post("/admin/password_change/", {"old_password": PASSWORD})
+        self.assertRedirects(changed, "/", fetch_redirect_response=False)
 
     def test_a_new_password_ends_the_trust_in_earlier_devices(self):
         def sign_in(client, password, address="10.0.0.1"):

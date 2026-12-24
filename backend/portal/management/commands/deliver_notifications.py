@@ -63,6 +63,8 @@ class Command(BaseCommand):
                     subject, body = (
                         emails.reminder(row, reminders.PREFIX) if reminding else emails.post(row.recipient)
                     )
+                    # A title may hold a line break, and an email's subject may not.
+                    subject = " ".join(subject.split())
                     send_mail(subject, body, None, [row.recipient.user.email], fail_silently=False)
                     row.status = "sent"
                     row.error = ""

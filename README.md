@@ -33,7 +33,7 @@ Everyone starts on the overview. It shows students what needs their response, wh
 
 - `student`: do what posts ask for, respond to forms, vote and set notification preferences.
 - `publisher`: write announcements, manage forms and polls, and review authorized reports.
-- `owner`: manage permissions and the academic roster; inspect records in [Django Admin](http://127.0.0.1:3100/admin/).
+- `owner`: manage permissions and the academic roster; after signing in, inspect records in [Django Admin](http://127.0.0.1:3100/admin/).
 
 These are example permission assignments, not hard-coded institutional roles. One person can hold several scoped roles.
 

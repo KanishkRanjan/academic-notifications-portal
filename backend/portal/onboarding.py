@@ -160,7 +160,7 @@ def staff_status(actor, data):
         raise PermissionDenied("The owner and your own account are protected.")
     if (
         not access.resolve(actor, scope=Scope.objects.get(pk=1))["bypass"]
-        and access.active_assignments(user).exists()
+        and access.held_assignments(user).exists()
     ):
         raise PermissionDenied("A college-wide administrator must manage an account with responsibilities.")
     user.is_active = data["active"]
