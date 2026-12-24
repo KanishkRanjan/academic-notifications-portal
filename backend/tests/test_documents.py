@@ -448,6 +448,71 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(documents.my_seats(users[0])[0]["position"], expected[1]["position"])
         self.assertEqual(len(documents.my_seats(users[0])), 1)  # the replaced plan no longer shows
 
+    def replace(self, document, title="End-semester exam"):
+        """Publish the same sheet again as a new version of this plan."""
+        document.refresh_from_db()
+        newer = self.upload("seating", [("plan.pdf", seating_sheet()[0].pdf())], title, document)
+        documents.set_context(self.owner, newer, {"date": "2027-01-20", "starts": "09:30", "ends": "12:30"})
+        newer.refresh_from_db()
+        documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
+        return newer
+
+    def test_a_student_whose_seat_stays_the_same_still_reads_it_in_the_notice(self):
+        document, expected, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        notice = Recipient.objects.get(user=users[0], revision__documents=document)
+        client = Client()
+        client.force_login(users[0])
+
+        def seat():
+            rows = client.get("/api/inbox").json()
+            return next(row["personal"] for row in rows if row["id"] == notice.revision.item_id)
+
+        before = seat()
+        self.assertIn(expected[0]["position"], before[0])
+        # Nobody moved, so this version has no notice of its own.
+        same = self.replace(document)
+        self.assertFalse(same.revisions.exists())
+        self.assertEqual(seat(), before)
+        # A student of another batch got a seat, so this version has a notice for other batches.
+        self.student(expected[3]["roll"], expected[3]["name"], "Noether", "Ring")
+        wider = self.replace(same)
+        self.assertNotEqual(wider.revisions.get().item_id, notice.revision.item_id)
+        self.assertFalse(Recipient.objects.filter(user=users[0], revision__documents=wider).exists())
+        self.assertEqual(seat(), before)
+        self.assertIn(f"Room {expected[0]['room']}", emails.post(notice)[1])
+        # Somebody who really lost the seat is told so by the old notice too.
+        Seat.objects.filter(document=wider, student__user=users[0]).delete()
+        self.assertEqual(seat(), ["You do not have a seat in the current version of this plan."])
+
+    def test_an_upload_that_failed_does_not_stop_the_next_correction(self):
+        document, _, _ = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        document.refresh_from_db()
+
+        def correct():
+            raw = SimpleUploadedFile("plan.pdf", seating_sheet()[0].pdf())
+            return documents.create(self.owner, "seating", "Corrected", [raw], document)
+
+        failed = correct()
+        Upload.objects.filter(document_file__document=failed).update(scan="infected")
+        self.assertEqual(documents.refresh(failed).status, "failed")
+        waiting = correct()
+        with self.assertRaisesMessage(ValidationError, "Publish or discard it first"):
+            correct()
+        client = Client()
+        client.force_login(self.owner)
+        for one in (failed, waiting):  # the second one still waits for its scan
+            answer = client.post(
+                f"/api/documents/{one.pk}/discard",
+                {"reason": "Wrong file"},
+                content_type="application/json",
+            )
+            self.assertEqual((answer.status_code, answer.json()["status"]), (200, "discarded"))
+        self.assertEqual(correct().status, "scanning")
+        with self.assertRaisesMessage(ValidationError, "Only a document under review"):
+            documents.discard(self.owner, document, "A published plan stays")
+
     def test_the_schedule_holds_only_the_readers_own_seat(self):
         document, expected, users = self.seating_ready()
         documents.publish(self.owner, document, self.settle(document)["fingerprint"])
@@ -866,6 +931,32 @@ class CalendarSyncTests(DocumentFlowTests):
         self.drain()
         self.assertEqual(rooms(), {"Room 602"})
         self.assertEqual(len(self.google.events), expected_events)
+
+    def test_a_job_that_was_interrupted_is_done_again(self):
+        self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        with patch.object(google_calendar, "sync_share", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                google_calendar.process_one()
+        share = CalendarShare.objects.get(status="running")
+        self.drain()
+        share.refresh_from_db()
+        self.assertEqual(share.status, "running")  # somebody may still be working on it
+        CalendarShare.objects.filter(pk=share.pk).update(next_attempt=timezone.now())
+        CalendarEvent.objects.update(next_attempt=timezone.now())
+        self.drain()
+        share.refresh_from_db()
+        self.assertEqual((share.status, share.attempts), ("synced", 2))
+        self.assertFalse(CalendarEvent.objects.exclude(status="synced").exists())
+        # One that stops its worker every time ends as failed, where staff see it and can retry.
+        CalendarShare.objects.filter(pk=share.pk).update(
+            status="running", attempts=google_calendar.MAX_ATTEMPTS, next_attempt=timezone.now()
+        )
+        self.drain()
+        self.assertEqual(google_calendar.status()["failures"], ["This job was interrupted too often."])
+        self.assertEqual(google_calendar.retry_failed(), 1)
 
     def test_exam_events_follow_new_versions_and_failures_are_reported(self):
         document, expected, users = self.seating_ready()

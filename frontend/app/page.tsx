@@ -494,6 +494,8 @@ export default function Portal() {
   useEffect(() =>
     onNotification((address) => {
       go(address);
+      // The page may be open already, with what it read before this was sent.
+      setVisit((count) => count + 1);
       void refresh().catch(() => {});
     }),
   );

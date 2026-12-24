@@ -170,8 +170,14 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
     if replaces is not None:
         if replaces.kind != kind or replaces.status != "published":
             raise ValidationError("A new version can only replace a published document of the same type.")
-        if replaces.replacements.exclude(status="discarded").exists():
+        # A file that could not be read is no version, so another try may follow it.
+        newer = replaces.replacements.exclude(status__in=["discarded", "failed"])
+        if newer.filter(status="published").exists():
             raise ValidationError("That document already has a newer version. Replace the newest one.")
+        if newer.exists():
+            raise ValidationError(
+                "A new version of that document is already uploaded. Publish or discard it first."
+            )
     with transaction.atomic():
         document = DocumentImport.objects.create(kind=kind, title=title, author=actor, replaces=replaces)
         if details:
@@ -1723,10 +1729,15 @@ def my_sessions(user, week=None):
 
 
 def seat_in(revision, user):
-    """This person's seat in the plan that this notice belongs to, as it is now."""
-    return Seat.objects.filter(
-        document__in=live_plans(), student__user=user, document__revisions__item=revision.item
-    ).first()
+    """This person's seat in the plan that this notice belongs to, as it is now.
+
+    A new version may have a notice of its own, or none when nobody's seat changed, so this follows
+    the plans themselves.
+    """
+    plan = DocumentImport.objects.filter(revisions__item=revision.item, kind="seating").first()
+    while plan and (newer := plan.replacements.filter(status="published").first()):
+        plan = newer
+    return Seat.objects.filter(document=plan, student__user=user).first()
 
 
 def personal_lines(revision, user):

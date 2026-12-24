@@ -27,6 +27,7 @@ from portal.models import (
     Area,
     Assignment,
     AuthRateLimit,
+    Batch,
     Category,
     Conference,
     ContentItem,
@@ -687,6 +688,43 @@ class SmallerTests(Seeded):
                 REMOTE_ADDR="10.0.0.9",
             )
         self.assertEqual(GuestViewDaily.objects.get(revision=revision).views, 4)
+
+    def test_values_that_cannot_be_stored_are_refused_with_a_reason(self):
+        text = {
+            "kind": "general",
+            "audience": ["college"],
+            "title": "Hours",
+            "summary": "New",
+            "body": "A\0B",
+        }
+        client = Client()
+        client.force_login(self.owner)
+
+        def send(route, body):
+            return client.post(f"/api/{route}", body, content_type="application/json")
+
+        form = FormVersion.objects.first()
+        for route, data in (
+            ("posts", text),
+            ("posts", {**text, "body": "B", "A\0B": 1}),
+            (f"forms/{form.pk}/submit", {"answers": {"a": ["fine", "A\0B"]}}),
+        ):
+            with self.subTest(route):
+                answer = send(route, json.dumps(data))
+                self.assertEqual(answer.status_code, 400)
+                self.assertIn("hidden character", answer.json()["detail"][0])
+        for address in (
+            "roster/students?q=%00",
+            "timetables/day?date=9999-12-31",
+            f"timetables/batch/{Batch.objects.first().pk}?week=9999-12-27",
+        ):
+            with self.subTest(address):
+                self.assertEqual(client.get(f"/api/{address}").status_code, 400)
+        client.force_login(self.student)
+        self.assertEqual(client.get("/api/my-schedule?week=9999-12-27").status_code, 400)
+        # Far too deep for a function that calls itself.
+        deep = '{"title": ' + "[" * 600 + "]" * 600 + "}"
+        self.assertEqual(send("posts", deep).status_code, 400)
 
     def test_only_staff_receive_the_list_of_sections(self):
         client = Client()
