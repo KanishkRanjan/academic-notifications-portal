@@ -58,9 +58,13 @@ DATABASES = {
         "HOST": u.hostname or "localhost",
         "PORT": u.port or 5432,
         "OPTIONS": {
-            k: v[-1]
-            for k, v in parse_qs(u.query).items()
-            if k in {"sslmode", "sslrootcert", "connect_timeout"}
+            **{
+                k: v[-1]
+                for k, v in parse_qs(u.query).items()
+                if k in {"sslmode", "sslrootcert", "connect_timeout"}
+            },
+            # Compiling a long query before running it took a report from 0.06 to 4 seconds on the demo server.
+            "options": "-c jit=off",
         },
     }
 }
