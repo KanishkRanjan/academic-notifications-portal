@@ -312,7 +312,7 @@ class UploadScanningTests(TestCase):
         steps = [
             ("put_object", lambda: upload_storage.put(upload, b"private-content")),
             ("get_object", lambda: upload_storage.read(upload, 10)),
-            ("delete_object", lambda: upload_storage.clean_up_uncommitted(upload)),
+            ("delete_object", lambda: upload_storage.delete(upload)),
         ]
         for method, call in steps:
             for error, kind in [

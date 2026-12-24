@@ -113,13 +113,13 @@ def organizer_allowed(user):
 
 
 def begin(request, purpose):
-    require_configuration()
     if purpose not in {"identity", "organizer"}:
         raise ValidationError("Choose identity or organizer connection.")
     if purpose == "organizer" and not organizer_allowed(request.user):
         from django.core.exceptions import PermissionDenied
 
         raise PermissionDenied("Meeting creation or management permission is required.")
+    require_configuration()
     if not request.session.session_key:
         request.session.save()
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)

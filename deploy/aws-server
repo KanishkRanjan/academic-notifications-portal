@@ -28,6 +28,9 @@ create() {
     aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration \
         BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
     aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+    # A deleted file can still be brought back for 30 days, and is then gone.
+    aws s3api put-bucket-lifecycle-configuration --bucket "$bucket" --lifecycle-configuration \
+        '{"Rules":[{"ID":"deleted-files","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":30},"Expiration":{"ExpiredObjectDeleteMarker":true},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'
 
     # The server's own rights: its files, one sender, and Session Manager instead of SSH.
     if ! aws iam get-role --role-name $name >/dev/null 2>&1; then

@@ -31,6 +31,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "portal.middleware.PrivateCacheMiddleware",
+    "portal.middleware.MessageSizeMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [
@@ -110,7 +111,9 @@ MEET_CLIENT_SECRET = os.environ.get("MEET_CLIENT_SECRET", "")
 MEET_TOKEN_KEY = os.environ.get("MEET_TOKEN_KEY", "")
 MEET_REDIRECT_URI = os.environ.get("MEET_REDIRECT_URI", "")
 UPLOAD_SCAN_COMMAND = os.environ.get("UPLOAD_SCAN_COMMAND", "")
-DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
+# The largest message, refused before it is read: from a visitor, from someone signed in, and with files.
+MESSAGE_LIMITS = {"visitor": 64 * 1024, "signed_in": 2 * 1024 * 1024, "files": 22 * 1024 * 1024}
+DATA_UPLOAD_MAX_MEMORY_SIZE = MESSAGE_LIMITS["signed_in"]
 FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 FILE_UPLOAD_TEMP_DIR = os.environ.get("TMPDIR", str(BASE_DIR.parent / ".runtime" / "tmp"))
 
@@ -137,6 +140,9 @@ ACCOUNT_RESET_IP_LIMIT = int(os.environ.get("ACCOUNT_RESET_IP_LIMIT", "100"))
 ACCOUNT_RESET_EMAIL_LIMIT = int(os.environ.get("ACCOUNT_RESET_EMAIL_LIMIT", "3"))
 ACCOUNT_LOGIN_IP_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_IP_LIMIT", "200"))
 ACCOUNT_LOGIN_USER_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_USER_LIMIT", "10"))
+ACCOUNT_LOGIN_NAME_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_NAME_LIMIT", "50"))
+# Only behind a gateway that replaces X-Client-Address, such as deploy/Caddyfile.
+TRUST_CLIENT_ADDRESS = os.environ.get("TRUST_CLIENT_ADDRESS", "0") == "1"
 
 ANONYMOUS_VIEWS_ENABLED = os.environ.get("ANONYMOUS_VIEWS_ENABLED", "1") == "1"
 

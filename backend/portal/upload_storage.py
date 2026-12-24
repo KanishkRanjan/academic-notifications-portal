@@ -69,8 +69,11 @@ def read(upload, limit):
         raise ValidationError("Stored file is unavailable. Contact support.") from None
 
 
-def clean_up_uncommitted(upload):
+def delete(upload):
+    """Whether the stored file is gone."""
     try:
         client(settings.UPLOAD_S3_REGION).delete_object(**object_params(upload))
+        return True
     except (BotoCoreError, ClientError) as error:
-        logger.warning("Could not remove uncommitted S3 upload %s: %s", upload.pk, reason(error))
+        logger.warning("Could not remove S3 upload %s: %s", upload.pk, reason(error))
+        return False

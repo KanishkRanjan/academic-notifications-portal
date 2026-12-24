@@ -18,7 +18,7 @@ FILES.mkdir(parents=True, exist_ok=True)
 upload_storage.client = None
 upload_storage.put = lambda upload, data: (FILES / str(upload.pk)).write_bytes(data)
 upload_storage.read = lambda upload, limit: (FILES / str(upload.pk)).read_bytes()[:limit]
-upload_storage.clean_up_uncommitted = lambda upload: (FILES / str(upload.pk)).unlink(missing_ok=True)
+upload_storage.delete = lambda upload: (FILES / str(upload.pk)).unlink(missing_ok=True) is None
 
 if __name__ == "__main__":
     from django.core.management import execute_from_command_line

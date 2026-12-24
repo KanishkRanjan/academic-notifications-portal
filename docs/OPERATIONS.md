@@ -115,12 +115,16 @@ Use a trusted configured origin for recovery links. `ACCOUNT_PUBLIC_ORIGIN` must
 | `PASSWORD_RESET_TIMEOUT` | 3600 seconds | Invitation and recovery token lifetime |
 | `ACCOUNT_RESET_EMAIL_LIMIT` | 3 per hour | Recovery requests per email address |
 | `ACCOUNT_RESET_IP_LIMIT` | 100 per hour | Recovery requests per connection IP |
-| `ACCOUNT_LOGIN_USER_LIMIT` | 10 per 15 minutes | API login attempts per username |
-| `ACCOUNT_LOGIN_IP_LIMIT` | 200 per 15 minutes | API login attempts per connection IP |
+| `ACCOUNT_LOGIN_USER_LIMIT` | 10 per 15 minutes | Wrong passwords per username from one address, and per username from one known device |
+| `ACCOUNT_LOGIN_NAME_LIMIT` | 50 per 15 minutes | Wrong passwords per username from all addresses together |
+| `ACCOUNT_LOGIN_IP_LIMIT` | 200 per 15 minutes | Wrong passwords per address, whatever the username |
+| `TRUST_CLIENT_ADDRESS` | `0` | Set to `1` by Compose only. Take the address from the gateway's `X-Client-Address` header |
 
-Limits use hashed identifiers and PostgreSQL transactions across workers. They count requests, including successful API logins. Review these limits for shared college networks. The application uses `REMOTE_ADDR` and ignores untrusted forwarding headers; configure the proxy and edge limits deliberately. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
+Limits use hashed identifiers and PostgreSQL transactions across workers. Recovery limits count every request. Login limits count only wrong passwords. A whole college can share one address, so a device that has signed in to an account before carries a signed cookie and has its own limit for that account: somebody who guesses passwords on the campus network does not lock staff out on their usual device. An IPv6 address counts as its /64 network.
 
-`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters. To run them alone:
+The application uses `REMOTE_ADDR`. Behind the supplied gateway that would be the gateway for everybody, so the gateway writes the real address into `X-Client-Address`, replacing whatever a visitor sent. Never set `TRUST_CLIENT_ADDRESS=1` where Django can be reached without that gateway. If another proxy is put in front of the gateway, such as Cloudflare's, name its addresses in Caddy's `trusted_proxies` first, or all its visitors count as one. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
+
+`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions and form files that were never sent. To run them alone:
 
 ```sh
 ./scripts/manage deliver_account_mail
@@ -132,6 +136,30 @@ This worker is separate from announcement delivery. It generates Django reset to
 The local file-mail directory is restricted to the process owner. It contains credential-bearing links: never publish it, attach it to issues or expose it through the web server. The UI shows delivery status without links, and does not expose public recovery requests in the staff invitation list. Treat mail archives and database backups as private. SMTP acceptance does not prove inbox arrival.
 
 Roster previews store identity data and the proposed group assignments. Each preview is tied to its author, placement selections and cohort, expires for confirmation after 30 minutes, and creates every account in one transaction. Duplicate or malformed input blocks confirmation; a new conflict at confirmation rolls back the entire import. Completed imports remain idempotent on retry. Account deactivation retains memberships, submissions, permissions and audit history. Owner and self-deactivation are protected.
+
+## Protection against misuse
+
+| What | Limit | Where |
+| --- | --- | --- |
+| Message from a visitor | 64 KB | `MESSAGE_LIMITS` in `backend/config/settings.py` |
+| Message from somebody signed in | 2 MB, or 22 MB with files | the same |
+| Any message, and one that arrives slowly | 24 MB; 10 seconds for its head, 3 minutes for the rest | `deploy/Caddyfile.rules` and the server options of both Caddyfiles |
+| Large messages that arrive at the same time | 8 per worker, 3 per person. More are asked to try again | `backend/portal/middleware.py` |
+| Files for a form | 10 not yet sent per person and form, 30 a day per person | `backend/portal/files.py` |
+| Form files that were never sent | deleted after 15 days, because a page keeps unsent answers for 14 | `prune_uploads` |
+| Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
+
+A worker has 12 threads, and those that wait for a large message are never more than 8. Change `AT_A_TIME` together with `--threads` in `deploy/backend.Dockerfile`.
+
+The gateway tells the browser that a page may load code, pictures and frames only from the portal itself, and may not use the camera, the microphone or the location. The rule is in `deploy/Caddyfile.rules`; something new from another address has to be added there. A gateway of your own needs the same rules and must set `X-Client-Address`.
+
+Compose gives each container a memory limit, a limit for its log and no extra rights. The database and the page server cannot reach the internet.
+
+`scripts/library-check` compares the locked libraries with the public lists of known problems. GitHub runs it every Monday and when a library changes, and emails the owner when it fails. Update the library, run every check and update the server. If no fix exists and the portal cannot be affected, list the problem in the script with the reason.
+
+These limits stop one person or a few. They do not stop a flood from very many computers: that needs protection in front of the server, such as Cloudflare's proxy.
+
+`backend/tests/test_security.py` asks every address of the portal as a visitor, a student, another student and a staff member without a role. A new address fails the test until it is listed there with the people who may use it.
 
 ## Production containers
 

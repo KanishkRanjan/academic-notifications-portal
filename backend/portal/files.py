@@ -7,11 +7,13 @@ from django.http import FileResponse
 from django.db import transaction
 from PIL import Image
 from django.utils import timezone
-from . import upload_storage
+from . import account_recovery, upload_storage
 from .access import require, content_allowed, lock_portal, audit
 from .models import Audit, Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
+A_DAY = 30  # files that one person may add to forms in a day
+UNSENT = 10  # files on one form that is not sent, or more when the form asks for many
 RELEASABLE_SCANS = ("clean", "bypassed")
 TYPES = {
     ".pdf": "application/pdf",
@@ -24,6 +26,8 @@ TYPES = {
 
 
 def store(user, file, revision=None, form_version=None, *, scan_override_reason=None):
+    if form_version and not account_recovery.allowed("form-files", str(user.pk), A_DAY, 86400):
+        raise ValidationError("You have added many files today. Try again tomorrow.")
     name = Path(file.name).name
     ext = Path(name).suffix.lower()
     if ext not in TYPES or file.size > MAX_SIZE or file.size == 0:
@@ -53,7 +57,7 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
             raise ValidationError("Invalid Office document.") from exc
     if ext in {".png", ".jpg", ".jpeg"}:
         try:
-            with Image.open(io.BytesIO(raw)) as img:
+            with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG"]) as img:
                 img.verify()
         except Exception as exc:
             raise ValidationError("Invalid image.") from exc
@@ -87,6 +91,10 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
                     or not form_version.audience.filter(pk=user.pk).exists()
                 ):
                     raise PermissionDenied("You cannot upload to this form.")
+                asked = sum(field["type"] == "upload" for field in form_version.schema["fields"])
+                unsent = Upload.objects.filter(owner=user, form_version=form_version, submission=None)
+                if unsent.count() >= max(UNSENT, 3 * asked):
+                    raise ValidationError("You have added many files to this form. Send it first.")
             upload = Upload.objects.create(
                 owner=user,
                 filename=name[:150],
@@ -107,7 +115,7 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
             return upload
     except Exception:
         if stored is not None:
-            upload_storage.clean_up_uncommitted(stored)
+            upload_storage.delete(stored)
         raise
 
 
@@ -264,7 +272,7 @@ def carry_over(user, source, target, leave_out=()):
                 audit(user, skipped.action, copy.pk, skipped.reason, {"copied_from": str(upload.pk)})
     except Exception:
         for copy in copies:
-            upload_storage.clean_up_uncommitted(copy)
+            upload_storage.delete(copy)
         raise
 
 

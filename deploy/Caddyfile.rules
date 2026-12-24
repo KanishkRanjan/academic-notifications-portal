@@ -1,0 +1,28 @@
+# Shared by every gateway: what is refused before it reaches the portal, and what a page may do.
+(limits) {
+	request_body {
+		max_size 24MB
+	}
+}
+(portal) {
+	# Django counts sign-in attempts by this address. It replaces whatever a visitor sends, and small
+	# messages are read here first, so a slow sender does not keep a worker waiting.
+	reverse_proxy {args[0]} {
+		header_up X-Client-Address {client_ip}
+		request_buffers 64KB
+	}
+}
+(page-rules) {
+	header {
+		# Set when the answer leaves, so that a header from Django is replaced and not sent twice.
+		defer
+		X-Content-Type-Options nosniff
+		?Referrer-Policy same-origin
+		X-Frame-Options SAMEORIGIN
+		Cross-Origin-Opener-Policy same-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		# Next.js writes its own scripts and styles into the page, so inline ones stay allowed. A file
+		# that somebody uploaded brings a stricter rule from Django, which stays.
+		?Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+	}
+}

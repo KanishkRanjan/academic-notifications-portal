@@ -2,11 +2,15 @@
 
 from datetime import UTC, timedelta
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Sum, Min
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from .account_recovery import client_address
 from .models import GuestViewDaily, Revision
+
+MOST = 300  # opens an hour from one address, which can be a whole college
 
 
 def utc_day():
@@ -28,6 +32,11 @@ def record_guest_view(request, revision_id):
         or request.META.get("HTTP_DNT") == "1"
         or request.META.get("HTTP_SEC_GPC") == "1"
     ):
+        return
+    # In the memory of this worker only: nothing about a visitor is stored.
+    key = "guest-views:" + client_address(request)
+    cache.add(key, 0, 3600)
+    if cache.incr(key) > MOST:
         return
     bucket, _ = GuestViewDaily.objects.get_or_create(revision=revision, day=utc_day())
     GuestViewDaily.objects.filter(pk=bucket.pk).update(views=F("views") + 1)

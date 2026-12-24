@@ -3,6 +3,8 @@ on:
   push:
     branches-ignore: ['claims/**']
   pull_request:
+permissions:
+  contents: read
 jobs:
   lane:
     if: github.event_name == 'pull_request'

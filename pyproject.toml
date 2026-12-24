@@ -4,9 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "Django>=5.2,<5.3",
-    "djangorestframework>=3.16,<3.17",
+    "djangorestframework>=3.18.2,<3.19",
     "psycopg[binary]>=3.2,<4",
-    "Pillow>=11,<13",
+    "Pillow>=13,<14",
     "cryptography>=44",
     "httpx>=0.28",
     "gunicorn>=23",

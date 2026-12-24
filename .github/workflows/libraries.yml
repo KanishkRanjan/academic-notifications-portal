@@ -1,0 +1,19 @@
+name: Known problems in libraries
+# GitHub emails the owner when this fails. docs/OPERATIONS.md says what to do then.
+on:
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths: [uv.lock, frontend/package-lock.json, scripts/library-check, .github/workflows/libraries.yml]
+permissions:
+  contents: read
+jobs:
+  libraries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: scripts/library-check

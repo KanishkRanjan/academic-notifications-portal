@@ -1,21 +1,29 @@
+{
+    servers {
+        max_header_size 32KB
+        timeouts {
+            read_header 10s
+            read_body 3m
+            idle 2m
+        }
+    }
+}
+import Caddyfile.rules
 https://{$PORTAL_HOST:localhost}:8443 {
     tls internal
+    import limits
+    import page-rules
     handle /static/* {
         root * /srv
         file_server
     }
     handle /api/* {
-        reverse_proxy backend:8100
+        import portal backend:8100
     }
     handle /admin/* {
-        reverse_proxy backend:8100
+        import portal backend:8100
     }
     handle {
-        reverse_proxy frontend:3100
-    }
-    header {
-        X-Content-Type-Options nosniff
-        Referrer-Policy same-origin
-        X-Frame-Options SAMEORIGIN
+        import portal frontend:3100
     }
 }

@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Compare the locked libraries with the public lists of known security problems.
+
+Sends only the names and versions of public packages: to osv.dev for Python, and to npm for the pages.
+"""
+
+import json
+import subprocess
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# Read each one before adding it, and say why it cannot happen here. Remove it once a fix is out.
+HARMLESS = {
+    "GHSA-rr9w-vmjp-9cg9": "Pillow 13.0.0 has no fix yet. It needs ImageMath, which the portal never uses.",
+}
+
+
+def python_problems():
+    packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+    packages = [(p["name"], p["version"]) for p in packages if "registry" in p["source"]]
+    queries = [{"package": {"name": n, "ecosystem": "PyPI"}, "version": v} for n, v in packages]
+    request = urllib.request.Request(
+        "https://api.osv.dev/v1/querybatch",
+        json.dumps({"queries": queries}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        results = json.load(response)["results"]
+    if len(results) != len(packages):
+        raise SystemExit("osv.dev did not answer for every library.")
+    print(f"{len(packages)} Python libraries compared.")
+    for (name, version), result in zip(packages, results):
+        for problem in result.get("vulns", []):
+            known = HARMLESS.get(problem["id"])
+            print(f"  {name} {version}: https://osv.dev/{problem['id']}" + (f" ({known})" if known else ""))
+            if not known:
+                yield problem["id"]
+
+
+found = list(python_problems())
+pages = subprocess.run(["npm", "audit", "--audit-level=moderate"], cwd=ROOT / "frontend")
+sys.exit(1 if found or pages.returncode else 0)

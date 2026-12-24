@@ -772,8 +772,8 @@
   {
     "ecosystem": "python",
     "name": "djangorestframework",
-    "version": "3.16.1",
-    "license": "BSD",
+    "version": "3.18.3",
+    "license": "BSD-3-Clause",
     "installed": true
   },
   {
@@ -905,7 +905,7 @@
   {
     "ecosystem": "python",
     "name": "pillow",
-    "version": "12.3.0",
+    "version": "13.0.0",
     "license": "MIT-CMU",
     "installed": true
   },
