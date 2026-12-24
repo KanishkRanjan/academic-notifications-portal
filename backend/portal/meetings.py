@@ -22,6 +22,7 @@ from .models import (
     Meeting,
     Organizer,
     Outbox,
+    Recipient,
     Revision,
 )
 
@@ -189,9 +190,12 @@ def _tell(actor, meeting, news):
         published_at=now,
         resolved_rule=publishing.notification_rule(item.area.category),
     )
-    Outbox.objects.filter(recipient__revision__item=item, status__in=["queued", "retry"]).update(
-        status="skipped", error="A newer message about this meeting took its place."
-    )
+    if number > 1:
+        # Read the people first: one update across the three tables can take minutes on a full outbox.
+        told = list(Recipient.objects.filter(revision__item=item).values_list("pk", flat=True))
+        Outbox.objects.filter(recipient__in=told, status__in=["queued", "retry"]).update(
+            status="skipped", error="A newer message about this meeting took its place."
+        )
     batches = audiences.recipients(meeting.audience_keys)
     invited = meeting.audience.filter(is_active=True).values_list("pk", flat=True)
     publishing.send_out(revision, {pk: batches.get(pk) for pk in invited})

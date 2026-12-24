@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from portal import documents, meetings, onboarding, phones, polls, publishing
@@ -154,6 +156,20 @@ class MeetingTests(CorrectionData, TestCase):
         self.change(meeting, starts=(self.starts + 2 * DAY).isoformat())
         self.assertTrue(self.inbox("a1")[0]["unread"])
         self.assertEqual(len(self.delivered()), 1)
+
+    def test_stopping_old_messages_touches_only_this_meeting_and_never_searches_every_message(self):
+        """Joining the outbox to every post once took more than 20 minutes on a full demo."""
+        other = self.create(title="Another meeting")
+        with CaptureQueriesContext(connection) as asked:
+            meeting = self.create()
+        self.assertFalse([q["sql"] for q in asked if q["sql"].startswith('UPDATE "portal_outbox"')])
+        with CaptureQueriesContext(connection) as asked:
+            self.change(meeting, starts=(self.starts + DAY).isoformat())
+        [update] = [q["sql"] for q in asked if q["sql"].startswith('UPDATE "portal_outbox"')]
+        self.assertNotIn("JOIN", update)
+        waiting = Outbox.objects.filter(status="queued")
+        self.assertTrue(waiting.filter(recipient__revision__item=other.notice).exists())
+        self.assertFalse(waiting.filter(recipient__revision=meeting.notice.revisions.get(number=1)).exists())
 
     def test_a_cancelled_meeting_stays_with_its_reason_and_nobody_can_join(self):
         meeting = self.create()
