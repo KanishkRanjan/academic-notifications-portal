@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from django.core.exceptions import PermissionDenied
 from django.conf import settings
 from django.utils import timezone
-from django.db.models import Prefetch, Q
+from django.db.models import Count, Prefetch, Q
 from rest_framework import serializers
 from rest_framework.response import Response
 from . import academic, access
@@ -316,6 +316,19 @@ def metadata(user):
                     ],
                 }
             )
+    batch_areas, offering_areas = {}, {}
+    for area in Area.objects.order_by("pk").values(
+        "id", "category__name", "scope__batch_id", "scope__offering_id"
+    ):
+        batch, offering = area.pop("scope__batch_id"), area.pop("scope__offering_id")
+        batch_areas.setdefault(batch, []).append(area)
+        offering_areas.setdefault(offering, area["id"])
+    now = timezone.now()
+    enrolled = dict(
+        Enrolment.objects.filter(Q(ends=None) | Q(ends__gt=now), starts__lte=now, cancelled_at=None)
+        .values_list("offering_id")
+        .annotate(Count("pk"))
+    )
     today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     periods = list(AcademicPeriod.objects.order_by("-starts").values("id", "name", "starts", "ends"))
     current_period = next((period for period in periods if period["starts"] <= today <= period["ends"]), None)
@@ -340,8 +353,8 @@ def metadata(user):
                 "year": b.year_id,
                 "period": b.period_id,
                 "labs": [{"id": lab.pk, "name": lab.name} for lab in b.lab_groups.all()],
-                "area_count": Area.objects.filter(scope__batch=b).count(),
-                "areas": list(Area.objects.filter(scope__batch=b).values("id", "category__name")),
+                "area_count": len(batch_areas.get(b.pk, [])),
+                "areas": batch_areas.get(b.pk, []),
             }
             for b in Batch.objects.open()
             .select_related("year", "period")
@@ -365,14 +378,10 @@ def metadata(user):
             {
                 "id": o.pk,
                 "subject": o.subject_id,
-                "area_id": Area.objects.filter(scope__offering=o).values_list("pk", flat=True).first(),
+                "area_id": offering_areas.get(o.pk),
                 "period": o.period_id,
                 "audience": o.audience_labels(),
-                "enrolled": Enrolment.objects.filter(
-                    offering=o, starts__lte=timezone.now(), cancelled_at=None
-                )
-                .filter(Q(ends=None) | Q(ends__gt=timezone.now()))
-                .count(),
+                "enrolled": enrolled.get(o.pk, 0),
             }
             for o in Offering.objects.prefetch_related("batches__year", "years", "labs__batch__year")
         ],

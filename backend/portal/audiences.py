@@ -17,6 +17,7 @@ is filed in the area of the narrowest scope that covers the whole selection.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
@@ -246,10 +247,26 @@ def _counts(catalogue):
         enrolled.setdefault(offering_id, set()).add(student_id)
     offering_rows = {o.pk: _offering_match(o) for o in catalogue.offerings}
     by_key = {key: 0 for key in catalogue.targets}
-    for row in _memberships(at).values_list("student_id", "batch_id", "batch__year_id", "lab_group_id"):
+    # Classmates match the same years, batches and labs. Only subjects differ from student to student.
+    places, by_offering = Counter(), {}
+    for key, t in catalogue.targets.items():
+        if t.offering_id:
+            by_offering.setdefault(t.offering_id, []).append((key, t))
+    subjects = {}
+    for offering_id, students in enrolled.items():
+        for student_id in students:
+            subjects.setdefault(student_id, []).append(offering_id)
+    for student_id, *place in _memberships(at).values_list(
+        "student_id", "batch_id", "batch__year_id", "lab_group_id"
+    ):
+        places[tuple(place)] += 1
+        for offering_id in subjects.get(student_id, ()):
+            for key, t in by_offering.get(offering_id, ()):
+                by_key[key] += _matches(t, student_id, *place, enrolled, offering_rows)
+    for place, students in places.items():
         for key, t in catalogue.targets.items():
-            if _matches(t, *row, enrolled, offering_rows):
-                by_key[key] += 1
+            if not t.offering_id and _matches(t, None, *place, enrolled, offering_rows):
+                by_key[key] += students
     return by_key
 
 

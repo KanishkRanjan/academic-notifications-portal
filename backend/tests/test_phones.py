@@ -312,7 +312,7 @@ class PhoneTests(ReportData, TestCase):
         self.assertEqual((rows[self.a1.pk]["email"], rows[self.a1.pk]["phone"]), ("sent", "failed"))
         self.assertEqual((rows[self.a2.pk]["email"], rows[self.a2.pk]["phone"]), ("sent", "off"))
         self.assertIn("a1@example.invalid", [m.to[0] for m in mail.outbox])
-        listed = self.read(self.owner, "management")["deliveries"]
+        listed = self.read(self.owner, "management/deliveries")["rows"]
         self.assertEqual({d["channel"] for d in listed}, {"email", "phone"})
         failed = [r for r in self.read(self.owner, "overview")["staff"]["waiting"] if r["type"] == "email"]
         self.assertEqual(failed, [])

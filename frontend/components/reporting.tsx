@@ -1,9 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { api, capital, okSchema, type Session } from "../lib/api";
 import { errorMessage } from "../lib/academic";
-import { managementSchema, type Management } from "../lib/management";
+import {
+  deliveriesSchema,
+  managementSchema,
+  type Delivery,
+  type Management,
+} from "../lib/management";
 import { usePortalTab } from "../lib/portal-location";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ManagementControls } from "./management-controls";
@@ -102,8 +107,10 @@ export function Reports({
             />
           ) : current === "forms" ? (
             <FormsAndPolls key={generation} />
+          ) : current === "delivery" ? (
+            <Deliveries key={generation} />
           ) : (
-            <Tools key={generation} tab={current} changed={changed} />
+            <Controls key={generation} changed={changed} />
           )}
         </SectionTabs>
       )}
@@ -111,13 +118,7 @@ export function Reports({
   );
 }
 
-function Tools({
-  tab,
-  changed,
-}: {
-  tab: "delivery" | "controls";
-  changed: () => Promise<void>;
-}) {
+function Controls({ changed }: { changed: () => Promise<void> }) {
   const [data, setData] = useState<Management | null>(null);
   const [error, setError] = useState("");
   async function refresh() {
@@ -136,9 +137,7 @@ function Tools({
   }, []);
   if (error) return <LoadError message={error} retry={() => void load()} />;
   if (!data) return <p role="status">Loading management tools…</p>;
-  return tab === "delivery" ? (
-    <Deliveries data={data} refresh={refresh} />
-  ) : (
+  return (
     <ManagementControls
       data={data}
       changed={async () => {
@@ -156,14 +155,37 @@ const DELIVERY_STATUS: Record<string, string> = {
   sent: "Sent",
   skipped: "Skipped reminders",
 };
-function Deliveries({
-  data,
-  refresh,
-}: {
-  data: Management;
-  refresh: () => Promise<void>;
-}) {
+function Deliveries() {
   const [filter, setFilter] = useState("failed");
+  const [rows, setRows] = useState<Delivery[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState("");
+  const asked = useRef(0);
+  const read = useCallback(
+    async (after?: Delivery[]) => {
+      const turn = ++asked.current;
+      const query = new URLSearchParams(
+        filter === "all" ? {} : { status: filter },
+      );
+      const last = after?.at(-1);
+      if (last) query.set("before", String(last.id));
+      const page = await api(
+        `management/deliveries?${query}`,
+        deliveriesSchema,
+      );
+      // Another status may have been chosen while this one was on its way.
+      if (turn !== asked.current) return;
+      setRows([...(after ?? []), ...page.rows]);
+      setMore(page.more);
+    },
+    [filter],
+  );
+  const load = useCallback(() => {
+    setError("");
+    setRows(null);
+    void read().catch((e) => setError(errorMessage(e)));
+  }, [read]);
+  useEffect(load, [load]);
   const [id, setId] = useState(0);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -208,51 +230,73 @@ function Deliveries({
             </tr>
           </thead>
           <tbody>
-            {data.deliveries
-              .filter((d) => filter === "all" || d.status === filter)
-              .map((d) => (
-                <tr key={d.id}>
-                  <td>
-                    {d.title}
-                    <small>
-                      {d.channel === "phone" ? "Phone notification" : "Email"} ·
-                      version {d.version} · {d.reason}
-                    </small>
-                  </td>
-                  <td data-label="Recipient">
-                    {d.recipient}
-                    <small className="nowrap">{d.username}</small>
-                  </td>
-                  <td data-label="Status">
-                    {DELIVERY_STATUS[d.status] ?? capital(d.status)}
-                    {d.status === "retry" && (
-                      <small>Due {moment(d.next_attempt)}</small>
-                    )}
-                  </td>
-                  <td data-label="Attempts">{d.attempts}</td>
-                  <td data-label="Problem">{d.error || "None recorded"}</td>
-                  <td>
-                    {d.status === "failed" && (
-                      <button
-                        className="button"
-                        onClick={() => {
-                          setId(d.id);
-                          setReason("");
-                        }}
-                      >
-                        Retry delivery
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+            {(rows ?? []).map((d) => (
+              <tr key={d.id}>
+                <td>
+                  {d.title}
+                  <small>
+                    {d.channel === "phone" ? "Phone notification" : "Email"} ·
+                    version {d.version} · {d.reason}
+                  </small>
+                </td>
+                <td data-label="Recipient">
+                  {d.recipient}
+                  <small className="nowrap">{d.username}</small>
+                </td>
+                <td data-label="Status">
+                  {DELIVERY_STATUS[d.status] ?? capital(d.status)}
+                  {d.status === "retry" && (
+                    <small>Due {moment(d.next_attempt)}</small>
+                  )}
+                </td>
+                <td data-label="Attempts">{d.attempts}</td>
+                <td data-label="Problem">{d.error || "None recorded"}</td>
+                <td>
+                  {d.status === "failed" && (
+                    <button
+                      className="button"
+                      onClick={() => {
+                        setId(d.id);
+                        setReason("");
+                      }}
+                    >
+                      Retry delivery
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
-      {!data.deliveries.some(
-        (d) => filter === "all" || d.status === filter,
-      ) && (
-        <p className="empty">No deliveries with this status in your scope.</p>
+      {error ? (
+        <LoadError message={error} retry={load} />
+      ) : !rows ? (
+        <p role="status">Loading deliveries…</p>
+      ) : (
+        rows.length === 0 && (
+          <p className="empty">No deliveries with this status in your scope.</p>
+        )
+      )}
+      {rows && more && (
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setMessage("");
+            try {
+              await read(rows);
+            } catch (e) {
+              setMessage(errorMessage(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Show more
+        </button>
       )}
       {id > 0 && (
         <form
@@ -266,7 +310,7 @@ function Deliveries({
                 reason,
               });
               setId(0);
-              await refresh();
+              await read();
               setMessage(
                 "Delivery queued for retry. This does not confirm delivery.",
               );

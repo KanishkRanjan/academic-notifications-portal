@@ -561,12 +561,12 @@ class RequestReportTests(RequestData, TestCase):
         self.assertEqual({r["reminded_at"] for r in report["recipients"]}, {None})
         self.assertEqual({r["blocked"] for r in report["recipients"]}, {None})
         self.assertEqual(len(self.report(post, full)["reminders"]), 1)
-        listed = self.read(reader, "management")["deliveries"]
+        listed = self.read(reader, "management/deliveries")["rows"]
         self.assertTrue(listed)
         self.assertFalse([d for d in listed if d["title"] == "Form only" and "reminder" in d["reason"]])
         both = self.staff("both", ["notification.retry", "form.responses"])
         self.assertTrue([
-            d for d in self.read(both, "management")["deliveries"]
+            d for d in self.read(both, "management/deliveries")["rows"]
             if d["title"] == "Form only" and "reminder" in d["reason"]
         ])  # fmt: skip
         # Downloading it needs the form's own export permission as well.

@@ -691,18 +691,27 @@ def send_out(revision, targets):
     category = revision.item.area.category
     mandatory_delivery = revision.mandatory or revision.resolved_rule == "forced"
     targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets
-    recipients = []
-    for user_id, batch_id in targets.items():
-        preference = Preference.objects.filter(user_id=user_id, category=category).first()
-        recipient = Recipient.objects.create(
-            revision=revision,
-            user_id=user_id,
-            batch_id=batch_id,
-            inbox=mandatory_delivery or preference is None or preference.inbox,
-        )
-        if mandatory_delivery or preference is None or preference.email:
-            Outbox.objects.create(recipient=recipient)
-        recipients.append(recipient)
+    chosen = (
+        {}
+        if mandatory_delivery
+        else {p.user_id: p for p in Preference.objects.filter(category=category, user__in=targets)}
+    )
+    recipients = Recipient.objects.bulk_create(
+        [
+            Recipient(
+                revision=revision,
+                user_id=user_id,
+                batch_id=batch_id,
+                inbox=user_id not in chosen or chosen[user_id].inbox,
+            )
+            for user_id, batch_id in targets.items()
+        ],
+        batch_size=1000,
+    )
+    Outbox.objects.bulk_create(
+        [Outbox(recipient=r) for r in recipients if r.user_id not in chosen or chosen[r.user_id].email],
+        batch_size=1000,
+    )
     phones.queue(recipients, "publication")
 
 

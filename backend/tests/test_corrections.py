@@ -394,16 +394,15 @@ class CorrectionTests(ReportData, TestCase):
             ]
             return (
                 listed(None, "public/posts"),
-                listed(None, "public/announcements"),
                 listed(student, "inbox"),
                 listed(self.owner, "reports/posts"),
                 opened == [200, 200, 200, 200],
             )
 
-        self.assertEqual(seen(), (True,) * 5)
+        self.assertEqual(seen(), (True,) * 4)
         self.send(self.publisher, f"posts/{item}/take-down", {"reason": "  "}, status=400)
         self.send(self.publisher, f"posts/{item}/take-down", {"reason": "Wrong date"})
-        self.assertEqual(seen(), (False,) * 5)
+        self.assertEqual(seen(), (False,) * 4)
         self.assertEqual(Audit.objects.get(action="post.take_down").reason, "Wrong date")
         # Staff who may publish it still see what they took down, with its file.
         self.assertEqual(self.client_for(self.publisher).get(f"/api/files/{file.pk}").status_code, 200)
@@ -416,7 +415,7 @@ class CorrectionTests(ReportData, TestCase):
 
         # Nobody hears about it when it comes back, except those whose email had not gone out yet.
         self.send(self.publisher, f"posts/{item}/put-back")
-        self.assertEqual(seen(), (True,) * 5)
+        self.assertEqual(seen(), (True,) * 4)
         call_command("deliver_notifications", verbosity=0)
         self.assertEqual(len(mail.outbox), 9)
         self.assertNotIn(self.people["b1"].email, [m.to[0] for m in mail.outbox])

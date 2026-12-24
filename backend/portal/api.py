@@ -2,7 +2,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
-from django.db.models import prefetch_related_objects, Q
+from django.db.models import Exists, OuterRef, prefetch_related_objects, Q
 from django.http import Http404
 from django.middleware.csrf import get_token
 from django.db.utils import DataError
@@ -316,19 +316,18 @@ def inbox_rows(request):
 
 
 def allowed_forms(request):
+    """The newest version of every form this person was asked to fill in, or manages."""
+    resolver = access.Resolver(request.user)
+    asked = set(request.user.eligible_forms.values_list("pk", flat=True))
+    newer = FormVersion.objects.filter(form=OuterRef("form"), published=True, number__gt=OuterRef("number"))
     return [
         v
-        for v in FormVersion.objects.filter(published=True).select_related("form__area", "form__author")
-        if not FormVersion.objects.filter(form=v.form, published=True, number__gt=v.number).exists()
-        and (
-            v.audience.filter(pk=request.user.pk).exists()
-            or "form.manage" in access.resolve(request.user, v.form.area)["permissions"]
-        )
+        for v in FormVersion.objects.filter(published=True)
+        .exclude(Exists(newer))
+        .select_related("form__area__scope__batch", "form__area__scope__offering", "form__author")
+        .order_by("pk")
+        if v.pk in asked or resolver.allows("form.manage", v.form.area)
     ]
-
-
-def form_data(version, user):
-    return form_rows([version], user)[0]
 
 
 def form_rows(versions, user):
@@ -367,12 +366,27 @@ def _form_row(version, saved):
     }
 
 
-def poll_data(poll, user, eligible):
-    permissions = access.resolve(user, poll.area)["permissions"]
+def poll_rows(user):
+    """Every poll this person was asked to answer, or manages, with a fixed number of queries."""
+    resolver = access.Resolver(user)
+    asked = set(Poll.objects.filter(opened=True, audience=user).values_list("pk", flat=True))
+    found = [
+        p
+        for p in Poll.objects.filter(opened=True)
+        .select_related("area__scope__batch", "area__scope__offering")
+        .order_by("pk")
+        if p.pk in asked or resolver.allows("poll.manage", p.area)
+    ]
+    took_part = Participation.objects.filter(poll__in=found)
+    mine = set(took_part.filter(user=user).values_list("poll_id", flat=True))
+    tally = polls.Tally(found)
+    return [_poll_row(p, resolver, p.pk in asked, p.pk in mine, tally) for p in found]
+
+
+def _poll_row(poll, resolver, eligible, voted, tally):
     open_ = poll.deadline > timezone.now()
-    voted = Participation.objects.filter(poll=poll, user=user).exists()
     # Seeing how others voted first could sway a vote.
-    shown = voted or not open_ if eligible else "poll.answers" in permissions
+    shown = voted or not open_ if eligible else resolver.allows("poll.answers", poll.area)
     return {
         "id": poll.pk,
         "title": poll.title,
@@ -388,10 +402,10 @@ def poll_data(poll, user, eligible):
         "voted": voted,
         "version": polls.version(poll),
         # What staff may still change: "all", or the "deadline" once someone has voted.
-        "change": ("deadline" if Participation.objects.filter(poll=poll).exists() else "all")
-        if open_ and "poll.manage" in permissions
+        "change": ("deadline" if tally.votes[poll.pk] else "all")
+        if open_ and resolver.allows("poll.manage", poll.area)
         else None,
-        "results": polls.aggregate(poll) if shown else None,
+        "results": tally.result(poll) if shown else None,
     }
 
 
@@ -572,6 +586,8 @@ def handle(request, route):
         logout(request)
         return Response({"ok": True})
     if route == "public/announcements" and method == "GET":
+        # Only the notices about other posts. The announcements themselves are in public/posts, and
+        # every page reads both lists.
         notices = Revision.objects.filter(
             item__withdrawn=False,
             state="published",
@@ -583,8 +599,6 @@ def handle(request, route):
             entry["topics"] = [topic for topic in entry["topics"] if topic["usage"] == "both"]
             entry["body"] = entry["summary"]
             entry["deadline"] = None
-        general = publishing.operative_revisions(current_items().filter(kind="general"))
-        entries += revision_rows(general.values(), request)
         return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
     if route == "public/audiences" and method == "GET":
         # Published posts already name their audience, so filtering by it is public too.
@@ -955,7 +969,7 @@ def handle(request, route):
         reports.open_class_card(request.user, data.get("week"))
         return Response({"ok": True})
     if route == "forms" and method == "GET":
-        return Response([form_data(v, request.user) for v in allowed_forms(request)])
+        return Response(form_rows(allowed_forms(request), request.user))
     if route == "forms" and method == "POST":
         schema = forms.validate_schema(data.get("schema"))
         about = text(data, "description", 500) if data.get("description") else ""
@@ -1025,14 +1039,7 @@ def handle(request, route):
             upload = files.store(request.user, request.FILES["file"], form_version=version)
             return Response({"id": str(upload.pk), "scan": upload.scan})
     if route == "polls" and method == "GET":
-        asked = set(Poll.objects.filter(opened=True, audience=request.user.pk).values_list("pk", flat=True))
-        return Response(
-            [
-                poll_data(p, request.user, p.pk in asked)
-                for p in Poll.objects.filter(opened=True).select_related("area__scope")
-                if p.pk in asked or "poll.manage" in access.resolve(request.user, p.area)["permissions"]
-            ]
-        )
+        return Response(poll_rows(request.user))
     if route == "polls" and method == "POST":
         chosen = audiences.plan(request.user, "poll", data.get("audience"))
         words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
@@ -1066,9 +1073,12 @@ def handle(request, route):
             polls.close(request.user, poll)
             return Response({"ok": True})
     if route == "management" and method == "GET":
-        found = management_views.overview(request.user)
+        return Response(management_views.overview(request.user))
+    if route == "management/deliveries" and method == "GET":
         return Response(
-            {**found, "deliveries": reports.visible_deliveries(request.user, found["deliveries"])}
+            management_views.deliveries(
+                request.user, request.query_params.get("status", ""), request.query_params.get("before", "")
+            )
         )
     if route == "management/areas" and method == "GET":
         area = audiences.section_area(

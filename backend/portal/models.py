@@ -590,6 +590,8 @@ class Outbox(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["recipient", "reason", "channel"], name="unique_delivery")
         ]
+        # Almost every row is sent. The few others are looked for with each message that goes out.
+        indexes = [models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery")]
 
 
 class DeliveryAttempt(models.Model):

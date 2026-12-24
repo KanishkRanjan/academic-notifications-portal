@@ -87,8 +87,9 @@ TODO = Q(asks=True, left=True, exempt_reason="")
 MISSING = TODO | Q(asks=False, opened_at=None, exempt_reason="")
 
 
-def counts():
-    return {
+def counts(*wanted):
+    """The totals to ask the database for. Each one costs time over every recipient, so ask for few."""
+    found = {
         "sent": Count("pk"),
         "opened": Count("pk", filter=Q(opened_at__isnull=False)),
         "done": Count("pk", filter=DONE),
@@ -98,6 +99,7 @@ def counts():
         "todo": Count("pk", filter=TODO),
         "overdue": Count("pk", filter=Q(left_late=True, exempt_reason="")),
     }
+    return {name: found[name] for name in wanted} if wanted else found
 
 
 STATES = ("missing", "not_opened", "opened_not_done", "late", "done", "excused")
@@ -107,11 +109,15 @@ def batch_label(batch):
     return f"Year {batch.year.number} · {batch.name}" if batch else "No batch"
 
 
+def person_name(user):
+    return user.get_full_name() or user.username
+
+
 def person(user):
     student = getattr(user, "student", None)
     return {
         "user_id": user.pk,
-        "name": user.get_full_name() or user.username,
+        "name": person_name(user),
         "username": user.username,
         "registration": student.registration if student else "",
     }
@@ -245,7 +251,7 @@ def _since(value, now):
     return now - datetime.timedelta(days=int(value))
 
 
-def _matching(viewer, chosen, action="reports"):
+def _matching(viewer, chosen, action="reports", wanted=lambda revision: True):
     """The current versions inside the filters, what they ask for, and their visible recipients."""
     start = _since(chosen["since"], viewer.now)
     revisions = [
@@ -253,6 +259,7 @@ def _matching(viewer, chosen, action="reports"):
         for r in current_versions(viewer.now)
         if (not chosen["kind"] or r.item.kind == chosen["kind"])
         and (start is None or visible_from(r) >= start)
+        and wanted(r)
     ]
     rows = viewer.recipients(revisions, action)
     if chosen["batch"]:
@@ -311,7 +318,8 @@ def _post_row(revision, count, viewer, asks):
 
 
 def _post_rows(viewer, revisions, asks, rows):
-    totals = {row["revision"]: row for row in rows.order_by().values("revision").annotate(**counts())}
+    shown = counts("sent", "opened", "done", "missing", "overdue")
+    totals = {row["revision"]: row for row in rows.order_by().values("revision").annotate(**shown)}
     return [_post_row(r, totals[r.pk], viewer, asks) for r in revisions if r.pk in totals]
 
 
@@ -337,17 +345,28 @@ def _attention(found):
 
 def urgent(viewer):
     """This year's important posts with students missing, most urgent first."""
-    return _attention(_post_rows(viewer, *_matching(viewer, filters({}))))
+    return _attention(_post_rows(viewer, *_matching(viewer, filters({}), wanted=important)))
 
 
 def overview(viewer, params):
     revisions, asks, rows = _matching(viewer, filters(params))
-    found = _post_rows(viewer, revisions, asks, rows)
+    # Counted once for each post and batch, and then added up both ways.
+    by_post, by_batch, wanted = {}, {}, counts()
+    for row in rows.order_by().values("revision", "batch").annotate(**wanted):
+        for totals, key in ((by_post, row["revision"]), (by_batch, row["batch"])):
+            totals.setdefault(key, Counter()).update({name: row[name] for name in wanted})
+    found = [_post_row(r, by_post[r.pk], viewer, asks) for r in revisions if r.pk in by_post]
     attention = _attention(found)
-    by_batch = {row["batch"]: row for row in rows.order_by().values("batch").annotate(**counts())}
     named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
-    behind = [row for row in _student_rows(rows) if row["todo"]]
-    behind.sort(key=lambda r: (-r["overdue"], -r["todo"], r["name"]))
+    behind = {
+        row["user"]: row
+        for row in rows.order_by().values("user").annotate(**counts("todo", "overdue")).filter(todo__gt=0)
+    }
+    worst = sorted(
+        User.objects.filter(pk__in=list(behind)),
+        key=lambda u: (-behind[u.pk]["overdue"], -behind[u.pk]["todo"], person_name(u), u.pk),
+    )[:ATTENTION_LIMIT]
+    listed = {row["user_id"]: row for row in _student_rows(rows.filter(user__in=worst))}
     return {
         "totals": {
             "posts": len(found),
@@ -364,7 +383,7 @@ def overview(viewer, params):
             }
             for batch in named.order_by("year__number", "name")
         ],
-        "students": behind[:ATTENTION_LIMIT],
+        "students": [listed[user.pk] for user in worst],
         "students_behind": len(behind),
     }
 
@@ -668,7 +687,8 @@ def post(viewer, item_id, params):
 
 def _student_rows(rows):
     """One row per student over these recipients, with a fixed number of queries."""
-    totals = {row["user"]: row for row in rows.order_by().values("user").annotate(**counts())}
+    shown = ("sent", "opened", "missing", "todo", "overdue")
+    totals = {row["user"]: row for row in rows.order_by().values("user").annotate(**counts(*shown))}
     batches = dict(
         rows.order_by("user", "-revision__published_at", "-pk").distinct("user").values_list("user", "batch")
     )
@@ -682,7 +702,7 @@ def _student_rows(rows):
             "batch_id": batches[user.pk],
             "batch": named.get(batches[user.pk], "No batch"),
             "last_login": user.last_login.isoformat() if user.last_login else None,
-            **{k: totals[user.pk][k] for k in ("sent", "opened", "missing", "todo", "overdue")},
+            **{k: totals[user.pk][k] for k in shown},
         }
         for user in User.objects.filter(pk__in=list(totals)).select_related("student")
     ]
@@ -1144,23 +1164,21 @@ def _number(value):
     return int(value)
 
 
-def visible_deliveries(user, deliveries):
-    """Emails and phone notifications this person may see.
+def visible_deliveries(viewer):
+    """Emails and phone notifications this person may send again.
 
     It leaves out the reminders that would tell them who has not finished a form or poll.
     """
-    ids = [row["id"] for row in deliveries if row["reason"].startswith("reminder:")]
-    rows = Outbox.objects.filter(pk__in=ids).exclude(
-        recipient__revision__form=None, recipient__revision__poll=None
-    )
-    revisions = Revision.objects.in_bulk(set(rows.values_list("recipient__revision", flat=True)))
-    asks = Viewer(user).asks(list(revisions.values()))
-    private = set(
-        rows.filter(
-            recipient__revision__in=[pk for pk, r in revisions.items() if asks.hidden(r)]
-        ).values_list("pk", flat=True)
-    )
-    return [row for row in deliveries if row["id"] not in private]
+    allowed = {a.pk for a in viewer.areas() if viewer.resolver.allows("notification.retry", a)}
+    found = Outbox.objects.all()
+    if len(allowed) < len(viewer.areas()):
+        found = found.filter(recipient__revision__item__area__in=allowed)
+    asking = list(Revision.objects.exclude(form=None, poll=None).defer("body"))
+    asks = viewer.asks(asking)
+    private = [r.pk for r in asking if asks.hidden(r)]
+    if private:
+        found = found.exclude(reason__startswith="reminder:", recipient__revision__in=private)
+    return found
 
 
 def open_class_card(user, week):

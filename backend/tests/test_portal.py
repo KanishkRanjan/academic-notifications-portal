@@ -10,6 +10,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.contrib.auth.models import User
 from portal.models import (
+    AccountMail,
+    AccountSecurity,
     AnnouncementTopic,
     AnonymousAnswer,
     Area,
@@ -17,12 +19,14 @@ from portal.models import (
     Audit,
     Batch,
     Category,
+    Conference,
     ContentItem,
     DeliveryAttempt,
     Form,
     FormVersion,
     IdentifiedAnswer,
     LabGroup,
+    MeetJob,
     Meeting,
     Membership,
     Outbox,
@@ -210,7 +214,7 @@ class PortalTests(TestCase):
         )
         entry = next(
             item
-            for item in self.client_for().get("/api/public/announcements").json()
+            for item in self.client_for().get("/api/public/posts").json()
             if item["revision_id"] == revision_id
         )
         self.assertEqual(entry["reminder_of"], original.item_id)
@@ -242,8 +246,7 @@ class PortalTests(TestCase):
             publish = f"/api/revisions/{saved['revision_id']}/publish"
             self.assertEqual(staff.post(publish, {}, content_type="application/json").status_code, 200)
         shown = {
-            entry["revision_id"]: entry["icon"]
-            for entry in self.client_for().get("/api/public/announcements").json()
+            entry["revision_id"]: entry["icon"] for entry in self.client_for().get("/api/public/posts").json()
         }
         self.assertEqual(shown[chosen["revision_id"]], "library")
         self.assertEqual(shown[plain["revision_id"]], "announcement")
@@ -766,15 +769,18 @@ class PortalTests(TestCase):
         self.client.force_login(self.owner)
         found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
         self.assertEqual((found["eligible"], found["results"]["total"]), (False, 1))
-        real = access.resolve
-
-        def without_answers(user, area, *args, **kwargs):
-            found = real(user, area, *args, **kwargs)
-            return {**found, "permissions": set(found["permissions"]) - {"poll.answers"}}
-
-        with patch("portal.api.access.resolve", side_effect=without_answers):
-            found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
-        self.assertIsNone(found["results"])
+        keeper = User.objects.create_user("poll.keeper")
+        role = Role.objects.create(name="Poll keeper", rank=1, capabilities=["poll.manage"])
+        Assignment.objects.create(
+            user=keeper, role=role, scope=poll.area.scope, assigned_by=self.owner, reason="Synthetic"
+        )
+        self.client.force_login(keeper)
+        found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
+        self.assertEqual((found["eligible"], found["results"]), (False, None))
+        role.capabilities = ["poll.manage", "poll.answers"]
+        role.save()
+        found = {p["id"]: p for p in self.client.get("/api/polls").json()}[poll.pk]
+        self.assertEqual(found["results"]["total"], 1)
 
     def test_poll_eligibility_and_invalid_choice(self):
         poll = Poll.objects.get(mode="anonymous")
@@ -1432,10 +1438,10 @@ class PortalTests(TestCase):
         self.assertEqual(response.status_code, 201)
         revised = FormVersion.objects.get(pk=response.json()["version_id"])
         self.assertEqual(revised.title, new_title)
-        from portal.api import form_data
+        from portal.api import form_rows
 
-        self.assertEqual(form_data(revised, self.student)["title"], new_title)
-        self.assertNotEqual(form_data(version, self.student)["title"], new_title)
+        self.assertEqual(form_rows([revised], self.student)[0]["title"], new_title)
+        self.assertNotEqual(form_rows([version], self.student)[0]["title"], new_title)
 
     def test_category_unsync_cannot_bypass_member_denial(self):
         role = Role.objects.create(
@@ -1568,9 +1574,35 @@ class QueryCountTests(TestCase):
                 published=True,
                 schema={"fields": [{"id": "a", "label": "A", "type": "text", "required": True}]},
             )
+            version.audience.add(self.student)
             for person in (self.owner, self.publisher, self.writer):
                 submission = Submission.objects.create(version=version, user=person)
                 submission.revisions.create(data={"a": "Answer"})
+            for mode in ("anonymous", "identified"):
+                poll = Poll.objects.create(
+                    title=f"{mode} {n}",
+                    area=offered,
+                    author=self.owner,
+                    mode=mode,
+                    options=["Yes", "No"],
+                    opened=True,
+                    deadline=now + timedelta(days=1),
+                )
+                poll.audience.add(self.student)
+                polls.vote(self.student, poll, 1)
+            meeting = Meeting.objects.create(
+                title=f"Meeting {n}",
+                area=offered,
+                organizer=self.owner,
+                starts=now + timedelta(days=1),
+                audience_snapshotted=True,
+            )
+            meeting.audience.add(self.student)
+            Conference.objects.create(meeting=meeting, resource=f"conference-{n}")
+            MeetJob.objects.create(meeting=meeting, actor=self.owner, kind="discover")
+            invited = User.objects.create_user(username=f"invited.{n}")
+            AccountSecurity.objects.create(user=invited, must_change_password=True)
+            AccountMail.objects.create(user=invited, purpose="invite", credential_stamp="x")
 
     def read(self, user, route):
         client = Client()
@@ -1580,7 +1612,10 @@ class QueryCountTests(TestCase):
             response = client.get(f"/api/{route}")
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        return len(queries), len(data) if isinstance(data, list) else sum(map(len, data.values()))
+        lists = (
+            [data] if isinstance(data, list) else [v for v in data.values() if isinstance(v, (list, dict))]
+        )
+        return len(queries), sum(map(len, lists))
 
     def test_query_counts_do_not_grow_with_content(self):
         viewers = {
@@ -1589,6 +1624,12 @@ class QueryCountTests(TestCase):
             "inbox": [self.student],
             "workspace": [self.owner, self.publisher, self.writer],
             "reports/posts": [self.owner, self.publisher, self.writer],
+            "forms": [self.student, self.owner, self.writer],
+            "polls": [self.student, self.owner],
+            "meetings": [self.student, self.owner],
+            "academic": [self.owner],
+            "onboarding": [self.owner],
+            "management/deliveries?status=failed": [self.owner],
         }
         pairs = [(user, route) for route, users in viewers.items() for user in users]
         self.fill(2)
@@ -1625,6 +1666,60 @@ class QueryCountTests(TestCase):
             [(r["kind"], r["done"]) for r in mine[exam["revision_id"]]["requests"]], [("confirm", True)]
         )
         self.assertFalse(guest[exam["revision_id"]]["eligible"])
+
+    def test_a_post_goes_to_more_students_with_as_many_queries(self):
+        """Everyone in the college gets the same few queries, whatever the size of the college."""
+
+        def publish(students):
+            item = ContentItem.objects.create(
+                title="To everyone",
+                kind="general",
+                area=Area.objects.get(scope_id=1, category__name="General"),
+            )
+            revision = Revision.objects.create(
+                item=item,
+                number=1,
+                title="To everyone",
+                body="Body",
+                author=self.publisher,
+                state="published",
+            )
+            with CaptureQueriesContext(connection) as queries:
+                publishing.send_out(revision, {user.pk: None for user in students})
+            self.assertEqual(Outbox.objects.filter(recipient__revision=revision).count(), len(students) - 1)
+            hidden = Recipient.objects.get(revision=revision, user=self.student)
+            self.assertFalse(hidden.inbox)
+            return len(queries)
+
+        people = [
+            User.objects.create_user(username=f"many.{n}", email=f"m{n}@example.invalid") for n in range(12)
+        ]
+        Preference.objects.update_or_create(
+            user=self.student,
+            category=Category.objects.get(name="General"),
+            defaults={"inbox": False, "email": False},
+        )
+        self.assertEqual(publish([self.student, *people[:2]]), publish([self.student, *people]))
+
+    def test_deliveries_come_one_page_at_a_time(self):
+        self.fill(1)
+        recipient = Recipient.objects.first()
+        Outbox.objects.all().delete()
+        Outbox.objects.bulk_create(
+            Outbox(recipient=recipient, reason=f"r{n}", status="failed" if n % 2 else "sent")
+            for n in range(250)
+        )
+        newest = list(Outbox.objects.order_by("-pk").values_list("pk", flat=True))
+        first = self.client_get(self.owner, "management/deliveries")
+        self.assertEqual(([row["id"] for row in first["rows"]], first["more"]), (newest[:100], True))
+        last = self.client_get(self.owner, f"management/deliveries?before={newest[199]}")
+        self.assertEqual(([row["id"] for row in last["rows"]], last["more"]), (newest[200:], False))
+        failed = self.client_get(self.owner, "management/deliveries?status=failed")
+        self.assertEqual({row["status"] for row in failed["rows"]}, {"failed"})
+        client = Client()
+        client.force_login(self.owner)
+        for wrong in ("status=lost", "before=x", "before=-1"):
+            self.assertEqual(client.get(f"/api/management/deliveries?{wrong}").status_code, 400, wrong)
 
     def client_get(self, user, route):
         client = Client()

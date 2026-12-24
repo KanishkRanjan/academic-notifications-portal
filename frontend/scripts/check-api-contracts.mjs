@@ -156,6 +156,7 @@ if (year.draft?.groups[0])
     academic.yearStudentsSchema,
   );
 const controls = await request("management", management.managementSchema);
+await request("management/deliveries?status=sent", management.deliveriesSchema);
 await request("reports/choices", reporting.choicesSchema);
 const overview = await request("reports/overview", reporting.overviewSchema);
 for (const student of overview.students)

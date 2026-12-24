@@ -29,7 +29,11 @@ export const managementSchema = z.object({
     }),
   ),
   scope_tree: z.array(scopeNodeSchema),
-  deliveries: z.array(
+});
+export type Management = z.infer<typeof managementSchema>;
+/** One page of emails and phone notifications, newest first. */
+export const deliveriesSchema = z.object({
+  rows: z.array(
     z.object({
       id: z.number(),
       recipient: z.string(),
@@ -44,8 +48,9 @@ export const managementSchema = z.object({
       reason: z.string(),
     }),
   ),
+  more: z.boolean(),
 });
-export type Management = z.infer<typeof managementSchema>;
+export type Delivery = z.infer<typeof deliveriesSchema>["rows"][number];
 export const controlsSchema = z.object({
   id: z.number(),
   synced: z.boolean(),
