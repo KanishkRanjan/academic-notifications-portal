@@ -3,12 +3,16 @@
 import base64
 import json
 import os
+import re
+import uuid
+from datetime import timedelta
 from unittest.mock import patch
 
 import http_ece
 import requests
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.management import call_command
@@ -16,7 +20,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from py_vapid import Vapid
 
-from portal import phones, reminders
+from portal import meetings, phones, reminders
 from portal.models import DeliveryAttempt, Outbox, Phone, Recipient
 
 from test_reports import ReportData
@@ -188,6 +192,50 @@ class PhoneTests(ReportData, TestCase):
         self.assertEqual(self.queued(post).get().status, "sent")
         self.deliver()
         self.assertEqual(len(self.service.calls), 1)
+
+    def test_the_open_portal_accepts_the_address_of_every_notice(self):
+        """`onNotification` in the browser opens only the addresses that it knows."""
+        source = (settings.BASE_DIR.parent / "frontend/lib/phone.ts").read_text()
+        known = re.search(r"/(\^.+\$)/\.test\(data\.open\)", source)[1].replace(r"\/", "/")
+        post = self.publish("Read this")
+        starts = timezone.now() + timedelta(days=1)
+        meeting = meetings.create(
+            self.owner,
+            {
+                "title": "Mentor hour",
+                "starts": starts,
+                "audience": [f"batch:{self.a.pk}"],
+                "operation": uuid.uuid4(),
+                "mode": "link",
+                "join_uri": "https://meet.google.com/abc-defg-hij",
+            },
+        )
+        for revision in (post, meeting.notice.revisions.get()):
+            row = Outbox(recipient=revision.recipients.first())
+            self.assertRegex(phones.notice(row, False)["url"], known)
+        for other in (
+            "https://example.invalid/",
+            "//example.invalid",
+            "/api/logout",
+            "/meetings?meeting=1&x=/",
+        ):
+            self.assertNotRegex(other, known)
+
+    def test_a_closed_account_gets_no_waiting_message(self):
+        self.turn_on(self.a1)
+        post = self.publish("Later")
+        User.objects.filter(pk=self.a1.pk).update(is_active=False)
+        self.deliver()
+        self.assertEqual(self.service.calls, [])
+        reached = {address for message in mail.outbox for address in message.to}
+        self.assertNotIn(self.a1.email, reached)
+        self.assertIn(self.a2.email, reached)
+        rows = Outbox.objects.filter(recipient__revision=post, recipient__user=self.a1)
+        self.assertEqual(
+            set(rows.values_list("channel", "status", "error")),
+            {(channel, "skipped", "The account is inactive.") for channel in ("email", "phone")},
+        )
+        self.assertEqual(DeliveryAttempt.objects.filter(outbox__in=rows, outcome="skipped").count(), 2)
 
     def test_a_reminder_rings_once_and_stops_when_it_is_done(self):
         one, two = self.turn_on(self.a1), self.turn_on(self.a2)

@@ -324,6 +324,25 @@ class CorrectionTests(ReportData, TestCase):
         self.send(self.publisher, f"revisions/{newer.pk}/publish", {"tell": False})
         self.assertIn("newer", self.row(self.publisher, older)["correction"]["problem"])
 
+    def test_an_older_draft_is_not_sent_when_students_would_not_see_it(self):
+        post = self.publish(days=3)
+        older, newer = (self.correct(post, title=title) for title in ("Older", "Newer"))
+        self.send(self.publisher, f"revisions/{newer.pk}/publish")
+        told = Outbox.objects.count()
+        refused = self.send(self.publisher, f"revisions/{older.pk}/publish", status=400)
+        self.assertIn("another version of this post", refused["detail"][0])
+        self.assertEqual(Outbox.objects.count(), told)
+        self.assertEqual(publishing.operative(post.item).pk, newer.pk)
+        # One that starts later than the newer version does reach students, so it may go out.
+        later = (timezone.now() + timedelta(days=1)).isoformat()
+        self.send(
+            self.publisher,
+            "posts",
+            {**self.values(title="Older"), "revision_id": older.pk, "effective_at": later},
+            status=200,
+        )
+        self.send(self.publisher, f"revisions/{older.pk}/publish")
+
     def test_a_correction_keeps_the_files_and_a_changed_file_is_told(self):
         draft = self.draft(open_file=True)
         rules, map_ = self.attach(draft), self.attach(draft, "map.pdf")

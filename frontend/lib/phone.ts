@@ -79,7 +79,7 @@ export function onNotification(open: (address: string) => void) {
   const listener = ({ data }: MessageEvent) => {
     if (
       typeof data?.open === "string" &&
-      /^\/(\?post=\d+|inbox)$/.test(data.open)
+      /^\/(\?post=\d+|inbox|meetings\?meeting=\d+)$/.test(data.open)
     )
       open(data.open);
   };

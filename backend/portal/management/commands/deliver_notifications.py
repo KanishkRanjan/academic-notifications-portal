@@ -33,6 +33,12 @@ class Command(BaseCommand):
                 if row is None:
                     break
                 revision = row.recipient.revision
+                if not row.recipient.user.is_active:
+                    row.status = "skipped"
+                    row.error = "The account is inactive."
+                    row.save(update_fields=["status", "error"])
+                    DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
+                    continue
                 if revision.item.kind == "timetable":
                     batch_id = revision.item.area.scope.batch_id
                     if batch_id is None or batch_id != class_card_batch_id(row.recipient.user):

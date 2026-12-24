@@ -563,6 +563,15 @@ def corrections(revisions):
     }
 
 
+def _never_shown(revision, now):
+    """Whether students would keep seeing another version, however long they wait for this one."""
+    begun = revision.item.revisions.filter(state="published", effective_at__lte=now)
+    return begun.filter(
+        Q(effective_at__gt=revision.effective_at)
+        | Q(effective_at=revision.effective_at, number__gt=revision.number)
+    ).exists()
+
+
 def _take_over(revision, last):
     """Put a corrected version in the place of the published one.
 
@@ -628,6 +637,11 @@ def transition(actor, revision, action, targets=None, tell=True):
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         if tell:
             post_requests.check_ready(revision)
+            if _never_shown(revision, timezone.now()):
+                raise ValidationError(
+                    "Students would keep seeing another version of this post, which started later. "
+                    "Start a new version from that one, and delete this draft."
+                )
             revision.resolved_rule, revision.published_at = rule, timezone.now()
             send_out(revision, targets)
         else:

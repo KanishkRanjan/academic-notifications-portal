@@ -30,6 +30,7 @@ SCOPE = "https://www.googleapis.com/auth/calendar"
 API = "https://www.googleapis.com/calendar/v3"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 MAX_ATTEMPTS = 6
+LONGEST = timedelta(minutes=15)  # a job that runs longer was interrupted
 transport = None  # tests install an httpx.MockTransport here; nothing else sets it
 _tokens = {}
 
@@ -397,17 +398,23 @@ def sync_share(share):
 
 
 def _claim(model):
+    """Take one job. An interrupted one is done again: Google keeps one event for each portal id."""
+    now = timezone.now()
+    model.objects.filter(status="running", next_attempt__lte=now, attempts__gte=MAX_ATTEMPTS).update(
+        status="failed", error="This job was interrupted too often."
+    )
     with transaction.atomic():
         row = (
             model.objects.select_for_update(skip_locked=True)
-            .filter(status="queued", next_attempt__lte=timezone.now())
+            .filter(status__in=["queued", "running"], next_attempt__lte=now)
             .order_by("next_attempt")
             .first()
         )
         if row:
             row.attempts += 1
             row.status = "running"
-            row.save(update_fields=["attempts", "status"])
+            row.next_attempt = now + LONGEST
+            row.save(update_fields=["attempts", "status", "next_attempt"])
         return row
 
 

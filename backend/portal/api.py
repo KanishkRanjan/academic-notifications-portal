@@ -5,6 +5,7 @@ from django.db import transaction, IntegrityError
 from django.db.models import prefetch_related_objects, Prefetch, Q
 from django.http import Http404
 from django.middleware.csrf import get_token
+from django.db.utils import DataError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -394,12 +395,31 @@ def poll_data(poll, user, eligible):
     }
 
 
+def _has_null(value):
+    """Whether any text in a request holds the one character that PostgreSQL cannot store."""
+    left = [value]
+    while left:
+        part = left.pop()
+        if isinstance(part, dict):
+            left += [*part, *part.values()]
+        elif isinstance(part, list):
+            left += part
+        elif isinstance(part, str) and "\0" in part:
+            return True
+    return False
+
+
 @api_view(["GET", "POST"])
 @permission_classes([AllowAny])
 def dispatch(request, route=""):
     try:
+        if _has_null(request.query_params) or (request.method == "POST" and _has_null(request.data)):
+            raise ValidationError(
+                "The text has a hidden character that cannot be saved. Type it again, or paste it as plain text."
+            )
         return handle(request, route.strip("/"))
-    except (ObjectDoesNotExist, ValueError, TypeError, KeyError):
+    # The last two are values that the database or the calendar has no room for, such as the year 9999.
+    except (ObjectDoesNotExist, ValueError, TypeError, KeyError, DataError, OverflowError):
         return Response({"detail": "Invalid or missing request data."}, status=400)
     except IntegrityError:
         return Response({"detail": "This operation conflicts with an existing record."}, status=409)
@@ -972,6 +992,11 @@ def handle(request, route):
                 access.lock_portal()
                 version = FormVersion.objects.select_for_update().get(pk=version.pk)
                 if not version.published:
+                    if version.form.versions.filter(published=True, number__gt=version.number).exists():
+                        raise ValidationError(
+                            "A newer version of this form is already published, so students would not see "
+                            "this one."
+                        )
                     if version.deadline <= timezone.now():
                         raise ValidationError("Choose a future deadline.")
                     version.audience.set(audiences.recipients(version.form.audience_keys).keys())

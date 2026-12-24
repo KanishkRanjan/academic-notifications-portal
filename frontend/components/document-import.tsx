@@ -324,6 +324,13 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
     );
   if (!doc) return <p role="status">Loading the document…</p>;
   const editable = doc.status === "review";
+  const discard = () =>
+    setAsking({
+      heading: "Discard this import",
+      body: "Nothing from it will be published. The upload stays in the audit trail.",
+      required: true,
+      run: (reason) => run("discard", { reason }),
+    });
   return (
     <div className="stack document-review">
       <div className="document-review-head">
@@ -347,6 +354,18 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
         </p>
       )}
       <ScanState doc={doc} />
+      {(doc.status === "scanning" || doc.status === "failed") && (
+        <div>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={discard}
+          >
+            Discard import
+          </button>
+        </div>
+      )}
       {doc.rows && doc.issues && (
         <>
           <Summary doc={doc} />
@@ -386,14 +405,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
               doc={doc}
               busy={busy}
               publish={() => run("publish", { fingerprint: doc.fingerprint })}
-              discard={() =>
-                setAsking({
-                  heading: "Discard this import",
-                  body: "Nothing from it will be published. The upload stays in the audit trail.",
-                  required: true,
-                  run: (reason) => run("discard", { reason }),
-                })
-              }
+              discard={discard}
             />
           )}
         </>

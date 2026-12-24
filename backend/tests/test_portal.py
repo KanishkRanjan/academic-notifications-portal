@@ -962,6 +962,25 @@ class PortalTests(TestCase):
         listing = self.client_for(self.student).get("/api/forms").json()
         self.assertEqual([f["version_id"] for f in listing], [newer.pk])
 
+    def test_an_old_form_version_is_not_published_after_a_newer_one(self):
+        from portal.models import FormVersion
+
+        first = FormVersion.objects.first()
+        same = {"form": first.form, "schema": first.schema, "deadline": first.deadline}
+        old, new = (FormVersion.objects.create(**same, number=number) for number in (2, 3))
+
+        def publish(version):
+            route = f"/api/forms/{version.pk}/publish"
+            return self.client_for(self.owner).post(route, {}, content_type="application/json")
+
+        self.assertEqual(publish(new).status_code, 200)
+        refused = publish(old)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("newer version of this form", refused.json()["detail"][0])
+        old.refresh_from_db()
+        self.assertFalse(old.published)
+        self.assertEqual(publish(first).status_code, 200)  # published before: this changes nothing
+
     def test_form_list_marks_the_forms_a_person_is_asked_to_fill_in(self):
         version = FormVersion.objects.first()
         version.audience.set([self.student])
