@@ -148,6 +148,7 @@ Roster previews store identity data and the proposed group assignments. Each pre
 | Files for a form | 10 not yet sent per person and form, 30 a day per person | `backend/portal/files.py` |
 | Changed answers to a form | 30 a day per person and form | `CHANGES` in `backend/portal/forms.py` |
 | Guesses of the current password in an open session | 10 in 15 minutes | the `password` route in `backend/portal/api.py` |
+| Signing in at `/admin` | not possible. The data inspector opens for the owner after signing in to the portal, which limits wrong passwords | `backend/portal/admin.py` |
 | Reading one uploaded seating plan or timetable | 30 seconds and 512 MB, in a process without the portal's secrets, one at a time | `backend/portal/document_import/apart.py` |
 | Form files that were never sent | deleted after 15 days, because a page keeps unsent answers for 14 | `prune_uploads` |
 | Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
