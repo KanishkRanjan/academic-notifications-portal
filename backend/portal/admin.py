@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.apps import apps
 from .access import is_owner
-from .models import AccountSecurity, Phone
+from .models import AccountSecurity, AnonymousAnswer, Phone
 
 
 class PortalAdminSite(admin.AdminSite):
@@ -37,6 +37,8 @@ class ReadOnlyAdmin(admin.ModelAdmin):
 site = PortalAdminSite(name="admin")
 # User/group editors are intentionally absent from this site's registry.
 for model in apps.get_app_config("portal").get_models():
+    if model is AnonymousAnswer:
+        continue  # Next to the list of who took part, a new row would show what the newest voter chose.
     # A phone's address and keys would let the reader send notifications to it.
     private = {"exclude": ("endpoint", "p256dh", "auth")} if model is Phone else {}
     site.register(model, ReadOnlyAdmin, **private)

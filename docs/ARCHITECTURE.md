@@ -58,7 +58,7 @@ The single portal owner is the Super Admin. The owner can delegate role manageme
 
 `ContentItem` is the stable identity. `Revision` is the version. Public links use `/?post=<item-id>`; deliberate history links add `revision=<revision-id>`. `publishing.operative` selects the latest published version whose effective time has arrived. Drafts and future versions are excluded from public reads and search. Historical pages show a superseded warning and current-policy link.
 
-Policy publication requires an independent approver and a fingerprint of the exact revision, links and file digests. Published content is never updated through a content edit endpoint; edits create a new revision. Admin mutations are disabled. Direct database maintenance can still change records and must be treated as privileged operational access.
+Policy publication requires an independent approver and a fingerprint of the exact revision, links and file digests. `publishing.contributors` reads from the audit log who wrote a version or added or removed its files; none of them may approve it. The page sends the `version` it showed with an approval or publication, which is refused when somebody changed the post since. Published content is never updated through a content edit endpoint; edits create a new revision. Admin mutations are disabled. Direct database maintenance can still change records and must be treated as privileged operational access.
 
 Mandatory delivery overrides optional preferences within the posting audience. Category configuration is resolved through inheritance and captured on publication. Existing obligations do not change when configuration later changes.
 
@@ -80,9 +80,9 @@ Uploads use UUID storage names outside web roots. Public post files and private 
 
 ## Poll privacy
 
-Identified polls link an answer to a participation record. Anonymous-answer polls store participation and answers in separate tables without shared person IDs, tokens or timestamps. Anonymous answer-level records are not exported. Mode is set when opened and has no edit endpoint. Aggregates are withheld until the threshold is reached. `GET polls` gives a student the aggregate only after voting or once the poll closed, so earlier votes cannot sway theirs, and gives other staff the aggregate only with `poll.answers`.
+Identified polls link an answer to a participation record. Anonymous-answer polls store participation and answers in separate tables without shared person IDs, tokens or timestamps. Anonymous answer-level records are not exported. Mode is set when opened and has no edit endpoint. Aggregates are withheld until the poll has closed and the threshold is reached, from staff as well: whoever reads an open result before and after one person voted would see what that person chose. A closed poll cannot be opened again. `GET polls` gives a student the aggregate only after voting or once the poll closed, so earlier votes cannot sway theirs, and gives other staff the aggregate only with `poll.answers`.
 
-This is application-level separation. Database administrators, transaction observers and people monitoring a very small group may infer answers. It is not cryptographic anonymity. Keep request-body logging off, and do not add timestamps or transaction-level analytics that join participation to anonymous answers.
+This is application-level separation. Database administrators, transaction observers and people monitoring a very small group may infer answers. So may whoever reads the rows of a backup, which are roughly in the order of the votes. Django Admin does not show the answers. It is not cryptographic anonymity. Keep request-body logging off, and do not add timestamps or transaction-level analytics that join participation to anonymous answers.
 
 ## Meetings
 

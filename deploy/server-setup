@@ -58,6 +58,8 @@ compose() {
 }
 # One at a time: two builds together do not fit in the memory.
 for service in backend frontend scanner; do compose build "$service"; done
+# "up" keeps the images that are here already, and with them every hole that was closed since.
+compose pull db gateway
 compose up -d --wait --wait-timeout 300
 if [ "$demo" = --demo ] && [ ! -e "$data/demo" ]; then
     # Invented people and posts. DEBUG is on for this one command only, never for the website.

@@ -146,6 +146,9 @@ Roster previews store identity data and the proposed group assignments. Each pre
 | Any message, and one that arrives slowly | 24 MB; 10 seconds for its head, 3 minutes for the rest | `deploy/Caddyfile.rules` and the server options of both Caddyfiles |
 | Large messages that arrive at the same time | 8 per worker, 3 per person. More are asked to try again | `backend/portal/middleware.py` |
 | Files for a form | 10 not yet sent per person and form, 30 a day per person | `backend/portal/files.py` |
+| Changed answers to a form | 30 a day per person and form | `CHANGES` in `backend/portal/forms.py` |
+| Guesses of the current password in an open session | 10 in 15 minutes | the `password` route in `backend/portal/api.py` |
+| Reading one uploaded seating plan or timetable | 30 seconds and 512 MB, in a process without the portal's secrets, one at a time | `backend/portal/document_import/apart.py` |
 | Form files that were never sent | deleted after 15 days, because a page keeps unsent answers for 14 | `prune_uploads` |
 | Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
 
@@ -159,7 +162,7 @@ Compose gives each container a memory limit, a limit for its log and no extra ri
 
 These limits stop one person or a few. They do not stop a flood from very many computers: that needs protection in front of the server, such as Cloudflare's proxy.
 
-`backend/tests/test_security.py` asks every address of the portal as a visitor, a student, another student and a staff member without a role. A new address fails the test until it is listed there with the people who may use it.
+`backend/tests/test_security.py` asks every address of the portal as a visitor, a student, another student and a staff member without a role. A new address fails the test until it is listed there with the people who may use it. `backend/tests/test_misuse.py` holds one test for each way in which staff or students once reached more than their rights allowed.
 
 ## Production containers
 

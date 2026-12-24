@@ -145,7 +145,7 @@ Students see a checklist on the post. The overview lists what they still have to
 - **Students:** what each student is missing, first.
 - **Forms & polls:** who finished, answers to each question, how many left it blank, and each response.
 
-Someone with the report permission for a post's own area sees all its recipients. Staff whose role covers a batch see only that batch's students, also in college-wide and year-wide posts. Forms and polls keep their own permissions. Downloads need a separate permission and are recorded in the audit log. Anonymous polls show who took part, never when or what they chose, and small groups stay hidden.
+Someone with the report permission for a post's own area sees all its recipients. Staff whose role covers a batch see only that batch's students, also in college-wide and year-wide posts. Forms and polls keep their own permissions. Downloads need a separate permission and are recorded in the audit log. Anonymous polls show who took part, never when or what they chose. Their results appear when the poll closes, and small groups stay hidden.
 
 **Remind** emails the students in the list and brings the post back to the top of their inbox as unread. It needs both the report and publish permissions for those students, and reaches each student at most once a day per post. The portal also reminds students by itself about posts that ask for something: the day before the deadline and once after it, or weekly when there is no deadline.
 

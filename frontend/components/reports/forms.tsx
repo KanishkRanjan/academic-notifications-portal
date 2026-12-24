@@ -467,7 +467,9 @@ function PollBody({ data }: { data: PollReport }) {
           <h3>Results</h3>
           {results.suppressed ? (
             <p className="notice">
-              Too few votes to show results without giving away who chose what.
+              {Date.parse(data.deadline) > Date.now()
+                ? "Results appear when the poll closes. Until then, each new vote would show who chose what."
+                : "Too few votes to show results without giving away who chose what."}
             </p>
           ) : (
             <ul className="question-list">

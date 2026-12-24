@@ -126,8 +126,26 @@ def fingerprint(revision):
     value.update(post_requests.fingerprint(revision))
     value["links"] = revision.links
     value["area"] = revision.item.area_id
-    value["files"] = sorted(revision.attachments.values_list("digest", flat=True))
+    value["files"] = sorted(upload.digest for upload in revision.attachments.all())
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def version(revision):
+    """Names what a person approves or publishes: all that an approval covers, and who receives it."""
+    shown = json.dumps([fingerprint(revision), sorted(revision.item.audience_keys)])
+    return hashlib.sha256(shown.encode()).hexdigest()[:16]
+
+
+def contributors(revisions):
+    """Everybody who wrote a version or changed its files, by version. None of them may approve it."""
+    found = {revision.pk: {revision.author_id} for revision in revisions}
+    changes = Audit.objects.filter(
+        action__in=("revision.create", "revision.edit", "revision.file.add", "revision.file.remove"),
+        target__in=[str(pk) for pk in found],
+    )
+    for target, actor in changes.values_list("target", "actor_id"):
+        found[int(target)].add(actor)
+    return found
 
 
 def notification_rule(category):
@@ -577,18 +595,21 @@ def _take_over(revision, last):
 
 
 @transaction.atomic
-def transition(actor, revision, action, targets=None, tell=True):
+def transition(actor, revision, action, targets=None, tell=True, seen=None):
     """Move a revision through review and publication.
 
     `targets` maps user ids to batch ids. It replaces the area audience for publications that reach
     named students only, such as an exam seating plan; the area still decides who may publish.
     Without `tell`, a corrected version replaces the published one without a message.
+    `seen` is the version on the actor's screen, which somebody may have changed since.
     """
     lock_portal()
     revision = Revision.objects.select_for_update().select_related("item__area__category").get(pk=revision.pk)
     require_content(actor, action, revision.item.area, revision.item.kind)
     if action == "publish" and revision.state == "published":
         return revision
+    if seen is not None and seen != version(revision):
+        raise ValidationError("Somebody changed this after you opened it. Load the page again and check it.")
     if revision.item.withdrawn and revision.item.kind != "timetable":
         raise ValidationError("This post is taken down. Put it back before you publish a new version.")
     details = {}
@@ -600,8 +621,11 @@ def transition(actor, revision, action, targets=None, tell=True):
     elif action == "approve":
         if revision.state != "review":
             raise ValidationError("Review the revision before approval.")
-        if revision.author_id == actor.pk:
-            raise ValidationError("Authors cannot approve their own revision, including administrators.")
+        if actor.pk in contributors([revision])[revision.pk]:
+            raise ValidationError(
+                "Authors cannot approve their own revision, including administrators. "
+                "Whoever changed its text or files is an author too."
+            )
         if revision.attachments.exclude(scan="clean").exists():
             raise ValidationError("All attachments must pass the configured scanner before approval.")
         revision.fingerprint = fingerprint(revision)

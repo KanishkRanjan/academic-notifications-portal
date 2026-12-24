@@ -1,5 +1,5 @@
 /** Notifications on this phone: turning them on and off, and opening the post one is about. */
-import { api, okSchema } from "./api";
+import { api, loadSession, okSchema } from "./api";
 import { z } from "zod";
 
 /** `none`: this browser cannot show them. `blocked`: the person said no, which only the phone can undo. */
@@ -69,6 +69,8 @@ export async function turnOff() {
 }
 
 export async function signOut() {
+  // Another tab may have signed in since, and then this page's own key no longer counts.
+  await loadSession();
   await turnOff().catch(() => {});
   await api("logout", okSchema, {});
 }

@@ -91,8 +91,13 @@ def vote(user, poll, choice, seen=None):
 
 
 def aggregate(poll):
+    """The result, or only the number of votes.
+
+    An open anonymous poll shows no result to anybody: whoever reads it before and after one person
+    voted would see what that person chose. A closed poll stays closed, so its result never moves.
+    """
     count = Participation.objects.filter(poll=poll).count()
-    if poll.mode == "anonymous" and count < poll.threshold:
+    if poll.mode == "anonymous" and (count < poll.threshold or poll.deadline > timezone.now()):
         return {"total": count, "suppressed": True, "counts": []}
     query = (
         AnonymousAnswer.objects.filter(poll=poll)

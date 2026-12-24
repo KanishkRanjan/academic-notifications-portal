@@ -483,6 +483,8 @@ def set_student_active(actor, data):
         )
     student.user.is_active = data["active"]
     student.user.save(update_fields=["is_active"])
+    if not data["active"]:
+        access.sign_out_everywhere(student.user)
     access.audit(
         actor, "student.activate" if data["active"] else "student.deactivate", student.pk, data["reason"]
     )

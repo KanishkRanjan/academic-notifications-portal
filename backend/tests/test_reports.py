@@ -495,6 +495,11 @@ class FormAndPollReportTests(ReportData, TestCase):
         report = self.read(self.owner, f"reports/polls/{poll.pk}")
         self.assertEqual((report["results"]["suppressed"], report["results"]["counts"]), (True, []))
         polls.vote(voters[-1], poll, 2)
+        # Reading before and after one vote must not tell what that person chose.
+        report = self.read(self.owner, f"reports/polls/{poll.pk}")
+        self.assertEqual((report["results"]["suppressed"], report["results"]["counts"]), (True, []))
+        poll.deadline = timezone.now()
+        poll.save()
         report = self.read(self.owner, f"reports/polls/{poll.pk}")
         self.assertEqual(sum(report["results"]["counts"]), poll.threshold)
         allowed = {"user_id", "name", "username", "registration", "batch_id", "batch", "finished", "choice"}

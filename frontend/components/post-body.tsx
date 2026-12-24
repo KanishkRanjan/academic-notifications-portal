@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 function linkText(text: string) {
   return text
-    .split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/gi)
+    .split(/(\[[^[\]\n]+\]\(https?:\/\/[^\s)]+\))/gi)
     .map((part, index) => {
       const match = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i.exec(part);
       if (!match) return part;
