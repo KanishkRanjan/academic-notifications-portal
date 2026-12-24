@@ -419,6 +419,10 @@ def handle(request, route):
     if route == "session" and method == "GET":
         user = request.user
         resolver = access.Resolver(user)
+        # Only staff work with sections, and only someone signed in has preferences.
+        staff = user.is_authenticated and not access.is_student(user)
+        areas = Area.objects.select_related("scope__batch", "scope__offering") if staff else []
+        categories = Category.objects.select_related("parent") if user.is_authenticated else []
         return Response(
             {
                 "csrf": get_token(request._request),
@@ -449,11 +453,11 @@ def handle(request, route):
                         "category_id": a.category_id,
                         "permissions": resolver.resolve(a)["permissions"],
                     }
-                    for a in Area.objects.select_related("scope__batch", "scope__offering")
+                    for a in areas
                 ],
                 "categories": [
                     {"id": c.pk, "name": c.name, "notification_rule": publishing.notification_rule(c)}
-                    for c in Category.objects.select_related("parent")
+                    for c in categories
                 ],
                 "integrations": {
                     "email": "local file transport"
@@ -473,7 +477,8 @@ def handle(request, route):
         def login_view(raw):
             credentials = account_recovery.LoginInput(data=data)
             credentials.is_valid(raise_exception=True)
-            if not account_recovery.login_allowed(request, credentials.validated_data["username"]):
+            attempt = account_recovery.SignInAttempt(request, credentials.validated_data["username"])
+            if not attempt.allowed():
                 return Response(
                     {"detail": "Incorrect username or password, or too many attempts. Try again later."},
                     status=400,
@@ -490,7 +495,8 @@ def handle(request, route):
                 )
             login(request, user)
             request.session["portal_authentication"] = "password"
-            return Response({"ok": True})
+            request.session.set_expiry(None)
+            return attempt.succeeded(Response({"ok": True}))
 
         return login_view(request._request)
     if (

@@ -1,5 +1,7 @@
 """Django reset tokens, queued mail and database-backed request limits."""
 
+import ipaddress
+import secrets
 from datetime import timedelta
 from urllib.parse import urlsplit
 from django.conf import settings
@@ -7,7 +9,9 @@ from django.contrib.auth.forms import SetPasswordForm
 from django.contrib.auth.models import User
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
+from django.core import signing
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.utils.encoding import force_bytes
@@ -54,12 +58,16 @@ class ResetConfirmInput(StrictInput):
     confirmation = serializers.CharField(min_length=12, max_length=128, trim_whitespace=False)
 
 
+def _hash(kind, value):
+    return salted_hmac("portal.auth.rate", kind + ":" + value, algorithm="sha256").hexdigest()
+
+
 @transaction.atomic
 def allowed(kind, value, limit, seconds):
-    # The portal lock makes limits shared across workers, including new keys.
-    access.lock_portal()
-    key = salted_hmac("portal.auth.rate", kind + ":" + value, algorithm="sha256").hexdigest()
-    row, _ = AuthRateLimit.objects.get_or_create(pk=key)
+    """Count one more attempt, unless there were too many. The count is shared by all workers."""
+    key = _hash(kind, value)
+    AuthRateLimit.objects.get_or_create(pk=key)
+    row = AuthRateLimit.objects.select_for_update().get(pk=key)
     now = timezone.now()
     if row.starts <= now - timedelta(seconds=seconds):
         row.starts = now
@@ -71,17 +79,85 @@ def allowed(kind, value, limit, seconds):
     return True
 
 
-def login_allowed(request, username):
-    ip = request.META.get("REMOTE_ADDR", "")
-    return allowed("login-ip", ip, settings.ACCOUNT_LOGIN_IP_LIMIT, 900) and allowed(
-        "login-user", str(username).casefold(), settings.ACCOUNT_LOGIN_USER_LIMIT, 900
-    )
+def forgive(kind, value):
+    """Take one attempt back."""
+    AuthRateLimit.objects.filter(pk=_hash(kind, value), count__gt=0).update(count=F("count") - 1)
+
+
+def client_address(request):
+    """Where a request comes from. One connection can use a whole IPv6 /64, so that counts as one."""
+    value = request.META.get("REMOTE_ADDR", "")
+    if settings.TRUST_CLIENT_ADDRESS:
+        # The gateway replaces this header, so a visitor cannot choose it.
+        value = request.META.get("HTTP_X_CLIENT_ADDRESS") or value
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return value[:100]
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.version == 6:
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return str(address)
+
+
+class SignInAttempt:
+    """Limits wrong passwords, without letting one person lock another one out.
+
+    The whole college can share one address, so a device that this person signed in on before has a
+    count of its own. Every other device shares the counts of its address and of the username. An
+    attempt counts before the password is checked, so many at once cannot slip through, and is taken
+    back when the password was right.
+    """
+
+    COOKIE = "campus-device"
+    SALT = "portal.device"
+    LASTS = 180 * 24 * 60 * 60
+
+    def __init__(self, request, username):
+        name, address = username.casefold(), client_address(request)
+        self.owner = _hash("device-of", name)
+        device = self._device(request)
+        self.limits = (
+            [("login-device", f"{device}:{name}", settings.ACCOUNT_LOGIN_USER_LIMIT)]
+            if device
+            else [
+                ("login-pair", f"{address}:{name}", settings.ACCOUNT_LOGIN_USER_LIMIT),
+                ("login-user", name, settings.ACCOUNT_LOGIN_NAME_LIMIT),
+                ("login-ip", address, settings.ACCOUNT_LOGIN_IP_LIMIT),
+            ]
+        )
+
+    def _device(self, request):
+        try:
+            device, owner = signing.loads(
+                request.COOKIES.get(self.COOKIE, ""), salt=self.SALT, max_age=self.LASTS
+            )
+        except (signing.BadSignature, TypeError, ValueError):
+            return None
+        return device if owner == self.owner else None
+
+    def allowed(self):
+        return all(allowed(kind, value, limit, 900) for kind, value, limit in self.limits)
+
+    def succeeded(self, response):
+        for kind, value, _ in self.limits:
+            forgive(kind, value)
+        response.set_cookie(
+            self.COOKIE,
+            signing.dumps([secrets.token_urlsafe(16), self.owner], salt=self.SALT),
+            max_age=self.LASTS,
+            path="/api/login",
+            httponly=True,
+            secure=settings.SESSION_COOKIE_SECURE,
+            samesite="Strict",
+        )
+        return response
 
 
 @transaction.atomic
 def request_reset(request, email):
-    ip = request.META.get("REMOTE_ADDR", "")
-    if not allowed("reset-ip", ip, settings.ACCOUNT_RESET_IP_LIMIT, 3600) or not allowed(
+    if not allowed("reset-ip", client_address(request), settings.ACCOUNT_RESET_IP_LIMIT, 3600) or not allowed(
         "reset-email", email.casefold(), settings.ACCOUNT_RESET_EMAIL_LIMIT, 3600
     ):
         return

@@ -399,7 +399,7 @@ export async function upload(path: string, file: File, reason?: string) {
     headers: { "X-CSRFToken": csrf },
     body,
   });
-  const result: unknown = await response.json();
+  const result: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(result, "The file could not be uploaded.");
   return z.object({ id: z.string(), scan: z.string() }).parse(result);
 }

@@ -157,6 +157,8 @@ def begin(request):
         raise PermissionDenied("Sign out before starting a new sign-in.")
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     nonce = secrets.token_urlsafe(32)
+    # A visitor who does not finish leaves a session behind, so this one is short.
+    request.session.set_expiry(RECOVERY_SECONDS)
     if not request.session.session_key:
         request.session.save()
     GoogleSignInAttempt.objects.filter(expires__lte=timezone.now()).delete()
@@ -237,6 +239,7 @@ def complete(request):
     request.session.pop("student_recovery", None)
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     request.session["portal_authentication"] = "google"
+    request.session.set_expiry(None)
     newcomers.ask(user)
 
 

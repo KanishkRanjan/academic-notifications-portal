@@ -6418,7 +6418,7 @@ LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-## djangorestframework / djangorestframework-3.16.1.dist-info/licenses/LICENSE.md
+## djangorestframework / djangorestframework-3.18.3.dist-info/licenses/LICENSE.md
 
 # License
 
@@ -7831,7 +7831,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## pillow / pillow-12.3.0.dist-info/licenses/LICENSE
+## pillow / pillow-13.0.0.dist-info/licenses/LICENSE
 
 The Python Imaging Library (PIL) is
 

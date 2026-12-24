@@ -6,6 +6,8 @@ import re
 
 class GoogleCallbackFilter(logging.Filter):
     def filter(self, record):
-        record.msg = re.sub(r"(/api/google/callback)\?[^\s\"]*", r"\1?[redacted]", record.getMessage())
+        record.msg = re.sub(
+            r"(/api/(?:student-)?google/callback)\?[^\s\"]*", r"\1?[redacted]", record.getMessage()
+        )
         record.args = ()
         return True

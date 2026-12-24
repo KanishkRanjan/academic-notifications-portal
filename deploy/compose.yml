@@ -1,4 +1,13 @@
+# Every service starts with no more rights than it needs, and with an end to its memory and its log.
+x-safe: &safe
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: '5'}
 x-app: &app
+  <<: *safe
+  cap_drop: [ALL]
+  mem_limit: 900m
   image: campus-portal-backend:local
   build:
     context: ..
@@ -12,12 +21,17 @@ x-app: &app
     CSRF_TRUSTED_ORIGINS: ${PORTAL_ORIGIN:-https://localhost:8443}
     ACCOUNT_PUBLIC_ORIGIN: ${PORTAL_ORIGIN:-https://localhost:8443}
     SECURE_SSL_REDIRECT: '1'
+    TRUST_CLIENT_ADDRESS: '1'
   volumes:
     - ${PORTAL_DATA_ROOT:?Set an absolute data path}/static:/app/.runtime/static
     - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
+  networks: [inside, outside]
 
 services:
   db:
+    <<: *safe
+    mem_limit: 700m
+    networks: [inside]
     image: postgres:18
     restart: unless-stopped
     environment:
@@ -59,6 +73,7 @@ services:
   scanner:
     <<: *app
     profiles: [scanning]
+    mem_limit: 2500m
     image: campus-portal-scanner:local
     build:
       context: ..
@@ -80,6 +95,10 @@ services:
       signatures:
         condition: service_started
   signatures:
+    <<: *safe
+    cap_drop: [ALL]
+    mem_limit: 1500m
+    networks: [outside]
     image: campus-portal-scanner:local
     build:
       context: ..
@@ -91,6 +110,10 @@ services:
     volumes:
       - signatures:/var/lib/clamav
   frontend:
+    <<: *safe
+    cap_drop: [ALL]
+    mem_limit: 500m
+    networks: [inside]
     build:
       context: ..
       dockerfile: deploy/frontend.Dockerfile
@@ -101,6 +124,11 @@ services:
       timeout: 4s
       retries: 20
   gateway:
+    <<: *safe
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 300m
+    networks: [inside, outside]
     image: caddy:2
     restart: unless-stopped
     environment:
@@ -108,6 +136,7 @@ services:
     ports: ['127.0.0.1:${PORTAL_PORT:-8443}:8443']
     volumes:
       - ${PORTAL_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.rules:/etc/caddy/Caddyfile.rules:ro
       - ${PORTAL_DATA_ROOT}/static:/srv/static:ro
       - caddy-data:/data
     depends_on:
@@ -115,6 +144,11 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
+# The database and the page server have no way out to the internet.
+networks:
+  inside:
+    internal: true
+  outside:
 volumes:
   signatures:
   caddy-data:

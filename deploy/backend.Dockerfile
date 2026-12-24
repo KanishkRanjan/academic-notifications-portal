@@ -8,7 +8,8 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 RUN useradd --create-home --uid 10001 portal && mkdir -p /app/.runtime/tmp /app/.runtime/static /app/.runtime/mail && chown -R portal:portal /app
 USER portal
 EXPOSE 8100
-CMD ["gunicorn", "--chdir", "backend", "config.wsgi:application", "--bind", "0.0.0.0:8100", "--workers", "2", "--timeout", "90"]
+# Without keep-alive, a refused message ends the connection. Otherwise its rest would be waited for.
+CMD ["gunicorn", "--chdir", "backend", "config.wsgi:application", "--bind", "0.0.0.0:8100", "--worker-class", "gthread", "--workers", "2", "--threads", "12", "--keep-alive", "0", "--timeout", "90", "--max-requests", "5000", "--max-requests-jitter", "500", "--worker-tmp-dir", "/dev/shm"]
 
 FROM app AS scanner
 USER root
