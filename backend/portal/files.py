@@ -12,6 +12,7 @@ from .access import require, content_allowed, lock_portal, audit
 from .models import Audit, Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
+MAX_ENTRIES = 1000  # parts of one Office document
 A_DAY = 30  # files that one person may add to forms in a day
 UNSENT = 10  # files on one form that is not sent, or more when the form asks for many
 RELEASABLE_SCANS = ("clean", "bypassed")
@@ -40,6 +41,9 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
     if ext in {".docx", ".xlsx"}:
         import zipfile
 
+        # Opening an archive builds an object for every entry, before any of them can be counted.
+        if raw.count(b"PK\x01\x02") > 5 * MAX_ENTRIES:  # with those of documents inside this one
+            raise ValidationError("Invalid or macro-enabled Office document.")
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 names = archive.namelist()
@@ -47,7 +51,7 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
                 if (
                     "[Content_Types].xml" not in names
                     or ("word/document.xml" if prefix == "word/" else "xl/workbook.xml") not in names
-                    or len(names) > 1000
+                    or len(names) > MAX_ENTRIES
                     or sum(f.file_size for f in archive.infolist()) > 100 * 1024 * 1024
                     or any(f.flag_bits & 1 for f in archive.infolist())
                     or any("vbaproject" in n.lower() for n in names)
@@ -110,6 +114,8 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
             )
             upload_storage.put(upload, raw)
             stored = upload
+            if revision:
+                audit(user, "revision.file.add", revision.pk, details={"file": upload.filename})
             if scan_override_reason is not None:
                 audit(user, "upload.scan_bypassed", upload.pk, scan_override_reason.strip())
             return upload
@@ -227,6 +233,7 @@ def remove(user, upload):
     if not upload.revision_id:
         raise ValidationError("Only a draft attachment can be removed here.")
     require_write(user, upload.revision)
+    audit(user, "revision.file.remove", upload.revision_id, details={"file": upload.filename})
     detach(user, upload)
 
 

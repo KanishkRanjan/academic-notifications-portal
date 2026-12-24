@@ -107,7 +107,7 @@ class SignInAttempt:
     The whole college can share one address, so a device that this person signed in on before has a
     count of its own. Every other device shares the counts of its address and of the username. An
     attempt counts before the password is checked, so many at once cannot slip through, and is taken
-    back when the password was right.
+    back when the password was right. A new password makes every device unknown again.
     """
 
     COOKIE = "campus-device"
@@ -116,7 +116,8 @@ class SignInAttempt:
 
     def __init__(self, request, username):
         name, address = username.casefold(), client_address(request)
-        self.owner = _hash("device-of", name)
+        password = User.objects.filter(username=username).values_list("password", flat=True).first()
+        self.owner = _hash("device-of", f"{name}:{password or ''}")
         device = self._device(request)
         self.limits = (
             [("login-device", f"{device}:{name}", settings.ACCOUNT_LOGIN_USER_LIMIT)]

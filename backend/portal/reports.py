@@ -26,6 +26,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from . import access, audiences, documents, polls, post_requests, view_analytics
+from .forms import latest as latest_answers
 from .models import (
     AcademicPeriod,
     Area,
@@ -44,7 +45,6 @@ from .models import (
     Revision,
     Student,
     Submission,
-    SubmissionRevision,
     Upload,
 )
 from .roster import current_membership
@@ -918,14 +918,7 @@ def form(viewer, version_id):
     )
     if not viewer.resolver.allows("form.responses", version.form.area):
         raise PermissionDenied("Missing permission: form.responses.")
-    saved = {}
-    for row in (
-        SubmissionRevision.objects.filter(submission__version=version)
-        .order_by("at", "pk")
-        .values("submission__user_id", "at", "data")
-    ):
-        entry = saved.setdefault(row["submission__user_id"], {"first": row["at"]})
-        entry.update(last=row["at"], data=row["data"])
+    saved = {row["submission__user_id"]: row for row in latest_answers(version.submission_set.all())}
     fields = version.schema["fields"]
     uploads = {
         str(u.pk): {"id": str(u.pk), "filename": u.filename, "scan": u.scan}
@@ -937,7 +930,7 @@ def form(viewer, version_id):
         entry = saved.get(row["user_id"])
         row["finished"] = entry is not None
         row["submitted_at"] = entry["first"].isoformat() if entry else None
-        row["edited_at"] = entry["last"].isoformat() if entry and entry["last"] != entry["first"] else None
+        row["edited_at"] = entry["at"].isoformat() if entry and entry["at"] != entry["first"] else None
         row["answers"] = (
             [
                 uploads.get(entry["data"].get(f["id"]))
@@ -1121,14 +1114,11 @@ def export_form(viewer, version_id):
     version = get_object_or_404(FormVersion, pk=version_id)
     access.require(viewer.user, "form.export", version.form.area)
     rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
-    for s in (
-        version.submission_set.select_related("user").prefetch_related("revisions").order_by("user__username")
-    ):
-        revisions = sorted(s.revisions.all(), key=lambda r: (r.at, r.pk))
-        edited = revisions[-1].at.isoformat() if len(revisions) > 1 else ""
-        rows.append(
-            [s.user.username, s.pk, revisions[0].at.isoformat(), edited, json.dumps(revisions[-1].data)]
-        )
+    saved = {row["submission_id"]: row for row in latest_answers(version.submission_set.all())}
+    for s in version.submission_set.select_related("user").order_by("user__username"):
+        row = saved[s.pk]
+        edited = row["at"].isoformat() if row["at"] != row["first"] else ""
+        rows.append([s.user.username, s.pk, row["first"].isoformat(), edited, json.dumps(row["data"])])
     return _download(viewer, "Form responses", version.pk, rows)
 
 

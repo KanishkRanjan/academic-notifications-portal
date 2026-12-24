@@ -32,7 +32,8 @@ create() {
     aws s3api put-bucket-lifecycle-configuration --bucket "$bucket" --lifecycle-configuration \
         '{"Rules":[{"ID":"deleted-files","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":30},"Expiration":{"ExpiredObjectDeleteMarker":true},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'
 
-    # The server's own rights: its files, one sender, and Session Manager instead of SSH.
+    # The server's own rights: its files, one sender, and Session Manager instead of SSH. Amazon's
+    # policy for Session Manager reads every parameter of the account, so all but one are refused.
     if ! aws iam get-role --role-name $name >/dev/null 2>&1; then
         aws iam create-role --role-name $name --tags Key=project,Value=$name --assume-role-policy-document \
             '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
@@ -49,7 +50,9 @@ create() {
          \"Condition\": {\"StringEquals\": {\"ses:FromAddress\": \"$sender\"}}},
         {\"Effect\": \"Allow\", \"Action\": \"ses:GetAccount\", \"Resource\": \"*\"},
         {\"Effect\": \"Allow\", \"Action\": \"ssm:PutParameter\",
-         \"Resource\": \"arn:aws:ssm:$region:$account:parameter/campus/logins\"}]}"
+         \"Resource\": \"arn:aws:ssm:$region:$account:parameter/campus/logins\"},
+        {\"Effect\": \"Deny\", \"Action\": [\"ssm:GetParameter\", \"ssm:GetParameters\"],
+         \"NotResource\": \"arn:aws:ssm:$region:$account:parameter/campus/env\"}]}"
 
     # Only the website is open to the internet.
     group=$(aws ec2 describe-security-groups --filters "$ours" --query 'SecurityGroups[0].GroupId' --output text)

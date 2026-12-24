@@ -164,6 +164,8 @@ def staff_status(actor, data):
         raise PermissionDenied("A college-wide administrator must manage an account with responsibilities.")
     user.is_active = data["active"]
     user.save(update_fields=["is_active"])
+    if not data["active"]:
+        access.sign_out_everywhere(user)
     access.audit(actor, "accounts.staff.status", user.pk, data["reason"])
 
 

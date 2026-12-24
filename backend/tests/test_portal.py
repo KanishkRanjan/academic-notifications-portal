@@ -1169,7 +1169,7 @@ class PortalTests(TestCase):
         mine.refresh_from_db()
         self.assertEqual(mine.submission, submission)
         forms.submit(self.student, version, {"evidence": str(mine.pk)})
-        self.assertEqual(submission.revisions.count(), 2)
+        self.assertEqual(submission.revisions.count(), 1)  # nothing changed, so nothing is kept twice
 
         replacement = clean_upload(self.student, "replacement.pdf")
         forms.submit(self.student, version, {"evidence": str(replacement.pk)})

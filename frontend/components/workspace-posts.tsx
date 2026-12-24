@@ -417,7 +417,7 @@ export function OpenedPost({
       : post.state === "review"
         ? "approve"
         : "publish";
-  const own = step === "approve" && post.author_id === session.user?.id;
+  const own = step === "approve" && post.own_work;
   const allowed = !!step && may(step) && !own;
   const held = step !== "review" && blocking(post).length > 0;
 
@@ -443,7 +443,10 @@ export function OpenedPost({
     window.scrollTo(0, 0);
   }
   async function publish(tell: boolean) {
-    await api(`revisions/${post.revision_id}/publish`, okSchema, { tell });
+    await api(`revisions/${post.revision_id}/publish`, okSchema, {
+      tell,
+      version: post.version,
+    });
     await done(
       tell ? "Published." : "Corrected. Students were not told.",
       `${workspacePath(post.kind as Kind, "published")}?version=${post.revision_id}`,
@@ -451,7 +454,9 @@ export function OpenedPost({
   }
   const move = (action: "review" | "approve", text: string) =>
     run(async () => {
-      await api(`revisions/${post.revision_id}/${action}`, okSchema, {});
+      await api(`revisions/${post.revision_id}/${action}`, okSchema, {
+        version: post.version,
+      });
       await done(text);
     });
 

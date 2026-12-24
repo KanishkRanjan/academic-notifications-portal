@@ -64,6 +64,7 @@ import {
   contentAllowed,
   loadSession,
   SIGNED_OUT,
+  onOtherTab,
   UNREACHABLE,
   postSchema,
   workspaceSchema,
@@ -297,7 +298,11 @@ export default function Portal() {
   useEffect(() => {
     const onSignedOut = () => void refresh().catch(() => {});
     window.addEventListener(SIGNED_OUT, onSignedOut);
-    return () => window.removeEventListener(SIGNED_OUT, onSignedOut);
+    const stop = onOtherTab(onSignedOut);
+    return () => {
+      window.removeEventListener(SIGNED_OUT, onSignedOut);
+      stop();
+    };
   }, [refresh]);
   // Every post that some list holds, for reading one without a connection.
   const known = useRef<Post[]>([]);
@@ -813,9 +818,15 @@ export default function Portal() {
                 aria-label="Sign out"
                 disabled={offline}
                 onClick={async () => {
-                  await signOut();
-                  await refresh();
-                  navigate("overview");
+                  try {
+                    await signOut();
+                    await refresh();
+                    navigate("overview");
+                  } catch {
+                    setError(
+                      "You may still be signed in. Check your connection and sign out again.",
+                    );
+                  }
                 }}
               >
                 <LogOut size={17} aria-hidden="true" />

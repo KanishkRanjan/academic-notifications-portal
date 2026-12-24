@@ -17,13 +17,13 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Prefetch, Q
 from django.db.models.functions import Upper
 from django.utils import timezone
 
 from . import access, audiences, files, publishing
-from .document_import import PARSER_VERSION, grid as grids, seating, timetable
+from .document_import import PARSER_VERSION, apart, seating, timetable
 from .models import (
     Area,
     ContentItem,
@@ -42,6 +42,7 @@ from .models import (
     with_labs,
 )
 
+READING = 7301  # names the database lock of the one document that is being read
 SEAT_FIELDS = ("roll", "name", "room", "position")
 ROW_LIMITS = {"subject": 120, "kind": 20}
 SESSION_FIELDS = ("day", "start", "end", "subject", "kind", "rooms", "groups")
@@ -226,14 +227,18 @@ def refresh(document):
         return _fail(document, "A file was rejected by the malware scanner. Upload a clean copy.")
     if any(u.scan != "clean" for u in uploads):
         return document
-    try:
-        result = read_files(document, uploads)
-    except ValidationError as error:
-        return _fail(document, " ".join(error.messages)[:300])
     with transaction.atomic():
-        locked = DocumentImport.objects.select_for_update().get(pk=document.pk)
+        # Whoever asks while a document is being read is told that it is still scanning. One is read
+        # at a time in the whole portal, because reading needs much memory.
+        locked = DocumentImport.objects.select_for_update(skip_locked=True).filter(pk=document.pk).first()
+        if not locked or not _reading_alone():
+            return document
         if locked.status != "scanning":
             return locked
+        try:
+            result = read_files(locked, uploads)
+        except ValidationError as error:
+            return _fail(document, " ".join(error.messages)[:300])
         locked.result = result
         locked.parser_version = PARSER_VERSION
         locked.status = "review"
@@ -249,24 +254,22 @@ def refresh(document):
     return locked
 
 
+def _reading_alone():
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [READING])
+        return cursor.fetchone()[0]
+
+
 def _fail(document, message):
     DocumentImport.objects.filter(pk=document.pk, status="scanning").update(status="failed", error=message)
     document.refresh_from_db()
     return document
 
 
-def parse(kind, raw, filename):
-    grid = grids.read(raw, filename)
-    result = seating.parse(grid) if kind == "seating" else timetable.parse(grid, filename)
-    result["format"] = grid.format
-    result["pages"] = grid.pages
-    return result
-
-
 def read_files(document, uploads):
     parsed = []
     for upload in sorted(uploads, key=lambda u: not u.filename.lower().endswith(".xlsx")):
-        result = parse(document.kind, files.verified_bytes(upload), upload.filename)
+        result = apart.parse(document.kind, files.verified_bytes(upload), upload.filename)
         result["upload"] = str(upload.pk)
         parsed.append(result)
     primary = parsed[0]

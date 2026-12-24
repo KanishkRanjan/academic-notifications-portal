@@ -225,7 +225,7 @@ def waiting(viewer, rights, college, may):
     ]
 
 
-def next_step(viewer, revision):
+def next_step(viewer, revision, contributors):
     """What this person can do next with an unpublished post, by the rules of `publishing.transition`."""
     item, mine = revision.item, revision.author_id == viewer.user.pk
 
@@ -235,7 +235,8 @@ def next_step(viewer, revision):
     if revision.state == "draft":
         return "finish" if mine and may("write") else None
     if item.kind == "policy" and revision.state == "review":
-        return "approve" if not mine and revision.scanned and may("approve") else None
+        own_work = viewer.user.pk in contributors[revision.pk]
+        return "approve" if not own_work and revision.scanned and may("approve") else None
     if not may("publish"):
         return None
     if (
@@ -258,6 +259,7 @@ def posts_waiting(viewer):
         .defer("body")
         .order_by("-pk")
     )
+    contributors = publishing.contributors(revisions)
     found = [
         {
             "type": "post",
@@ -269,7 +271,7 @@ def posts_waiting(viewer):
             "count": 1,
         }
         for r in revisions
-        if (step := next_step(viewer, r))
+        if (step := next_step(viewer, r, contributors))
     ]
     return sorted(found, key=lambda row: ("approve", "publish", "finish").index(row["step"]))
 

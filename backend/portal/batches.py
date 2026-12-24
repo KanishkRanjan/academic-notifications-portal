@@ -238,7 +238,11 @@ class LabPlan:
 
 def check_labs(actor, data):
     academic.require(actor)
-    return LabPlan(data["batch"], data).preview()
+    preview = LabPlan(data["batch"], data).preview()
+    if not access.has_global(actor, "roster.manage"):
+        for lab in preview["labs"]:  # roll numbers are for staff who may see the students
+            lab["first"] = lab["last"] = None
+    return preview
 
 
 @transaction.atomic
