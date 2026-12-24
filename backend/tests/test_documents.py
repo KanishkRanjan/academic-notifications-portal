@@ -911,3 +911,21 @@ class CalendarSyncTests(DocumentFlowTests):
     def test_calendar_sync_reports_itself_off_without_configuration(self):
         with override_settings(GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=""):
             super().test_calendar_sync_reports_itself_off_without_configuration()
+
+    def test_a_holiday_takes_its_events_away_and_removing_it_puts_them_back(self):
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        self.drain()
+        before = sorted(e["start"]["dateTime"] for e in self.google.events.values())
+        tuesday = [start for start in before if start.startswith("2026-11-03")]
+        self.assertTrue(tuesday)
+        day = datetime.date(2026, 11, 3)
+        values = {"name": "Holiday", "starts": day, "ends": day, "tell": False}
+        holiday = academic.save_holiday(self.owner, values)
+        self.drain()
+        after = sorted(e["start"]["dateTime"] for e in self.google.events.values())
+        self.assertEqual(after, [start for start in before if start not in tuesday])
+        academic.remove_holiday(self.owner, {"holiday": holiday})
+        self.drain()
+        self.assertEqual(sorted(e["start"]["dateTime"] for e in self.google.events.values()), before)

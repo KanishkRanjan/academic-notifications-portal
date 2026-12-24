@@ -1,5 +1,7 @@
 """Academic setup services. Mutations share the roster transaction lock."""
 
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.conf import settings
 from zoneinfo import ZoneInfo
@@ -11,6 +13,8 @@ from django.utils import timezone
 from . import access
 from .models import (
     AcademicPeriod,
+    Holiday,
+    YearChange,
     StudyYear,
     Batch,
     Subject,
@@ -48,6 +52,22 @@ def offering_name(offering):
     return f"{offering.subject.code} · {offering.period.name} · " + ", ".join(offering.audience_labels())
 
 
+def refresh_offering_names(offerings):
+    """The scope and area of a subject carry its name, so they follow a new year or batch name."""
+    for offering in offerings.distinct().select_related("subject", "period"):
+        label = offering_name(offering)
+        Scope.objects.filter(offering=offering).update(name=label[:120])
+        Area.objects.filter(scope__offering=offering, category__name="Academics").update(name=label[:100])
+
+
+def today():
+    return timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+
+
+def spoken(day):
+    return f"{day.day} {day:%B %Y}"
+
+
 def batch_areas(batch):
     year_scope, _ = Scope.objects.get_or_create(
         year=batch.year,
@@ -73,14 +93,174 @@ def create_period(actor, data):
     require(actor)
     access.lock_portal()
     if data["ends"] <= data["starts"]:
-        raise ValidationError("The academic period must end after it starts.")
+        raise ValidationError("The academic year must end after it starts.")
     if AcademicPeriod.objects.filter(starts__lte=data["ends"], ends__gte=data["starts"]).exists():
-        raise ValidationError("The dates overlap an existing academic period.")
+        raise ValidationError("The dates overlap another academic year.")
     period = save_record(AcademicPeriod(**data))
     scope = Scope.objects.create(name=period.name, period=period)
     publishing_areas(scope)
     access.audit(actor, "academic.period.create", period.pk)
     return period
+
+
+@transaction.atomic
+def change_period(actor, data):
+    """Correct a year's name and dates, unless something that already happened depends on them."""
+    require(actor)
+    access.lock_portal()
+    period = AcademicPeriod.objects.select_for_update().get(pk=data["period"].pk)
+    name, starts, ends = data["name"], data["starts"], data["ends"]
+    if ends <= starts:
+        raise ValidationError("The year must end after it starts.")
+    clash = AcademicPeriod.objects.filter(starts__lte=ends, ends__gte=starts).exclude(pk=period.pk).first()
+    if clash:
+        raise ValidationError(f"These dates overlap {clash.name}.")
+    day = today()
+    if period.starts <= day <= period.ends and not starts <= day <= ends:
+        raise ValidationError("This is the current year, so its dates must include today.")
+    if (
+        starts != period.starts
+        and period.starts > day
+        and Membership.objects.filter(batch__period=period, cancelled_at=None).exists()
+    ):
+        raise ValidationError(
+            f"Students already join {period.name} on {spoken(period.starts)}, so its first day cannot change."
+        )
+    _keep_timetables(period, starts, ends)
+    before = [period.name, period.starts.isoformat(), period.ends.isoformat()]
+    renamed = name != period.name
+    period.name, period.starts, period.ends = name, starts, ends
+    save_record(period)
+    # An open year change writes its own copy of these when it is confirmed.
+    YearChange.objects.filter(state="draft", target=period).update(name=name, starts=starts, ends=ends)
+    if renamed:
+        Scope.objects.filter(period=period).update(name=name)
+        for batch in Batch.objects.filter(period=period).select_related("year", "period"):
+            Scope.objects.filter(batch=batch).update(name=batch_scope_name(batch))
+        refresh_offering_names(Offering.objects.filter(period=period))
+    access.audit(actor, "academic.period.change", period.pk, details={"before": before})
+    return period
+
+
+def _keep_timetables(period, starts, ends):
+    """Refuse dates that leave classes students see now outside the year."""
+    from . import documents
+
+    batches = {b.pk: b for b in Batch.objects.filter(period=period).select_related("year")}
+    for first, last in (
+        (period.starts, starts - timedelta(days=1)),
+        (ends + timedelta(days=1), period.ends),
+    ):
+        if last < first:
+            continue
+        for batch_id, found in documents.Shown(first, last, list(batches)).by_batch.items():
+            raise ValidationError(
+                f"The timetable of {documents.batch_name(batches[batch_id])} runs from "
+                f"{spoken(found[0].starts)} to {spoken(found[0].ends)}. "
+                "Take it down in Workspace first, or keep these days in the year."
+            )
+
+
+HOLIDAY_DAYS = 100
+
+
+def may_announce(actor):
+    """Whether this person may publish an announcement for the whole college."""
+    from . import audiences
+
+    area = audiences.area_for(access.college_scope(), "general")
+    return all(access.content_allowed(actor, action, area, "general") for action in ("write", "publish"))
+
+
+def holiday_dates(starts, ends, keep=None):
+    """Check a holiday's dates against the others."""
+    if ends < starts:
+        raise ValidationError("The last day must not be before the first day.")
+    if (ends - starts).days >= HOLIDAY_DAYS:
+        raise ValidationError(f"A holiday can last at most {HOLIDAY_DAYS} days.")
+    clash = Holiday.objects.filter(starts__lte=ends, ends__gte=starts).exclude(pk=keep and keep.pk).first()
+    if clash:
+        raise ValidationError(f"{clash.name} is already on these days.")
+
+
+def classes_on(starts, ends):
+    """How many classes students would have on these days."""
+    from . import documents
+    from .models import LabGroup
+
+    batches = Batch.objects.open().filter(period__starts__lte=ends, period__ends__gte=starts)
+    labs = LabGroup.objects.open().filter(batch__in=batches)
+    ids = [list(rows.values_list("pk", flat=True)) for rows in (batches, labs)]
+    return len(documents.classes(starts, (ends - starts).days + 1, *ids, on_holidays=True))
+
+
+@transaction.atomic
+def save_holiday(actor, data):
+    """Add a holiday or change one. Its classes stay stored, so they come back when it goes."""
+    from . import google_calendar
+
+    require(actor)
+    access.lock_portal()
+    old, name, starts, ends = data.get("holiday"), data["name"], data["starts"], data["ends"]
+    holiday_dates(starts, ends, old)
+    holiday = Holiday.objects.get(pk=old.pk) if old else Holiday()
+    dates = [(holiday.starts, holiday.ends)] if old else []
+    before = [holiday.name, *(day.isoformat() for day in dates[0])] if old else None
+    holiday.name, holiday.starts, holiday.ends = name, starts, ends
+    save_record(holiday)
+    access.audit(
+        actor,
+        "academic.holiday.change" if old else "academic.holiday.create",
+        holiday.pk,
+        details={"before": before} if old else {"name": name, "dates": [str(starts), str(ends)]},
+    )
+    if data["tell"]:
+        if old:
+            raise ValidationError("Students can be told only when a holiday is added.")
+        _announce(actor, holiday)
+    google_calendar.queue_holiday(*dates, (starts, ends))
+    return holiday
+
+
+def _announce(actor, holiday):
+    from . import publishing
+
+    if not may_announce(actor):
+        raise PermissionDenied("You cannot publish an announcement for the whole college.")
+
+    def said(day):
+        return f"{day:%A} {spoken(day)}"
+
+    one = holiday.starts == holiday.ends
+    dates = said(holiday.starts) if one else f"{said(holiday.starts)} to {said(holiday.ends)}"
+    line = f"There are no classes {'on' if one else 'from'} {dates}."
+    revision = publishing.write_revision(
+        actor,
+        {
+            "kind": "general",
+            "audience": ["college"],
+            "title": f"Holiday: {holiday.name}",
+            "body": line,
+            "summary": line,
+            "icon": "holiday",
+        },
+    )
+    publishing.transition(actor, revision, "publish")
+
+
+@transaction.atomic
+def remove_holiday(actor, data):
+    from . import google_calendar
+
+    require(actor)
+    access.lock_portal()
+    holiday = data["holiday"]
+    details = {"name": holiday.name, "dates": [str(holiday.starts), str(holiday.ends)]}
+    access.audit(actor, "academic.holiday.remove", holiday.pk, details=details)
+    dates = (holiday.starts, holiday.ends)
+    Holiday.objects.filter(pk=holiday.pk).delete()  # Unlike holiday.delete(), this keeps its number.
+    google_calendar.queue_holiday(dates)
+    return holiday
 
 
 @transaction.atomic
@@ -241,8 +421,7 @@ def create_student(actor, data):
     state = access.lock_portal()
     batch = data["batch"]
     cohort = data["admission_cohort"]
-    today = timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-    if not batch.period.starts <= today <= batch.period.ends:
+    if not batch.period.starts <= today() <= batch.period.ends:
         raise ValidationError("Choose a batch from the current academic period.")
     validate_membership_date(batch, data["starts"])
     expected_year = study_year_for_admission(batch.period.starts, cohort.admission_year)
@@ -259,6 +438,32 @@ def create_student(actor, data):
     sync_enrolments(membership)
     detail = f"Placement exception: Year {batch.year.number}" if exception else "Google-only student account"
     access.audit(actor, "student.create", student.pk, detail)
+    return student
+
+
+@transaction.atomic
+def edit_student(actor, data):
+    """Correct a student's name or roll number. Email address and batch have their own steps."""
+    from . import onboarding
+
+    require(actor, "accounts.provision")
+    access.lock_portal()
+    reason = access.clean_reason(data["reason"])
+    student = Student.objects.select_related("user").get(pk=data["student"].pk)
+    user, registration = student.user, data["registration"]
+    before = [user.first_name, user.last_name, student.registration]
+    if before == [data["first_name"], data["last_name"], registration]:
+        return student
+    if Student.objects.filter(registration__iexact=registration).exclude(pk=student.pk).exists():
+        raise ValidationError("Another student already has this roll number.")
+    # The hidden username is made from the roll number, so the old number must become free.
+    if user.username == onboarding.student_username(student.registration):
+        user.username = onboarding.student_username(registration)
+    user.first_name, user.last_name = data["first_name"], data["last_name"]
+    student.registration = registration
+    save_record(user)
+    save_record(student)
+    access.audit(actor, "student.edit", student.pk, reason, {"before": before})
     return student
 
 

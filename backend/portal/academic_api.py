@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from . import academic, access
 from .models import (
     AcademicPeriod,
+    Holiday,
     StudyYear,
     Batch,
     LabGroup,
@@ -35,6 +36,27 @@ class StrictInput(serializers.Serializer):
 
 class PeriodInput(StrictInput):
     name = serializers.CharField(max_length=80)
+    starts = serializers.DateField()
+    ends = serializers.DateField()
+
+
+class PeriodChangeInput(PeriodInput):
+    period = serializers.PrimaryKeyRelatedField(queryset=AcademicPeriod.objects.all())
+
+
+class HolidayInput(StrictInput):
+    holiday = serializers.PrimaryKeyRelatedField(queryset=Holiday.objects.all(), required=False)
+    name = serializers.CharField(max_length=80)
+    starts = serializers.DateField()
+    ends = serializers.DateField()
+    tell = serializers.BooleanField(default=False)
+
+
+class HolidayRemoveInput(StrictInput):
+    holiday = serializers.PrimaryKeyRelatedField(queryset=Holiday.objects.all())
+
+
+class HolidayDatesInput(StrictInput):
     starts = serializers.DateField()
     ends = serializers.DateField()
 
@@ -71,6 +93,14 @@ class StudentInput(StrictInput):
     batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open())
     placement_exception = serializers.BooleanField(default=False)
     starts = serializers.DateTimeField(default=timezone.now)
+
+
+class StudentEditInput(StrictInput):
+    student = serializers.PrimaryKeyRelatedField(queryset=Student.objects.select_related("user"))
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150, allow_blank=True)
+    registration = serializers.CharField(max_length=40)
+    reason = serializers.CharField(max_length=500)
 
 
 class StudentStatusInput(StrictInput):
@@ -190,13 +220,29 @@ class PasswordInput(StrictInput):
 
 ACTIONS = {
     "periods": (PeriodInput, academic.create_period),
+    "period-change": (PeriodChangeInput, academic.change_period),
+    "holidays": (HolidayInput, academic.save_holiday),
+    "holiday-remove": (HolidayRemoveInput, academic.remove_holiday),
     "years": (YearInput, academic.create_year),
     "batch-areas": (BatchAreasInput, academic.enable_batch_areas),
     "subjects": (SubjectInput, academic.create_subject),
     "offerings": (OfferingInput, academic.create_offering),
     "students": (StudentInput, academic.create_student),
+    "student-edit": (StudentEditInput, academic.edit_student),
     "student-status": (StudentStatusInput, academic.set_student_active),
 }
+CREATES = {"periods", "years", "subjects", "offerings", "students"}
+
+
+def holiday_classes(request):
+    """How many classes a holiday on these dates hides, while staff choose them."""
+    academic.require(request.user)
+    parsed = HolidayDatesInput(data=dict(request.query_params.items()))
+    parsed.is_valid(raise_exception=True)
+    starts, ends = parsed.validated_data["starts"], parsed.validated_data["ends"]
+    if not 0 <= (ends - starts).days < academic.HOLIDAY_DAYS:
+        return Response({"classes": None})
+    return Response({"classes": academic.classes_on(starts, ends)})
 
 
 def mutate(request, action):
@@ -204,13 +250,15 @@ def mutate(request, action):
         return Response({"detail": "Academic action not found."}, status=404)
     academic.require(
         request.user,
-        "accounts.provision" if action in {"cohorts", "students", "student-status"} else "academic.manage",
+        "accounts.provision"
+        if action in {"students", "student-edit", "student-status"}
+        else "academic.manage",
     )
     serializer, handler = ACTIONS[action]
     parsed = serializer(data=request.data)
     parsed.is_valid(raise_exception=True)
     result = handler(request.user, parsed.validated_data)
-    return Response({"id": result.pk}, status=201 if action not in {"student-status", "batch-areas"} else 200)
+    return Response({"id": result.pk}, status=201 if action in CREATES else 200)
 
 
 def metadata(user):
@@ -245,6 +293,8 @@ def metadata(user):
                     "user_id": student.user_id,
                     "username": student.user.username,
                     "name": student.user.get_full_name(),
+                    "first_name": student.user.first_name,
+                    "last_name": student.user.last_name,
                     "registration": student.registration,
                     "email": student.user.email,
                     "cohort": student.admission_cohort.name,
@@ -275,6 +325,13 @@ def metadata(user):
         "current_period_id": current_period["id"] if current_period else None,
         "years": list(StudyYear.objects.order_by("number").values("id", "number")),
         "periods": periods,
+        # This year's holidays and later ones, first to last.
+        "holidays": list(
+            Holiday.objects.filter(ends__gte=current_period["starts"] if current_period else today).values(
+                "id", "name", "starts", "ends"
+            )
+        ),
+        "can_announce": "academic.manage" in permissions and academic.may_announce(user),
         "batches": [
             {
                 "id": b.pk,

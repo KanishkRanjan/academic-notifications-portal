@@ -230,8 +230,12 @@ export type ClassRow = z.infer<typeof classSchema>;
 const weekState = {
   covered: z.boolean(),
   note: z.object({ text: z.string(), published_at: z.string() }).nullable(),
+  /** The days of the week on which the whole college has no classes. */
+  holidays: z.array(z.object({ date: z.string(), name: z.string() })),
 };
-export type WeekNote = z.infer<z.ZodObject<typeof weekState>>["note"];
+type WeekState = z.infer<z.ZodObject<typeof weekState>>;
+export type WeekNote = WeekState["note"];
+export type HolidayDay = WeekState["holidays"][number];
 
 const seatSchema = z.object({
   exam: z.string(),
@@ -282,6 +286,8 @@ export const batchWeekSchema = z.object({
 });
 export const collegeDaySchema = z.object({
   date: z.string(),
+  /** The name of the holiday on this day. */
+  holiday: z.string().nullable(),
   sessions: z.array(
     classSchema.extend({
       audience: z.array(z.string()),
@@ -346,6 +352,23 @@ export function clockLabel(value: string) {
     timeZone: ZONE,
   });
 }
+/** What a date and time field starts with. */
+export function dateTimeInput(value: string | null | undefined) {
+  if (!value) return "";
+  const date = new Date(value);
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+/** The moment a field stands for: the exact one from before until somebody changes it. */
+export const typedMoment = (
+  typed: string,
+  before: string | null | undefined,
+) =>
+  before && typed === dateTimeInput(before)
+    ? before
+    : typed
+      ? new Date(typed).toISOString()
+      : null;
 export function dayLabel(value: string) {
   return new Date(value).toLocaleDateString("en-IN", {
     weekday: "long",

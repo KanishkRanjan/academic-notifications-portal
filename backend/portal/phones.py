@@ -38,6 +38,7 @@ KINDS = {
     "exam": "Exam notice",
     "policy": "Policy",
     "timetable": "Class card",
+    "meeting": "Meeting",
 }
 
 
@@ -137,10 +138,12 @@ def notice(row, reminding):
     """What the locked screen shows: no seat, no answer and nothing about the student."""
     revision = row.recipient.revision
     kind = KINDS[revision.item.kind]
+    meeting = revision.item.kind == "meeting"
     return {
         "title": revision.title,
-        "body": f"Reminder: {kind.lower()}" if reminding else kind,
-        "url": f"/?post={revision.item_id}",
+        # "New meeting", "New meeting time" or "Meeting cancelled".
+        "body": revision.summary if meeting else f"Reminder: {kind.lower()}" if reminding else kind,
+        "url": f"/meetings?meeting={revision.item.meeting.pk}" if meeting else f"/?post={revision.item_id}",
         # A newer notice about the same post takes the place of the one before it.
         "tag": f"post-{revision.item_id}",
     }

@@ -11,9 +11,19 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
-from . import access, audiences, google_meet as google
+from . import access, audiences, google_meet as google, publishing, reports
 from .academic_api import StrictInput
-from .models import Meeting, Conference, AttendanceSession, GoogleIdentity, Organizer, MeetJob
+from .models import (
+    AttendanceSession,
+    Conference,
+    ContentItem,
+    GoogleIdentity,
+    MeetJob,
+    Meeting,
+    Organizer,
+    Outbox,
+    Revision,
+)
 
 
 class CreateInput(StrictInput):
@@ -23,6 +33,16 @@ class CreateInput(StrictInput):
     starts = serializers.DateTimeField()
     mode = serializers.ChoiceField(choices=["link", "create", "associate"])
     join_uri = serializers.CharField(required=False, default="", max_length=200, allow_blank=True)
+
+
+class ChangeInput(StrictInput):
+    title = serializers.CharField(max_length=200)
+    starts = serializers.DateTimeField()
+    join_uri = serializers.CharField(required=False, max_length=200)
+
+
+class CancelInput(StrictInput):
+    reason = serializers.CharField(max_length=500)
 
 
 class JobInput(StrictInput):
@@ -108,14 +128,129 @@ def create(user, values):
             kind="create" if values["mode"] == "create" else "associate",
         )
     access.audit(user, "meeting.created", meeting.pk, "Meeting audience captured")
+    if meeting.starts > timezone.now():
+        _tell(user, meeting, NEW)
     return meeting
+
+
+# --- changing and cancelling ----------------------------------------------------------------------
+
+NEW, MOVED, CANCELLED = "New meeting", "New meeting time", "Meeting cancelled"
+
+
+def over(meeting):
+    """A meeting has no end time, so it is over when its day is."""
+    return reports.local_day(meeting.starts) < reports.local_day(timezone.now())
+
+
+def may_change(user, meeting, permissions=None):
+    """Whoever made the meeting, or staff who manage meetings there."""
+    if permissions is None:
+        permissions = access.resolve(user, meeting.area)["permissions"]
+    return "meeting.manage" in permissions or (
+        user.pk == meeting.organizer_id and "meeting.create" in permissions
+    )
+
+
+def _changeable(user, meeting):
+    access.lock_portal()
+    meeting = Meeting.objects.select_for_update().get(pk=meeting.pk)
+    if not may_change(user, meeting):
+        raise PermissionDenied("Only its organizer, or staff who manage meetings here, can change it.")
+    if meeting.cancelled_at:
+        raise ValidationError("This meeting is cancelled.")
+    if over(meeting):
+        raise ValidationError("This meeting is over.")
+    return meeting
+
+
+def _tell(actor, meeting, news):
+    """Send the invited people one more version of this meeting's message, and stop the older ones."""
+    if meeting.notice is None:
+        meeting.notice = ContentItem.objects.create(
+            title=meeting.title,
+            kind="meeting",
+            area=meeting.area,
+            audience_keys=meeting.audience_keys,
+            audience_label=meeting.audience_label,
+        )
+        meeting.save(update_fields=["notice"])
+    item, now = meeting.notice, timezone.now()
+    number = item.revisions.count() + 1
+    revision = Revision.objects.create(
+        item=item,
+        number=number,
+        author=actor,
+        title=meeting.title,
+        summary=news,
+        body=meeting.cancel_reason if news == CANCELLED else "",
+        state="published",
+        effective_at=now,
+        published_at=now,
+        resolved_rule=publishing.notification_rule(item.area.category),
+    )
+    Outbox.objects.filter(recipient__revision__item=item, status__in=["queued", "retry"]).update(
+        status="skipped", error="A newer message about this meeting took its place."
+    )
+    batches = audiences.recipients(meeting.audience_keys)
+    invited = meeting.audience.filter(is_active=True).values_list("pk", flat=True)
+    publishing.send_out(revision, {pk: batches.get(pk) for pk in invited})
+
+
+@transaction.atomic
+def change(user, meeting, values):
+    """Correct a meeting. Only a new time is worth a message."""
+    meeting = _changeable(user, meeting)
+    before = {"title": meeting.title, "starts": meeting.starts.isoformat()}
+    moved = values["starts"] != meeting.starts
+    if moved and values["starts"] <= timezone.now():
+        raise ValidationError("Choose a time in the future.")
+    if "join_uri" in values:
+        if meeting.creation_mode != "link" or meeting.space:
+            raise ValidationError("Google made the link of this meeting, so it cannot be changed here.")
+        meeting.join_uri = link(values["join_uri"])
+    meeting.title, meeting.starts = values["title"], values["starts"]
+    meeting.save()
+    access.audit(user, "meeting.change", meeting.pk, details={"before": before})
+    if meeting.notice_id and before["title"] != meeting.title:
+        meeting.notice.revisions.update(title=meeting.title)
+        ContentItem.objects.filter(pk=meeting.notice_id).update(title=meeting.title)
+    if moved:
+        _tell(user, meeting, MOVED)
+    return meeting
+
+
+@transaction.atomic
+def cancel(user, meeting, reason):
+    """Call a meeting off. It stays in the list with the reason, and nobody can join it."""
+    meeting = _changeable(user, meeting)
+    meeting.cancel_reason, meeting.cancelled_at = access.clean_reason(reason), timezone.now()
+    meeting.save()
+    MeetJob.objects.filter(meeting=meeting, status="queued").update(
+        status="failed", error="The meeting was cancelled."
+    )
+    access.audit(user, "meeting.cancel", meeting.pk, meeting.cancel_reason)
+    _tell(user, meeting, CANCELLED)
+    return meeting
+
+
+def join(user, meeting):
+    if user.pk != meeting.organizer_id and not member(user, meeting):
+        access.require(user, "meeting.manage", meeting.area)
+    if meeting.cancelled_at:
+        raise ValidationError("This meeting is cancelled.")
+    if not meeting.join_uri:
+        raise ValidationError("This meeting has no available join link yet.")
+    return link(meeting.join_uri)
 
 
 @transaction.atomic
 def queue(user, meeting, values):
     access.require(user, capability(values["kind"]), meeting.area)
     google.require_configuration()
-    Meeting.objects.select_for_update().get(pk=meeting.pk)
+    meeting = Meeting.objects.select_for_update().get(pk=meeting.pk)
+    if meeting.cancelled_at:
+        raise ValidationError("This meeting is cancelled.")
     fingerprint = hashlib.sha256(
         json.dumps(
             {
@@ -450,6 +585,7 @@ def listing(user):
             bool(perms & {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"})
             or user.pk == meeting.organizer_id
         )
+        changes = not meeting.cancelled_at and not over(meeting) and may_change(user, meeting, perms)
         rows.append(
             {
                 "id": meeting.pk,
@@ -458,12 +594,27 @@ def listing(user):
                 "status": meeting.status,
                 "area_id": meeting.area_id,
                 "audience": meeting.audience_label,
-                "joinable": bool(meeting.join_uri),
+                "joinable": bool(meeting.join_uri) and not meeting.cancelled_at,
+                "cancelled": bool(meeting.cancelled_at),
+                "cancel_reason": meeting.cancel_reason,
+                # What staff need to change it: how many people get a message, and the link they typed.
+                "change": {
+                    "invited": meeting.audience.filter(is_active=True).count(),
+                    "join_uri": meeting.join_uri
+                    if meeting.creation_mode == "link" and not meeting.space
+                    else None,
+                }
+                if changes
+                else None,
                 "can_import": "meeting.attendance.import" in perms
                 and bool(meeting.space)
+                and not meeting.cancelled_at
                 and google.configured(),
                 "can_read": "meeting.attendance.read" in perms,
-                "can_associate": "meeting.manage" in perms and not meeting.space and google.configured(),
+                "can_associate": "meeting.manage" in perms
+                and not meeting.space
+                and not meeting.cancelled_at
+                and google.configured(),
                 "error": meeting.error if staff else "",
                 "conferences": list(
                     meeting.conference_set.values("id", "resource", "status", "starts", "ends", "imported_at")

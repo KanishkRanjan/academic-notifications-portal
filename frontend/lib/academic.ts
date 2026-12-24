@@ -13,6 +13,16 @@ export const academicSchema = z.object({
       ends: z.string(),
     }),
   ),
+  holidays: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      starts: z.string(),
+      ends: z.string(),
+    }),
+  ),
+  /** Whether this person may also send an announcement to the whole college. */
+  can_announce: z.boolean(),
   batches: z.array(
     z.object({
       id: z.number(),
@@ -51,6 +61,8 @@ export const academicSchema = z.object({
       username: z.string(),
       user_id: z.number(),
       name: z.string(),
+      first_name: z.string(),
+      last_name: z.string(),
       registration: z.string(),
       email: z.string(),
       cohort: z.string(),

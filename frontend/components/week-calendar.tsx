@@ -7,10 +7,11 @@ import {
   dateLabel,
   dayLabel,
   roomLabel,
+  type HolidayDay,
   type Schedule,
 } from "../lib/documents";
 import { Dialog } from "./interaction";
-import { SUBJECT_TILES, EXAM_TILE } from "./post-art";
+import { SUBJECT_TILES, EXAM_TILE, PostArt } from "./post-art";
 
 type Entry = {
   key: string;
@@ -154,6 +155,14 @@ function place(entries: Entry[], width: number): Placed[] {
   return placed;
 }
 
+/** The hour from which a holiday has room for its name, before or after the exams of that day. */
+function holidayAt(items: Entry[], first: number, last: number) {
+  if (!items.length) return 0;
+  const before = Math.min(...items.map((item) => item.start)) / 60 - first;
+  const after = Math.max(...items.map((item) => item.end)) / 60 - first;
+  return before >= last - first - after ? 0 : after;
+}
+
 /**
  * The week as a calendar: a column for each day, a line for each hour, and every class exactly
  * as long as it lasts. Pressing one shows all of it. Where the columns would be too narrow to
@@ -162,10 +171,12 @@ function place(entries: Entry[], width: number): Placed[] {
 export function WeekCalendar({
   monday,
   entries,
+  holidays,
   now,
 }: {
   monday: string;
   entries: Entry[];
+  holidays: HolidayDay[];
   now: number;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -173,7 +184,11 @@ export function WeekCalendar({
   const today = collegeDate(new Date(now));
   const days = Array.from({ length: 7 }, (_, day) => {
     const date = addDays(monday, day);
-    return { date, items: entries.filter((entry) => entry.date === date) };
+    return {
+      date,
+      items: entries.filter((entry) => entry.date === date),
+      holiday: holidays.find((day) => day.date === date)?.name,
+    };
   }).filter((day, index) => index < 5 || day.items.length > 0);
   const [open, setOpen] = useState<Entry | null>(null);
   const [chosen, setChosen] = useState(
@@ -227,7 +242,7 @@ export function WeekCalendar({
               type="button"
               aria-pressed={day.date === chosen}
               className={day.items.length ? undefined : "free"}
-              aria-label={`${name(day.date, "long")}, ${dateLabel(day.date, { day: "numeric", month: "long" })}${day.items.length ? "" : ", no classes"}`}
+              aria-label={`${name(day.date, "long")}, ${dateLabel(day.date, { day: "numeric", month: "long" })}${day.holiday ? `, ${day.holiday}` : ""}${day.items.length ? "" : ", no classes"}`}
               onClick={() => setChosen(day.date)}
             >
               <span>{name(day.date, "short")}</span>
@@ -262,6 +277,21 @@ export function WeekCalendar({
               >
                 {name(day.date, "short")} <b>{Number(day.date.slice(8))}</b>
               </h2>
+              {day.holiday && (
+                <div
+                  className="calendar-holiday"
+                  style={
+                    {
+                      "--rows": last - first,
+                      "--from": holidayAt(day.items, first, last),
+                    } as CSSProperties
+                  }
+                >
+                  <PostArt name="holiday" />
+                  <strong>{day.holiday}</strong>
+                  <span>No classes</span>
+                </div>
+              )}
               <ul style={{ "--rows": last - first } as CSSProperties}>
                 {day.date === today && clock >= first && clock <= last && (
                   <li
@@ -305,7 +335,7 @@ export function WeekCalendar({
                   );
                 })}
               </ul>
-              {single && !day.items.length && (
+              {single && !day.items.length && !day.holiday && (
                 <p className="calendar-free">
                   No classes{" "}
                   {day.date === today

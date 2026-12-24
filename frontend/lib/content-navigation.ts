@@ -27,6 +27,12 @@ export const portalPaths = {
   reports: "/reports",
 } as const;
 
+/** Where a message leads: to its meeting, or to the post itself. */
+export const inboxHref = (row: { id: number; meeting_id: number | null }) =>
+  row.meeting_id
+    ? `${portalPaths.meetings}?meeting=${row.meeting_id}`
+    : `${portalPaths.inbox}?post=${row.id}`;
+
 export type View = keyof typeof portalPaths;
 
 export function portalView(path: string, params: URLSearchParams): View {

@@ -2,22 +2,23 @@
 import { useEffect, useId, useState } from "react";
 import { z } from "zod";
 import { BookOpen, CalendarDays, Check, Plus, Users } from "lucide-react";
-import {
-  api,
-  capital,
-  contentAllowed,
-  dateLabel,
-  type Session,
-} from "../lib/api";
+import { api, capital, contentAllowed, type Session } from "../lib/api";
 import {
   academicSchema,
   type AcademicData,
   errorMessage,
 } from "../lib/academic";
 import { updatePortalLocation, usePortalTab } from "../lib/portal-location";
-import { Dialog, LoadError, SectionTabs, PageHeading } from "./interaction";
+import {
+  Dialog,
+  FormDialog,
+  LoadError,
+  SectionTabs,
+  PageHeading,
+} from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { BatchesPage } from "./batches";
+import { CollegeCalendar } from "./college-calendar";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
@@ -577,119 +578,6 @@ function AcademicStructure({
   );
 }
 
-function CollegeCalendar({
-  data,
-  changed,
-}: {
-  data: AcademicData;
-  changed: () => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    const body = {
-      name: String(values.get("name")),
-      starts: values.get("starts"),
-      ends: values.get("ends"),
-    };
-    setBusy(true);
-    setMessage("");
-    try {
-      await api("academic/periods", z.object({ id: z.number() }), body);
-      form.reset();
-      await changed();
-      setMessage("Academic period added.");
-    } catch (error) {
-      setMessage(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <div
-        className="table-wrap"
-        role="region"
-        aria-label="College calendar"
-        tabIndex={0}
-      >
-        <h2>College calendar</h2>
-        <p className="muted small">
-          These dates determine which period the portal uses for student setup,
-          batches, and subject offerings.
-        </p>
-        <table className="stacked-table">
-          <thead>
-            <tr>
-              <th>Academic period</th>
-              <th>Starts</th>
-              <th>Ends</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.periods.map((period) => (
-              <tr key={period.id}>
-                <td>
-                  <strong>{period.name}</strong>
-                </td>
-                <td data-label="Starts">
-                  {dateLabel(`${period.starts}T00:00`)}
-                </td>
-                <td data-label="Ends">{dateLabel(`${period.ends}T00:00`)}</td>
-                <td data-label="Status">
-                  {period.id === data.current_period_id
-                    ? "Current"
-                    : period.starts > data.calendar_date
-                      ? "Upcoming"
-                      : "Past"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!data.current_period_id && (
-          <p className="notice">No academic period covers today.</p>
-        )}
-      </div>
-      {message && (
-        <p role="status" className="notice">
-          {message}
-        </p>
-      )}
-      <section className="section-spaced" aria-labelledby="add-period-heading">
-        <h2 id="add-period-heading">Add an academic period</h2>
-        <form className="period-form" onSubmit={(event) => void save(event)}>
-          <label className="field">
-            Period name
-            <input
-              name="name"
-              required
-              maxLength={80}
-              placeholder="e.g. 2027–28"
-            />
-          </label>
-          <label className="field">
-            Starts on
-            <input type="date" name="starts" required />
-          </label>
-          <label className="field">
-            Ends on
-            <input type="date" name="ends" required />
-          </label>
-          <button className="button primary" disabled={busy}>
-            Add period
-          </button>
-        </form>
-      </section>
-    </>
-  );
-}
-
 function StudentAccounts({
   data,
   changed,
@@ -707,6 +595,7 @@ function StudentAccounts({
   const [registration, setRegistration] = useState("");
   const [starts, setStarts] = useState("");
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [statusFor, setStatusFor] = useState<StudentRecord | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -974,14 +863,25 @@ function StudentAccounts({
                   <span className={`badge ${s.active ? "green" : "purple"}`}>
                     {s.active ? "Active" : "Inactive"}
                   </span>
-                  <button
-                    className="text-button account-status"
-                    disabled={busy}
-                    aria-label={`${s.active ? "Deactivate" : "Reactivate"} ${s.name}`}
-                    onClick={() => setStatusFor(s)}
-                  >
-                    {s.active ? "Deactivate" : "Reactivate"}
-                  </button>
+                  <div className="account-links">
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      aria-label={`Edit ${s.name}`}
+                      onClick={() => setEditing(s)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      aria-label={`${s.active ? "Deactivate" : "Reactivate"} ${s.name}`}
+                      onClick={() => setStatusFor(s)}
+                    >
+                      {s.active ? "Deactivate" : "Reactivate"}
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -995,6 +895,13 @@ function StudentAccounts({
           </div>
         )}
       </div>
+      {editing && (
+        <EditStudent
+          student={editing}
+          changed={changed}
+          close={() => setEditing(null)}
+        />
+      )}
       {statusFor && (
         <StudentStatusDialog
           student={statusFor}
@@ -1011,6 +918,74 @@ function StudentAccounts({
 }
 
 type StudentRecord = AcademicData["students"][number];
+
+function EditStudent({
+  student,
+  changed,
+  close,
+}: {
+  student: StudentRecord;
+  changed: () => Promise<void>;
+  close: () => void;
+}) {
+  const [first, setFirst] = useState(student.first_name);
+  const [last, setLast] = useState(student.last_name);
+  const [registration, setRegistration] = useState(student.registration);
+  const [reason, setReason] = useState("");
+  return (
+    <FormDialog
+      title="Edit student"
+      confirm="Save changes"
+      close={close}
+      save={async () => {
+        await api("academic/student-edit", z.object({ id: z.number() }), {
+          student: student.id,
+          first_name: first.trim(),
+          last_name: last.trim(),
+          registration: registration.trim(),
+          reason: reason.trim(),
+        });
+        await changed();
+      }}
+    >
+      <label className="field">
+        First name
+        <input
+          required
+          maxLength={150}
+          value={first}
+          onChange={(event) => setFirst(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        Last name
+        <input
+          maxLength={150}
+          value={last}
+          onChange={(event) => setLast(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        Roll number
+        <input
+          required
+          maxLength={40}
+          value={registration}
+          onChange={(event) => setRegistration(event.target.value)}
+        />
+      </label>
+      <label className="field">
+        Reason
+        <input
+          required
+          maxLength={500}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+    </FormDialog>
+  );
+}
 
 function StudentStatusDialog({
   student,

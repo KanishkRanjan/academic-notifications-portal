@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections import Counter
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 from django.conf import settings
@@ -34,6 +35,7 @@ KIND_ICONS = {
     "exam": Revision.Icon.EXAM,
     "policy": Revision.Icon.POLICY,
     "timetable": Revision.Icon.CALENDAR,
+    "meeting": Revision.Icon.CALENDAR,
 }
 
 
@@ -158,14 +160,27 @@ def create_announcement_topic(actor, label, usage=AnnouncementTopic.Usage.ANNOUN
     require(actor, "categories.manage", scope=Scope())
     lock_portal()
     validate_topic_usage(usage)
-    slug = slugify(label, allow_unicode=True)
-    if not slug:
-        raise ValidationError("Enter a category name containing letters or numbers.")
-    if AnnouncementTopic.objects.filter(Q(slug=slug) | Q(label__iexact=label)).exists():
+    if AnnouncementTopic.objects.filter(label__iexact=label).exists():
         raise ValidationError("A category with this name already exists.")
+    slug = _new_slug(label)
     topic = AnnouncementTopic.objects.create(slug=slug, label=label, usage=usage)
     audit(actor, "announcement.topic.create", topic.pk, label, {"usage": usage})
     return topic
+
+
+def _new_slug(label):
+    """An internal name that no category has, and no post still carries from a deleted one."""
+    base = slugify(label, allow_unicode=True)[:70]
+    if not base:
+        raise ValidationError("Enter a category name containing letters or numbers.")
+    slug, number = base, 1
+    while (
+        AnnouncementTopic.objects.filter(slug=slug).exists()
+        or Revision.objects.filter(topics__contains=[slug]).exists()
+    ):
+        number += 1
+        slug = f"{base}-{number}"
+    return slug
 
 
 def validate_topic_usage(usage):
@@ -173,18 +188,42 @@ def validate_topic_usage(usage):
         raise ValidationError("Choose Announcements, Policies, or both.")
 
 
+def topic_counts(actor):
+    """How many posts have each category, in the version saved last."""
+    require(actor, "categories.manage", scope=Scope())
+    latest = Revision.objects.order_by("item_id", "-number").distinct("item_id")
+    return Counter(slug for topics in latest.values_list("topics", flat=True) for slug in set(topics))
+
+
 @transaction.atomic
-def change_topic_usage(actor, topic, usage):
+def change_topic(actor, topic, label, usage):
+    """Rename a category or change where it is used. Its internal name stays, so posts keep it."""
     require(actor, "categories.manage", scope=Scope())
     validate_topic_usage(usage)
     lock_portal()
-    topic.refresh_from_db()
-    if topic.usage == usage:
+    topic = AnnouncementTopic.objects.get(pk=topic.pk)
+    if not slugify(label, allow_unicode=True):
+        raise ValidationError("Enter a category name containing letters or numbers.")
+    if AnnouncementTopic.objects.filter(label__iexact=label).exclude(pk=topic.pk).exists():
+        raise ValidationError("A category with this name already exists.")
+    before = {"label": topic.label, "usage": topic.usage}
+    if before == {"label": label, "usage": usage}:
         return topic
-    before, topic.usage = topic.usage, usage
-    topic.save(update_fields=["usage"])
-    audit(actor, "announcement.topic.usage", topic.pk, topic.label, {"from": before, "to": usage})
+    topic.label, topic.usage = label, usage
+    topic.save(update_fields=["label", "usage"])
+    audit(actor, "announcement.topic.change", topic.pk, label, {"before": before, "usage": usage})
     return topic
+
+
+@transaction.atomic
+def delete_topic(actor, topic):
+    """Delete a category. Posts keep everything else, and an approved policy stays approved."""
+    require(actor, "categories.manage", scope=Scope())
+    lock_portal()
+    topic = AnnouncementTopic.objects.get(pk=topic.pk)
+    target = topic.pk
+    topic.delete()
+    audit(actor, "announcement.topic.delete", target, topic.label)
 
 
 FIXED_AUDIENCE = "A revision cannot change the original post type or audience. Create a new post instead."
@@ -590,7 +629,7 @@ def transition(actor, revision, action, targets=None, tell=True):
         if tell:
             post_requests.check_ready(revision)
             revision.resolved_rule, revision.published_at = rule, timezone.now()
-            _send_out(revision, targets)
+            send_out(revision, targets)
         else:
             correction = corrections([revision]).get(revision.pk)
             if not correction:
@@ -609,7 +648,7 @@ def transition(actor, revision, action, targets=None, tell=True):
     return revision
 
 
-def _send_out(revision, targets):
+def send_out(revision, targets):
     """Give a version its students, and queue the emails and phone notifications."""
     category = revision.item.area.category
     mandatory_delivery = revision.mandatory or revision.resolved_rule == "forced"

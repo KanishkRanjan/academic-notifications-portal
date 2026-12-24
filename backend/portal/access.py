@@ -374,6 +374,8 @@ class Resolver:
         return capability in self._area_permissions[area.pk]
 
     def content_allowed(self, action, area, kind):
+        if kind not in CONTENT_KINDS:  # meetings write their own notices
+            return False
         return self.allows(f"content.{action}", area) or self.allows(f"content.{kind}.{action}", area)
 
     def overwrites(self):
@@ -463,6 +465,8 @@ def require_global(user, capability):
 
 
 def content_allowed(user, action, area, kind):
+    if kind not in CONTENT_KINDS:
+        return False
     permissions = resolve(user, area)["permissions"]
     return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
 

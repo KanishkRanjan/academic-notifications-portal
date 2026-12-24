@@ -25,6 +25,7 @@ from portal.models import (
     Form,
     FormVersion,
     LabGroup,
+    Meeting,
     Membership,
     Outbox,
     Poll,
@@ -769,6 +770,32 @@ class Command(BaseCommand):
                     "join_uri": f"https://meet.google.com/{code * 3}-demo-{code * 3}",
                 },
             )
+        self.changes(today)
+
+    def changes(self, today):
+        """What staff put right later: a meeting that moved, one that is off, and the holidays."""
+        moved = Meeting.objects.get(title="Internship questions with the placement office")
+        meetings.change(
+            self.publisher, moved, {"title": moved.title, "starts": moved.starts + timedelta(days=1)}
+        )
+        meetings.cancel(
+            self.publisher,
+            Meeting.objects.get(title="Mentor meeting for Hopper"),
+            "The mentor is ill. We will find a new date in January.",
+        )
+        first = self.closed
+        academic.save_holiday(
+            self.owner, {"tell": False, "name": "Winter closing", "starts": first, "ends": first}
+        )
+        academic.save_holiday(
+            self.owner,
+            {
+                "tell": False,
+                "name": "Mid-term break",
+                "starts": first + timedelta(days=24),
+                "ends": first + timedelta(days=27),
+            },
+        )
 
     def staff(self):
         """Colleagues with a narrower role, so that Permissions shows more than one person."""

@@ -33,10 +33,17 @@ const chapters = {
   },
   async year() {
     await page.open(ADMIN + "calendar");
-    await page.fill("Period name", "2027–28");
+    await page.fill("Name", "2027–28");
     await page.fill("Starts on", "2027-07-01");
     await page.fill("Ends on", "2028-06-30");
     await page.picture("year-period", { from: "[id$=panel-calendar] > *" });
+    await page.press("Add holiday");
+    await page.fill("Name", "Spring break");
+    await page.fill("First day", "2027-03-22");
+    await page.fill("Last day", "2027-03-24");
+    await page.see("will not show");
+    await page.picture("year-holiday", { from: "dialog[open]", pad: 0 });
+    await page.press("Go back");
     await page.open(ADMIN + "batches");
     await page.press("Year 1");
     await page.press("Add a batch");
@@ -99,6 +106,12 @@ const chapters = {
     await page.fill("Reason for setup", "New first-year students");
     await page.press("Confirm group setup");
     await page.see("Group setup applied for 6 students.");
+    await page.open(ADMIN + "students");
+    await page.press("Edit Taylor Ali");
+    await page.fill("Last name", "Alvi");
+    await page.fill("Reason", "Typing mistake in the sheet");
+    await page.picture("students-edit", { from: "dialog[open]", pad: 0 });
+    await page.press("Go back");
   },
   async minors() {
     await page.open(ADMIN + "minors");
@@ -241,6 +254,7 @@ const chapters = {
     await page.picture("posts-policy", { from: ".post-page", width: 1180 });
     await page.open("/workspace/policies/unpublished");
     await page.press("Manage categories");
+    await page.see("Internships");
     await page.picture("posts-categories", { from: "dialog[open]", pad: 0 });
   },
   async forms() {
@@ -272,6 +286,13 @@ const chapters = {
     await page.picture("polls-create", { from: "main form" });
     await page.press("Open poll");
     await page.see("When should the library close");
+    await page.press("When should the library close");
+    await page.press("Change poll");
+    await page.picture("polls-change", { from: "dialog[open]", pad: 0 });
+    await page.press("Go back");
+    await page.press("Close now");
+    await page.see("Close poll");
+    await page.press("Go back");
 
     await page.open("/meetings");
     await page.press("Share a meeting");
@@ -282,6 +303,16 @@ const chapters = {
     await page.picture("meetings-share", { from: "main form" });
     await page.press("Share meeting");
     await page.see("Meeting shared.");
+    await page.open("/meetings");
+    await page.press("Mentor meeting for first year");
+    await page.press("Change meeting");
+    await page.fill("Starts", `${day(5)}T16:00`);
+    await page.see("get a message");
+    await page.picture("meetings-change", { from: "dialog[open]", pad: 0 });
+    await page.press("Go back");
+    await page.press("Cancel meeting");
+    await page.see("Reason for students");
+    await page.press("Keep meeting");
   },
   async reports() {
     await page.open("/reports");

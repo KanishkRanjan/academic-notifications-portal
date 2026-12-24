@@ -94,6 +94,7 @@ import { MySchedule } from "../components/my-schedule";
 import { Overview } from "../components/overview";
 import { PasswordDialog } from "../components/password";
 import {
+  inboxHref,
   portalPaths,
   portalView,
   workspacePath,
@@ -375,6 +376,16 @@ export default function Portal() {
       setError(e instanceof Error ? e.message : "Could not mark them as read.");
     }
   }
+
+  // A meeting that is open has been read about, also when an email or a phone opened it.
+  const meetingId = view === "meetings" ? routeId(params, "meeting") : null;
+  const news = inbox.filter(
+    (row) => row.unread && row.meeting_id === meetingId,
+  );
+  const unreadNews = meetingId && !offline ? news[0]?.revision_id : undefined;
+  useEffect(() => {
+    if (unreadNews) void markRead(news);
+  }, [unreadNews]);
 
   function openPost(id: number, revision?: number, notice = false) {
     setError("");
@@ -1072,7 +1083,11 @@ export default function Portal() {
                   (personal === "ready" && (
                     <InboxPage
                       posts={inbox}
-                      open={(post) => openPost(post.id)}
+                      open={(post) =>
+                        post.meeting_id
+                          ? go(inboxHref(post))
+                          : openPost(post.id)
+                      }
                       markRead={markRead}
                     />
                   )))}

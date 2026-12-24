@@ -31,6 +31,7 @@ from .models import (
     ClassSession,
     DocumentFile,
     DocumentImport,
+    Holiday,
     LabelAlias,
     LabGroup,
     Membership,
@@ -1213,7 +1214,7 @@ def _changed_batches(document, active, mapping):
             for pk, part in reached.items():
                 note(new, pk, part, *details)
     every_lab = {pk for labs in open_labs.values() for pk in labs}
-    for s in classes(dates[0], (dates[1] - dates[0]).days + 1, batches, every_lab):
+    for s in classes(dates[0], (dates[1] - dates[0]).days + 1, batches, every_lab, on_holidays=True):
         whole, labs = {b.pk for b in s.for_batches}, {g.pk for g in s.for_labs}
         for pk in batches:
             part = _part(pk, whole, labs, open_labs)
@@ -1564,7 +1565,7 @@ def withdraw(actor, document, reason):
     return document
 
 
-# Reading for students# Reading for students ---------------------------------------------------------------------------
+# Reading for students ---------------------------------------------------------------------------
 
 
 def live_plans():
@@ -1626,13 +1627,24 @@ class Shown:
         return [c for c in self.by_batch.get(batch_id, ()) if c.pk in used]
 
 
-def classes(first, days, batches, labs, shown=None):
+def holidays(first, last):
+    """The college's holidays on these dates, by day."""
+    return {
+        holiday.starts + datetime.timedelta(days=n): holiday.name
+        for holiday in Holiday.objects.filter(starts__lte=last, ends__gte=first)
+        for n in range((holiday.ends - holiday.starts).days + 1)
+        if first <= holiday.starts + datetime.timedelta(days=n) <= last
+    }
+
+
+def classes(first, days, batches, labs, shown=None, on_holidays=False):
     """The classes these batches and lab groups have on these days, in the college's time zone.
 
-    Each class says in `for_batches` and `for_labs` which of them still follow the timetable it is in.
+    Classes on a holiday are left out, unless `on_holidays` asks for them as well. Each class says in `for_batches` and `for_labs` which of them still follow the timetable it is in.
     """
     begin, end = at(first, "00:00"), at(first + datetime.timedelta(days=days), "00:00")
     batches, labs = set(batches), set(labs)
+    off = {} if on_holidays else holidays(first, first + datetime.timedelta(days=days - 1))
     shown = shown or Shown(first, first + datetime.timedelta(days=days - 1))
     documents = {c.document_id for found in shown.by_batch.values() for c in found}
     found = []
@@ -1647,6 +1659,8 @@ def classes(first, days, batches, labs, shown=None):
         )
     ):
         day = session.starts.astimezone(zone()).date()
+        if day in off:
+            continue
 
         def follows(batch_id):
             current = shown.on(batch_id, day)
@@ -1662,12 +1676,14 @@ def classes(first, days, batches, labs, shown=None):
 def week_state(shown, batch_id):
     """Whether a timetable covers a batch in these dates, and the note staff left on the newest one."""
     current = next(iter(shown.all(batch_id)), None)
+    off = [{"date": day.isoformat(), "name": name} for day, name in holidays(shown.first, shown.last).items()]
     if current is None:
-        return {"covered": False, "note": None}
+        return {"covered": False, "note": None, "holidays": off}
     note = current.document.context.get("note")
     return {
         "covered": True,
         "note": {"text": note, "published_at": current.document.published_at.isoformat()} if note else None,
+        "holidays": off,
     }
 
 
@@ -1692,7 +1708,7 @@ def my_sessions(user, week=None):
         .first()
     )
     if membership is None:
-        return {"week_start": None, "sessions": [], "covered": False, "note": None}
+        return {"week_start": None, "sessions": [], "covered": False, "note": None, "holidays": []}
     start = week or monday(today())
     labs = [membership.lab_group_id] if membership.lab_group_id else []
     shown = Shown(start, start + datetime.timedelta(days=6), [membership.batch_id])

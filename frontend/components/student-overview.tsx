@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { capital, type Post } from "../lib/api";
-import { portalPaths } from "../lib/content-navigation";
+import { inboxHref, portalPaths } from "../lib/content-navigation";
 import {
   clockLabel,
   collegeDate,
@@ -148,6 +148,21 @@ function Next({ entry, now, go }: { entry: Entry; now: number; go: Go }) {
   );
 }
 
+/** Today is a holiday. It stands where the next class would be. */
+function HolidayToday({ name, go }: { name: string; go: Go }) {
+  return (
+    <a
+      className="next-up holiday"
+      href={portalPaths.timetable}
+      onClick={(event) => plainClick(event, () => go(portalPaths.timetable))}
+    >
+      <span>No classes today</span>
+      <strong>{name}</strong>
+      <PostArt name="holiday" />
+    </a>
+  );
+}
+
 function EntryArt({ type }: { type: Entry["type"] }) {
   if (type === "exam") return <ExamArt />;
   return type === "class" ? <ClassArt /> : <PageDrawing view="meetings" />;
@@ -156,11 +171,13 @@ function EntryArt({ type }: { type: Entry["type"] }) {
 function Today({
   list,
   covered,
+  holiday,
   now,
   go,
 }: {
   list: Entry[];
   covered: boolean;
+  holiday: string | null;
   now: number;
   go: Go;
 }) {
@@ -173,16 +190,18 @@ function Today({
           Class card
         </PageLink>
       </Head>
-      {next && !today.length && (
+      {next && !today.length && !holiday && (
         <p className="nothing-today">Nothing more today.</p>
       )}
-      {next ? (
+      {holiday ? (
+        <HolidayToday name={holiday} go={go} />
+      ) : next ? (
         <Next entry={next} now={now} go={go} />
       ) : (
         <p className="nothing-today">{noClasses(covered)}</p>
       )}
       <ul className="day-rows">
-        {today.slice(1).map((entry) => (
+        {today.slice(holiday ? 0 : 1).map((entry) => (
           <li key={entry.key} className={entry.type}>
             <time dateTime={entry.starts}>{clockLabel(entry.starts)}</time>
             <i aria-hidden="true" />
@@ -396,9 +415,11 @@ function NewForYou({
               <div>
                 <a
                   className="post-title"
-                  href={`/?post=${post.id}`}
+                  href={post.meeting_id ? inboxHref(post) : `/?post=${post.id}`}
                   onClick={(event) =>
-                    plainClick(event, () => openPost(post.id))
+                    plainClick(event, () =>
+                      post.meeting_id ? go(inboxHref(post)) : openPost(post.id),
+                    )
                   }
                 >
                   {post.unread && (
@@ -408,8 +429,10 @@ function NewForYou({
                   {post.unread && <i aria-hidden="true" />}
                 </a>
                 <p>
-                  {(post.kind === "subject" && subjectNames(post)) ||
-                    post.audience}
+                  {post.meeting_id
+                    ? post.summary
+                    : (post.kind === "subject" && subjectNames(post)) ||
+                      post.audience}
                 </p>
               </div>
               <time dateTime={at}>{dayName(at, "date")}</time>
@@ -499,6 +522,7 @@ function GlanceLine({
 function Glance({
   list,
   covered,
+  holiday,
   tasks,
   inbox,
   now,
@@ -506,20 +530,28 @@ function Glance({
 }: {
   list: Entry[];
   covered: boolean;
+  holiday: string | null;
   tasks: HomeTask[];
   inbox: Post[] | null;
   now: number;
   go: Go;
 }) {
-  const [next, ...rest] = list;
+  const [next, ...others] = list;
+  // A holiday takes the place of the next class, so everything else comes after it.
+  const rest = holiday ? list : others;
+  const isToday = (entry: Entry) => daysAway(entry.starts) <= 0;
   // An exam is never left out, also when classes and meetings come before it.
-  const then = rest.find((entry) => entry.type === "exam") ?? rest[0];
-  const thenToday = then && daysAway(then.starts) <= 0;
+  const then =
+    (holiday && rest.find(isToday)) ||
+    (rest.find((entry) => entry.type === "exam") ?? rest[0]);
+  const thenToday = then && isToday(then);
   const late = lateCount(tasks, now);
   const unread = inbox?.filter((post) => post.unread) ?? [];
   return (
     <div className="glance">
-      {next ? (
+      {holiday ? (
+        <HolidayToday name={holiday} go={go} />
+      ) : next ? (
         <Next entry={next} now={now} go={go} />
       ) : (
         <p className="nothing-today">{noClasses(covered)}</p>
@@ -641,6 +673,7 @@ export function StudentOverview({
           <Glance
             list={list}
             covered={student.classes.covered}
+            holiday={student.classes.holiday}
             tasks={student.tasks}
             inbox={inbox}
             now={now}
@@ -660,6 +693,7 @@ export function StudentOverview({
               <Today
                 list={list}
                 covered={student.classes.covered}
+                holiday={student.classes.holiday}
                 now={now}
                 go={go}
               />

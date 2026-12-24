@@ -176,9 +176,11 @@ class StudentOverviewTests(OverviewData, TestCase):
         self.assertEqual((found["date"], len(found["sessions"])), (wednesday.isoformat(), 1))
         # The next class can be in a later week, and nothing is shown after the last one.
         self.assertEqual(self.classes_at(wednesday, "18:00")["date"], far.isoformat())
-        self.assertEqual(self.classes_at(far, "18:00"), {"date": None, "sessions": [], "covered": True})
+        self.assertEqual(
+            self.classes_at(far, "18:00"), {"date": None, "sessions": [], "covered": True, "holiday": None}
+        )
         other = self.classes_at(MONDAY, "07:00", "y1")
-        self.assertEqual(other, {"date": None, "sessions": [], "covered": False})
+        self.assertEqual(other, {"date": None, "sessions": [], "covered": False, "holiday": None})
 
     def test_a_class_more_than_two_weeks_away_is_not_shown(self):
         document = self.timetable(self.a)
