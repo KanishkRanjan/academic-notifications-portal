@@ -14,6 +14,8 @@
 }
 (page-rules) {
 	header {
+		# Set when the answer leaves, so that a header from Django is replaced and not sent twice.
+		defer
 		X-Content-Type-Options nosniff
 		?Referrer-Policy same-origin
 		X-Frame-Options SAMEORIGIN

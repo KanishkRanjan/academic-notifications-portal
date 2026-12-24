@@ -54,15 +54,24 @@ for path in ("/", "/inbox", "/api/session", "/static/admin/css/base.css"):
     response, _ = ask("GET", path)
     policy = response.getheader("Content-Security-Policy") or ""
     assert "default-src 'self'" in policy and "object-src 'none'" in policy, (path, policy)
-    assert "camera=()" in response.getheader("Permissions-Policy"), path
-    assert response.getheader("X-Content-Type-Options") == "nosniff", path
+    assert "camera=()" in (response.getheader("Permissions-Policy") or ""), path
+    # Each once: a browser ignores some of these when Django and the gateway both send them.
+    for name, value in {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Referrer-Policy": "same-origin",
+        "Cross-Origin-Opener-Policy": "same-origin",
+    }.items():
+        assert response.getheader(name) == value, (path, name, response.getheader(name))
+    assert len(response.headers.get_all("Content-Security-Policy")) == 1, path
 
 # Too large, with and without saying so.
 headers = visitor()
 large = b'{"username": "' + b"x" * 100_000 + b'"}'
 assert ask("POST", "/api/login", large, headers)[0].status == 413
 huge = {**headers, "Content-Length": str(500 * 1024 * 1024)}
-assert ask("POST", "/api/login", b"{", huge)[0].status == 413
+# Enough of it for the gateway to pass it on.
+assert ask("POST", "/api/login", b" " * 70_000, huge)[0].status == 413
 pieces = (b"x" * 1000 for _ in range(200))
 assert ask("POST", "/api/login", pieces, headers)[0].status in {411, 413}
 
