@@ -1158,6 +1158,7 @@ export default function Portal() {
                     byDay={groupByPostedDay}
                     posted={(post) => post.published_at ?? post.effective_at}
                     nothing="updates"
+                    linked={(post) => post.revision_id === focusNotice}
                     row={(post) => (
                       <AnnouncementRow
                         post={post}

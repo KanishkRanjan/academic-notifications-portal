@@ -15,6 +15,7 @@ import {
   LoadError,
   SectionTabs,
   PageHeading,
+  usePage,
 } from "./interaction";
 import { AccountOnboarding, AccountAccess } from "./onboarding";
 import { BatchesPage } from "./batches";
@@ -607,6 +608,7 @@ function StudentAccounts({
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const page = usePage(students, query);
   return (
     <>
       <div className="section-heading">
@@ -814,7 +816,7 @@ function StudentAccounts({
             </tr>
           </thead>
           <tbody>
-            {students.map((s) => (
+            {page.rows.map((s) => (
               <tr key={s.id}>
                 <td>
                   <strong>{s.name}</strong>
@@ -895,6 +897,7 @@ function StudentAccounts({
           </div>
         )}
       </div>
+      {page.more}
       {editing && (
         <EditStudent
           student={editing}

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { UNREACHABLE } from "../lib/api";
+import { usePortalLocation } from "../lib/portal-location";
 import { NotHere } from "./connection";
 
 export function Dialog({
@@ -391,4 +392,35 @@ export function LoadError({
       </button>
     </div>
   );
+}
+
+const PAGE = 50;
+/** How far each long list was opened, so that it is as long as before after going back to it. */
+const opened = new Map<string, number>();
+
+/**
+ * Shows a long list a page at a time, because drawing thousands of rows makes the page slow.
+ * It starts again when the address or `reset` changes. The first `least` rows are always there.
+ */
+export function usePage<T>(rows: T[], reset = "", least = 0) {
+  const { pathname, params } = usePortalLocation();
+  const [, setChanges] = useState(0);
+  const key = `${pathname}?${params} ${reset}`;
+  const count = Math.max(PAGE, least, opened.get(key) ?? 0);
+  return {
+    rows: rows.slice(0, count),
+    more: rows.length > count && (
+      <button
+        type="button"
+        className="button report-more"
+        onClick={() => {
+          opened.set(key, count + PAGE);
+          setChanges((changes) => changes + 1);
+        }}
+      >
+        Show {Math.min(PAGE, rows.length - count)} more of{" "}
+        {rows.length.toLocaleString("en-IN")}
+      </button>
+    ),
+  };
 }

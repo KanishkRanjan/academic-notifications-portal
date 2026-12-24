@@ -5,7 +5,7 @@ import { api, capital, okSchema } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { onboardingSchema } from "../lib/onboarding";
 import { usePortalTab } from "../lib/portal-location";
-import { LoadError, SectionTabs } from "./interaction";
+import { LoadError, SectionTabs, usePage } from "./interaction";
 import { groupedOptions, Picker, singleValue } from "./picker";
 import { StudentGroupSetup } from "./student-groups";
 import { moment } from "../lib/reports";
@@ -551,6 +551,7 @@ function Invitations({
   const [target, setTarget] = useState<{ user: number; id: string } | null>(
     null,
   );
+  const page = usePage(records.invitations);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -589,7 +590,7 @@ function Invitations({
             </tr>
           </thead>
           <tbody>
-            {records.invitations.map((i) => (
+            {page.rows.map((i) => (
               <tr key={i.id}>
                 <td>
                   {i.username}
@@ -627,6 +628,7 @@ function Invitations({
           </tbody>
         </table>
       </div>
+      {page.more}
       {!records.invitations.length && (
         <p className="empty">No invitations yet.</p>
       )}

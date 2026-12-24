@@ -270,27 +270,6 @@ export function matches(
     .includes(term.trim().toLowerCase());
 }
 
-const PAGE = 50;
-
-/** Show long lists a page at a time. Starts again when `reset` changes. */
-export function usePage<T>(rows: T[], reset: string) {
-  const [shown, setShown] = useState({ reset, count: PAGE });
-  const count = shown.reset === reset ? shown.count : PAGE;
-  return {
-    rows: rows.slice(0, count),
-    more: rows.length > count && (
-      <button
-        type="button"
-        className="button report-more"
-        onClick={() => setShown({ reset, count: count + PAGE })}
-      >
-        Show {plural(Math.min(PAGE, rows.length - count), "more", "more")} of{" "}
-        {rows.length.toLocaleString("en-IN")}
-      </button>
-    ),
-  };
-}
-
 /** The heading of one post, student, form or poll, which takes focus so keyboard users start here. */
 export function DetailHeading({
   title,

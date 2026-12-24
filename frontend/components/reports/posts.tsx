@@ -37,9 +37,9 @@ import {
   StudentName,
   matches,
   useFilters,
-  usePage,
   useReport,
 } from "./shared";
+import { usePage } from "../interaction";
 
 export function Posts() {
   const { params } = usePortalLocation();

@@ -10,6 +10,7 @@ import { plainClick, updatePortalParams } from "../lib/portal-location";
 import { portalPaths } from "../lib/content-navigation";
 import { moment } from "../lib/reports";
 import { FirstItem, PlainRow, restTitle } from "./first-item";
+import { usePage } from "./interaction";
 import { PostArt, postTile } from "./post-art";
 import { PostIcon } from "./post-icon";
 import { subjectNames } from "./subject-updates";
@@ -244,6 +245,7 @@ export function DayList<T>({
   row,
   nothing,
   className = "",
+  linked,
 }: {
   items: T[];
   byDay: boolean;
@@ -252,10 +254,17 @@ export function DayList<T>({
   /** What this page lists, for when a search finds none of it. */
   nothing: string;
   className?: string;
+  /** A row that has to be on the page, because a link leads to it. */
+  linked?: (item: T) => boolean;
 }) {
+  const page = usePage(
+    items,
+    nothing,
+    linked ? items.findIndex(linked) + 1 : undefined,
+  );
   return (
     <div className={`announcement-list${className}`}>
-      {items.map((item, index) => {
+      {page.rows.map((item, index) => {
         const day = dateLabel(posted(item));
         const newDay =
           byDay && (!index || day !== dateLabel(posted(items[index - 1])));
@@ -266,6 +275,7 @@ export function DayList<T>({
           </Fragment>
         );
       })}
+      {page.more}
       {!items.length && (
         <div className="empty">
           <Search size={28} aria-hidden="true" />
