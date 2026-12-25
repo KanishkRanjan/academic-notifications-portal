@@ -6,7 +6,7 @@ from django.utils import timezone
 from portal import emails, phones, reminders
 from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
 from portal.access import class_card_batch_id, has_global
-from portal.publishing import SCAN_ALERT, scan_alert_message
+from portal.publishing import SCAN_ALERT, scan_alert_message, told_newer
 from portal.ses_mail import Postponed
 
 
@@ -51,6 +51,12 @@ class Command(BaseCommand):
                 if reminding and not reminders.still_needed(row.recipient, timezone.now()):
                     row.status = "skipped"
                     row.error = "Reminder is no longer required."
+                    row.save(update_fields=["status", "error"])
+                    DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
+                    continue
+                if not reminding and told_newer(row.recipient):
+                    row.status = "skipped"
+                    row.error = "A newer version of this post took its place."
                     row.save(update_fields=["status", "error"])
                     DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
                     continue

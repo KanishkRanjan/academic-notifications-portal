@@ -254,6 +254,8 @@ const DRAFT = "campus-form-";
 const draftSchema = z.object({
   owner: z.number(),
   at: z.number(),
+  /** When the answers it started from were sent. Empty when none were. */
+  seen: z.string().default(""),
   values: z.record(z.string(), z.unknown()),
 });
 
@@ -280,11 +282,14 @@ function dropDrafts(keep?: number) {
   }
 }
 
-/** The answers this person gave to a form before leaving its page, or null. */
-export function draftOf(version: number, person: number) {
+/**
+ * The answers this person gave to a form before leaving its page, or null. `sent` is when their
+ * answers that count were sent: a draft from before that, perhaps on another device, is out of date.
+ */
+export function draftOf(version: number, person: number, sent: string) {
   try {
     const draft = readDraft(DRAFT + version);
-    return draft?.owner === person ? draft.values : null;
+    return draft?.owner === person && draft.seen === sent ? draft.values : null;
   } catch {
     return null;
   }
@@ -295,13 +300,14 @@ export function keepDraft(
   version: number,
   person: number,
   values: Record<string, unknown> | null,
+  seen = "",
 ) {
   try {
     if (!values) localStorage.removeItem(DRAFT + version);
     else
       localStorage.setItem(
         DRAFT + version,
-        JSON.stringify({ owner: person, at: Date.now(), values }),
+        JSON.stringify({ owner: person, at: Date.now(), seen, values }),
       );
     return true;
   } catch {

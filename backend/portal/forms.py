@@ -5,6 +5,7 @@ from django.db.models import Min, Q
 from django.utils import timezone
 from .access import lock_portal
 from .account_recovery import allowed
+from .dates import BORN, sensible
 from .models import Submission, SubmissionRevision, Upload, FormVersion
 
 LARGEST = 1e15  # beyond this a number loses digits, and a report cannot add it up
@@ -49,13 +50,19 @@ def validate_schema(schema):
     return schema
 
 
+def is_empty(field, value):
+    """Whether this question was left without an answer. Spaces are none."""
+    if isinstance(value, str):
+        return not value.strip()
+    return value is None or value == [] or (field["type"] == "checkbox" and value is False)
+
+
 def validate_answers(version, data, user):
     if not isinstance(data, dict) or set(data) - {f["id"] for f in version.schema["fields"]}:
         raise ValidationError("Unexpected response fields.")
     for f in version.schema["fields"]:
         value = data.get(f["id"])
-        empty = value is None or value == "" or value == [] or (f["type"] == "checkbox" and value is False)
-        if empty:
+        if is_empty(f, value):
             if f.get("required"):
                 raise ValidationError(f"{f['label']} is required.")
             continue
@@ -67,9 +74,11 @@ def validate_answers(version, data, user):
             valid = type(value) in {int, float} and abs(value) <= LARGEST
         elif kind == "date":
             try:
-                date.fromisoformat(value)
+                sensible(date.fromisoformat(value), BORN)
             except (TypeError, ValueError):
                 valid = False
+            except ValidationError as error:
+                raise ValidationError(f"{f['label']}: {error.message}") from None
         elif kind in {"select", "radio"}:
             valid = isinstance(value, str) and value in f["options"]
         elif kind == "multi":
@@ -129,15 +138,25 @@ def _check(user, version, data):
     return previous
 
 
-def _unchanged(previous, data):
-    return bool(previous) and next(iter(latest([previous])))["data"] == data
+def _already_sent(previous, data, seen):
+    """Whether these very answers count already. Refuses to replace answers this page never showed."""
+    sent = latest([previous])[0] if previous else None
+    if sent and sent["data"] == data:
+        return True
+    if seen is not None and seen != (sent["at"].isoformat() if sent else ""):
+        raise ValidationError(
+            "You sent other answers after you opened this form here, maybe on another device. "
+            "Load the page again to see them."
+        )
+    return False
 
 
-def submit(user, version, data):
+def submit(user, version, data, seen=None):
+    """Save the answers. `seen` is when the answers on the person's screen were sent, or "" for none."""
     from .files import verified_bytes
 
     previous = _check(user, version, data)
-    if _unchanged(previous, data):
+    if _already_sent(previous, data, seen):
         return previous
     # Every send that gets this far counts, also a first one: it reads the files from the storage.
     if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES + 1, 86400):
@@ -150,7 +169,7 @@ def submit(user, version, data):
         lock_portal()
         version = FormVersion.objects.get(pk=version.pk)
         previous = _check(user, version, data)
-        if _unchanged(previous, data):
+        if _already_sent(previous, data, seen):
             return previous
         submission = previous or Submission.objects.create(version=version, user=user)
         SubmissionRevision.objects.create(submission=submission, data=data)

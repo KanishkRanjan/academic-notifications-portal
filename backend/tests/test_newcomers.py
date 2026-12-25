@@ -8,8 +8,8 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from portal import newcomers, post_requests, publishing, reminders
-from portal.models import Membership, Outbox, Preference, Recipient, Reminder, Revision
+from portal import academic, newcomers, post_requests, publishing, reminders
+from portal.models import Audit, Membership, Outbox, Preference, Recipient, Reminder, Revision
 
 from test_post_requests import RequestData
 
@@ -79,6 +79,38 @@ class NewcomerTests(RequestData, TestCase):
         Membership.objects.filter(student__user=user).update(ends=moved)
         Membership.objects.create(student=user.student, batch=self.b, starts=moved)
         self.assertEqual(newcomers.ask(user), 0)
+
+    def test_a_student_who_comes_back_is_asked_for_what_was_published_meanwhile(self):
+        before = self.policy("Before", days=20)
+        off, leave = self.people["a1"], self.people["a2"]
+        User.objects.filter(pk__in=[off.pk, leave.pk]).update(date_joined=self.now - timedelta(days=90))
+        for active, days in ((False, 10), (True, 1)):
+            academic.set_student_active(
+                self.owner, {"student": off.student, "active": active, "reason": "Synthetic"}
+            )
+            Audit.objects.filter(pk=Audit.objects.latest("pk").pk).update(at=self.now - timedelta(days=days))
+        placed = Membership.objects.get(student__user=leave)
+        for status, starts, ends in (("leave", 10, 1), ("active", 1, None)):
+            Membership.objects.create(
+                student=leave.student,
+                batch=placed.batch,
+                status=status,
+                starts=self.now - timedelta(days=starts),
+                ends=ends and self.now - timedelta(days=ends),
+            )
+        Membership.objects.filter(pk=placed.pk).update(ends=self.now - timedelta(days=10))
+        meanwhile = self.policy("Meanwhile", days=5)
+        # Publication sent it to the students of that moment.
+        Outbox.objects.filter(recipient__revision=meanwhile, recipient__user__in=[off, leave]).delete()
+        Recipient.objects.filter(revision=meanwhile, user__in=[off, leave]).delete()
+        # Whoever was here and still did not get a policy was not meant to.
+        Outbox.objects.filter(recipient__revision=before, recipient__user__in=[off, leave]).delete()
+        Recipient.objects.filter(revision=before, user__in=[off, leave]).delete()
+
+        for user, name in ((off, "a1"), (leave, "a2")):
+            self.assertEqual(newcomers.ask(user), 1)
+            self.assertEqual(set(self.todo(name)), {"Meanwhile"})
+        self.assertFalse(Recipient.objects.filter(revision=before, user__in=[off, leave]).exists())
 
     def test_someone_added_early_joins_when_their_first_batch_starts(self):
         self.policy()

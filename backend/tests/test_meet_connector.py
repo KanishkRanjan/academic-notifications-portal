@@ -474,6 +474,27 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(stale.status, "uncertain")
         self.assertEqual(len(self.server.requests), calls)
 
+    def test_a_job_that_always_breaks_ends_as_failed(self):
+        meeting = self.ready()
+        discover = {"operation": str(uuid.uuid4()), "kind": "discover"}
+        pk = self.post(f"meetings/{meeting.pk}/jobs", discover).json()["id"]
+        job = MeetJob.objects.filter(pk=pk)
+        with patch("portal.meetings.run_remote", side_effect=KeyError("private")):
+            with self.assertLogs("portal.meetings", "ERROR") as log:
+                self.assertTrue(meetings.process_one())
+        self.assertNotIn("private", str(log.output))
+        self.assertEqual(job.values_list("status", "attempts").get(), ("queued", 1))
+        # One that stops its worker every time is not started forever either.
+        long_ago = timezone.now() - timedelta(minutes=11)
+        job.update(status="running", started=long_ago, attempts=meetings.MAX_ATTEMPTS)
+        self.assertFalse(meetings.process_one())
+        self.assertEqual(job.get().status, "failed")
+        # Whether Google made the space is not known, so it is never made twice.
+        created = MeetJob.objects.filter(meeting_id=self.create().json()["id"])
+        with patch("portal.meetings.run_remote", side_effect=KeyError), self.assertLogs("portal.meetings"):
+            meetings.process_one()
+        self.assertEqual(created.get().status, "uncertain")
+
     def test_report_only_permission_does_not_grant_import_or_outside_scope_access(self):
         from portal.models import Role, Assignment, Scope, Batch
 

@@ -32,7 +32,7 @@ Run the worker regularly using a scheduler or supervised process:
 ./scripts/manage process_meet_jobs --limit 20
 ```
 
-The command processes due jobs once and exits; it is not a persistent daemon. The Meetings page shows the recorded job status and updates by itself while a job is waiting or running. Queued is not completed. No join URL is available for a newly created space until Google returns one. API joins validate the session and captured audience or `meeting.manage` permission. The join action navigates to Google. Use Google's admission controls too, since copied links can bypass the portal.
+The command processes due jobs once and exits; it is not a persistent daemon. The Meetings page shows the recorded job status and updates by itself while a job is waiting or running. Queued is not completed. A job that breaks or is interrupted five times ends as failed. No join URL is available for a newly created space until Google returns one. API joins validate the session and captured audience or `meeting.manage` permission. The join action navigates to Google. Use Google's admission controls too, since copied links can bypass the portal.
 
 Google space creation does not provide the request identifier needed for a safe automatic repeat after a lost response. An uncertain creation is therefore not automatically retried. Reconcile it in the organizer's Google account, then use **Check and use this link** on that existing portal meeting. Do not create another meeting merely to clear an error. That action can also enable API imports for an ordinary shared link. A verified space cannot be reassigned through this action.
 

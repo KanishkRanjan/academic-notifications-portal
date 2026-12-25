@@ -932,6 +932,67 @@ class CalendarSyncTests(DocumentFlowTests):
         self.assertEqual(rooms(), {"Room 602"})
         self.assertEqual(len(self.google.events), expected_events)
 
+    def test_readers_of_a_class_calendar_follow_the_lab_group(self):
+        prime = self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        gone = self.student("E25B070102", "Gone Student", "Gauss", "Prime")
+        self.student("E25B070103", "Ring Student", "Noether", "Ring")
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+
+        def run():
+            CalendarEvent.objects.update(next_attempt=timezone.now())
+            call_command("process_calendar_jobs", limit=500, verbosity=0, stdout=io.StringIO())
+
+        run()
+        old, new = (CalendarShare.objects.get(lab_group__name=n).calendar_id for n in ("Prime", "Ring"))
+        self.assertLessEqual({(old, prime.email), (old, gone.email)}, self.google.acl)
+        calls = len(self.google.calls)
+        run()
+        self.assertEqual(len(self.google.calls), calls)  # nobody moved, so Google is not asked
+
+        now = timezone.now()
+        batch, groups = self.batches["Noether"]
+        Membership.objects.filter(student__user=prime).update(ends=now)
+        Membership.objects.create(student=prime.student, batch=batch, lab_group=groups["Ring"], starts=now)
+        academic.set_student_active(
+            self.owner, {"student": gone.student, "active": False, "reason": "Synthetic"}
+        )
+        run()
+        self.assertFalse({(old, prime.email), (old, gone.email)} & self.google.acl)
+        self.assertIn((new, prime.email), self.google.acl)
+
+        # A calendar that failed before still closes for whoever leaves, but is not tried forever.
+        CalendarShare.objects.filter(calendar_id=new).update(status="failed", attempts=1)
+        Membership.objects.filter(student__user=prime).update(ends=timezone.now())
+        run()
+        self.assertNotIn((new, prime.email), self.google.acl)
+        spent = {"status": "failed", "attempts": google_calendar.MAX_ATTEMPTS}
+        CalendarShare.objects.filter(calendar_id=new).update(shared_with=["x@example.edu"], **spent)
+        self.assertEqual(google_calendar.queue_members(), 0)
+
+    def test_an_unexpected_problem_does_not_stop_the_other_jobs(self):
+        self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        real, first = google_calendar.sync_share, CalendarShare.objects.order_by("pk").first()
+
+        def broken(share):
+            if share.pk == first.pk:
+                raise KeyError("private@example.edu")
+            real(share)
+
+        with (
+            patch.object(google_calendar, "sync_share", broken),
+            self.assertLogs("portal.google_calendar", "ERROR") as log,
+        ):
+            self.drain()
+        self.assertNotIn("private", str(log.output))
+        first.refresh_from_db()
+        self.assertEqual((first.status, first.attempts), ("queued", 1))
+        self.assertFalse(CalendarShare.objects.exclude(pk=first.pk).exclude(status="synced").exists())
+
     def test_a_job_that_was_interrupted_is_done_again(self):
         self.student("E25B070101", "Prime Student", "Gauss", "Prime")
         document = self.timetable_ready()

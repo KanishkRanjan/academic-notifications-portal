@@ -3,6 +3,7 @@
 import re
 import hashlib
 import json
+import logging
 from datetime import timedelta
 from urllib.parse import urlsplit
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -26,6 +27,9 @@ from .models import (
     Recipient,
     Revision,
 )
+
+logger = logging.getLogger(__name__)
+MAX_ATTEMPTS = 5
 
 
 class CreateInput(StrictInput):
@@ -404,15 +408,16 @@ def process_one():
         for stale in MeetJob.objects.select_for_update().filter(
             status="running", started__lt=now - timedelta(minutes=10)
         ):
-            stale.status = "uncertain" if stale.kind == "create" else "queued"
-            stale.error = (
-                "Worker interrupted. Reconcile Google space manually."
-                if stale.kind == "create"
-                else "Worker interrupted; import will retry."
-            )
-            stale.save()
             if stale.kind == "create":
-                Meeting.objects.filter(pk=stale.meeting_id).update(status="uncertain", error=stale.error)
+                stale.status = "uncertain"
+                stale.error = "Worker interrupted. Reconcile Google space manually."
+            elif stale.attempts < MAX_ATTEMPTS:
+                stale.status, stale.error = "queued", "Worker interrupted; import will retry."
+            else:
+                stale.status, stale.error = "failed", "This job was interrupted too often."
+            stale.save()
+            if stale.kind == "create" or (stale.kind == "associate" and stale.status == "failed"):
+                Meeting.objects.filter(pk=stale.meeting_id).update(status=stale.status, error=stale.error)
         job = (
             MeetJob.objects.select_for_update(skip_locked=True)
             .filter(status="queued", next_attempt__lte=now)
@@ -472,20 +477,25 @@ def process_one():
                 )
             current.status, current.error = "succeeded", ""
             current.save()
-    except (google.ProviderError, ValidationError, PermissionDenied) as error:
+    except Exception as error:
+        known = isinstance(error, (google.ProviderError, ValidationError, PermissionDenied))
+        if not known:
+            # Only the kind: the text of an error can hold an address or a name.
+            logger.error("Meeting job failed: %s", type(error).__name__)
         message = (
             str(error)
             if isinstance(error, google.ProviderError)
+            else "This job stopped because of an unexpected problem."
+            if not known
             else "Meeting configuration or permissions are unavailable. Check access and reconnect."
         )
         uncertain = job.kind == "create" and (
-            remote_succeeded or (isinstance(error, google.ProviderError) and error.uncertain)
+            remote_succeeded or not known or (isinstance(error, google.ProviderError) and error.uncertain)
         )
         retry = (
-            isinstance(error, google.ProviderError)
-            and error.retryable
+            (not known or (isinstance(error, google.ProviderError) and error.retryable))
             and job.kind != "create"
-            and job.attempts < 5
+            and job.attempts < MAX_ATTEMPTS
         )
         with transaction.atomic():
             current = MeetJob.objects.select_for_update().get(pk=job.pk)

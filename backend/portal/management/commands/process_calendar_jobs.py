@@ -13,6 +13,7 @@ class Command(BaseCommand):
         if not google_calendar.configured():
             self.stdout.write("Calendar sync is off; see docs/CALENDAR.md.")
             return
+        google_calendar.queue_members()
         count = 0
         while count < max(0, options["limit"]) and google_calendar.process_one():
             count += 1
