@@ -408,6 +408,13 @@ class DocumentFlowTests(TestCase):
         # A plan that takes the place of another says so, and tells a student who lost the seat.
         document.replaces = DocumentImport.objects.create(kind="seating", title="Old", author=self.owner)
         document.save(update_fields=["replaces"])
+        # Only to those who were told about the other one.
+        told = document.revisions.get()
+        told.pk, told.number = None, 0
+        told.save()
+        document.replaces.revisions.add(told)
+        Recipient.objects.create(revision=told, user=users[0])
+        self.assertTrue(emails.post(revision.recipients.get(user=users[1]))[1].startswith("Room "))
         recipient = revision.recipients.get(user=users[0])
         self.assertTrue(emails.post(recipient)[1].startswith("The seating plan has changed.\n\nRoom 901"))
         Seat.objects.filter(document=document, student__user=users[0]).delete()
