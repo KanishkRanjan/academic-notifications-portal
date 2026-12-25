@@ -7,7 +7,7 @@ import logging
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, HTTPClientError
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
@@ -52,7 +52,11 @@ def put(upload, data):
             IfNoneMatch="*",
         )
     except (BotoCoreError, ClientError) as error:
+        if reason(error) == "ClientError PreconditionFailed":
+            return  # The key is new, so an earlier try stored this file and only its answer got lost.
         logger.warning("S3 upload failed for upload %s: %s", upload.pk, reason(error))
+        if isinstance(error, HTTPClientError):
+            delete(upload)  # The answer never came, so the file may be there.
         raise ValidationError("File storage is unavailable. Try again later.") from None
 
 

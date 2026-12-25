@@ -68,8 +68,9 @@ def process_one():
     except ValidationError:
         outcome, detail = "error", "Stored file missing or changed. File remains blocked."
     with transaction.atomic():
-        current = Upload.objects.select_for_update().get(pk=upload.pk)
-        if current.scan != "scanning" or current.scan_started != now or current.removed_at:
+        # A file that is not used after all may be deleted while it is scanned.
+        current = Upload.objects.select_for_update().filter(pk=upload.pk).first()
+        if not current or current.scan != "scanning" or current.scan_started != now or current.removed_at:
             return True
         current.scan = "quarantined" if outcome == "error" and current.scan_attempts < 3 else outcome
         current.scan_detail = detail
