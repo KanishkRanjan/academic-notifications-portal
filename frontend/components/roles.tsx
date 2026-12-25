@@ -1374,6 +1374,7 @@ const ACTION_LABELS: Record<string, string> = {
   "document.withdraw": "Took down a sheet",
   "form.version": "Saved a form version",
   "form.publish": "Published a form",
+  "form.delete": "Deleted a form draft",
   "google.connected": "Connected a Google account",
   "google.disconnected": "Disconnected a Google account",
   "google.ended": "Google ended the permission to make meetings",

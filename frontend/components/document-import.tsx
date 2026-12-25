@@ -331,6 +331,15 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
       required: true,
       run: (reason) => run("discard", { reason }),
     });
+  const takeDown = () =>
+    setAsking({
+      heading: "Take down this seating plan",
+      body: "Its students no longer see their seats. Unless the exam is over, they get a message with your reason. To use the plan again, upload it once more.",
+      required: true,
+      confirm: "Take down",
+      label: "Reason",
+      run: (reason) => run("withdraw", { reason }),
+    });
   return (
     <div className="stack document-review">
       <div className="document-review-head">
@@ -353,7 +362,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
           {actionError}
         </p>
       )}
-      <ScanState doc={doc} />
+      <ScanState doc={doc} reload={load} />
       {(doc.status === "scanning" || doc.status === "failed") && (
         <div>
           <button
@@ -363,6 +372,18 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
             onClick={discard}
           >
             Discard import
+          </button>
+        </div>
+      )}
+      {doc.status === "published" && !doc.replaced && (
+        <div>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={takeDown}
+          >
+            Take down
           </button>
         </div>
       )}

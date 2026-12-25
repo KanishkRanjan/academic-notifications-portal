@@ -142,6 +142,7 @@ def detail(document, user):
             "filename": f.upload.filename,
             "scan": f.upload.scan,
             "detail": f.upload.scan_detail,
+            "can_retry": files.can_retry(user, f.upload),
         }
         for f in document.files.select_related("upload")
     ]

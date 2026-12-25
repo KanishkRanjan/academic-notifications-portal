@@ -1034,23 +1034,10 @@ def handle(request, route):
     if len(parts) >= 3 and parts[0] == "forms" and method == "POST":
         version = get_object_or_404(FormVersion, pk=parts[1])
         if parts[2] == "publish":
-            access.require(request.user, "form.manage", version.form.area)
-            with transaction.atomic():
-                access.lock_portal()
-                version = FormVersion.objects.select_for_update().get(pk=version.pk)
-                if not version.published:
-                    if version.form.versions.filter(published=True, number__gt=version.number).exists():
-                        raise ValidationError(
-                            "A newer version of this form is already published, so students would not see "
-                            "this one."
-                        )
-                    if version.deadline <= timezone.now():
-                        raise ValidationError("Choose a future deadline.")
-                    audiences.check_current(version.form.audience_keys)
-                    version.audience.set(audiences.recipients(version.form.audience_keys).keys())
-                    version.published = True
-                    version.save()
-                    access.audit(request.user, "form.publish", version.pk)
+            forms.publish(request.user, version)
+            return Response({"ok": True})
+        if parts[2] == "delete":
+            forms.delete_draft(request.user, version)
             return Response({"ok": True})
         if parts[2] == "submit":
             result = forms.submit(request.user, version, data.get("answers"), data.get("seen"))

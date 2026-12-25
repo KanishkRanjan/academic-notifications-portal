@@ -739,7 +739,7 @@ function Draft({
           {actionError}
         </p>
       )}
-      <ScanState doc={doc} />
+      <ScanState doc={doc} reload={load} />
       {doc.rows &&
         doc.issues &&
         (!editable || step === "check" ? (

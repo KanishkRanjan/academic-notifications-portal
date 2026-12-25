@@ -70,7 +70,7 @@ class CancelInput(StrictInput):
 
 class JobInput(StrictInput):
     operation = serializers.UUIDField()
-    kind = serializers.ChoiceField(choices=["create", "guests", "discover", "import"])
+    kind = serializers.ChoiceField(choices=["create", "entry", "guests", "discover", "import"])
     conference_id = serializers.IntegerField(required=False, min_value=1)
 
     def validate(self, attrs):
@@ -121,6 +121,8 @@ class Call:
     part: audiences.Part
     starts: datetime
     minutes: int | None
+    # Whether it starts before the one before it is over, so that nobody can be in both.
+    overlaps: bool = False
 
 
 def divide(values):
@@ -149,6 +151,10 @@ def divide(values):
         raise ValidationError(
             "These calls do not all fit in one day. Start earlier, make them shorter, or have them at the same time."
         )
+    if minutes:
+        in_order = sorted(calls, key=lambda call: call.starts)
+        for before, call in zip(in_order, in_order[1:]):
+            call.overlaps = call.starts < before.starts + length
     return by, limit, calls
 
 
@@ -165,6 +171,7 @@ def preview(user, values):
                 "audience": call.part.label,
                 "students": len(call.part.users),
                 "starts": call.starts.isoformat(),
+                "overlaps": call.overlaps,
             }
             for call in calls
         ],
@@ -172,6 +179,13 @@ def preview(user, values):
 
 
 # --- creating -------------------------------------------------------------------------------------
+
+JUST_NOW = timedelta(minutes=10)  # a meeting that starts now is a little late once it is saved
+
+
+def _check_start(starts):
+    if starts < timezone.now() - JUST_NOW:
+        raise ValidationError("Choose a time in the future.")
 
 
 def create(user, values):
@@ -211,6 +225,7 @@ def _save(user, values):
                 "Google Meet is not connected. Use your own Meet link, or ask an administrator."
             )
         _, _, calls = divide(values)
+    _check_start(min(call.starts for call in calls))
     made = []
     for number, call in enumerate(calls):
         place = chosen if len(calls) == 1 else audiences.plan(user, "meeting", call.part.keys)
@@ -236,8 +251,7 @@ def _save(user, values):
         if account:
             MeetJob.objects.create(meeting=meeting, actor=user, kind="create")
         access.audit(user, "meeting.created", meeting.pk, "Meeting audience captured")
-        if meeting.starts > timezone.now():
-            _tell(user, meeting, NEW)
+        _tell(user, meeting, NEW)
         made.append(meeting)
     return made, True
 
@@ -351,8 +365,8 @@ def change(user, meeting, values):
     by = values["starts"] - meeting.starts
     if len(calls) > 1 and "join_uri" in values:
         raise ValidationError("Each call has its own link. Change them one at a time.")
-    if by and min(call.starts for call in calls) + by <= timezone.now():
-        raise ValidationError("Choose a time in the future.")
+    if by:
+        _check_start(min(call.starts for call in calls) + by)
     if by and len({reports.local_day(call.starts + by) for call in calls}) > 1:
         raise ValidationError("These calls would not all be on one day.")
     for call in calls:
@@ -372,7 +386,7 @@ def _change(user, meeting, values, by):
             status="failed", error="Staff used a link of their own."
         )
     entry = values.get("entry", meeting.entry)
-    if meeting.account_id and entry != meeting.entry:
+    if meeting.account_id and (entry != meeting.entry or _entry_state(meeting) == "failed"):
         meeting.entry = entry
         if meeting.space:
             _queue_entry(user, meeting)
@@ -505,6 +519,21 @@ def _queue_entry(user, meeting):
     """Tell Google who gets in without asking. The newest wish counts, so one waiting request is enough."""
     if not MeetJob.objects.filter(meeting=meeting, kind="entry", status="queued").exists():
         MeetJob.objects.create(meeting=meeting, actor=user, kind="entry")
+
+
+def _state_of(requests):
+    """Whether Google did what the last request about who gets in asked for: "set", "waiting" or "failed".
+
+    Takes the status and the start of each. Without any, the link was made the right way at once.
+    """
+    if any(status in {"queued", "running"} for status, _ in requests):
+        return "waiting"
+    begun = [(started, status) for status, started in requests if started]
+    return "failed" if begun and max(begun)[1] == "failed" else "set"
+
+
+def _entry_state(meeting):
+    return _state_of(list(meeting.meetjob_set.filter(kind="entry").values_list("status", "started")))
 
 
 ACCESS = {"open": "OPEN", "invited": "RESTRICTED"}
@@ -763,6 +792,20 @@ def _queue_guests(actor, meeting):
         MeetJob.objects.create(meeting=meeting, actor=actor, kind="guests")
 
 
+def address_changed(user):
+    """Invite somebody again, under their new address, to the calls they were on the guest list of."""
+    today = datetime.combine(reports.local_day(timezone.now()), datetime.min.time(), reports.zone())
+    guests = MeetGuest.objects.filter(
+        user=user, meeting__cancelled_at=None, meeting__starts__gte=today
+    ).select_related("meeting__organizer")
+    # A co-host is added again when they press Join.
+    guests.filter(cohost=True).delete()
+    for guest in guests.filter(cohost=False, meeting__entry="invited"):
+        guest.status = "waiting"
+        guest.save(update_fields=["status"])
+        _queue_guests(guest.meeting.organizer, guest.meeting)
+
+
 def _failed(job, error):
     known = isinstance(error, (google.ProviderError, ValidationError, PermissionDenied))
     if not known:
@@ -881,7 +924,7 @@ def listing(user):
         if staff or (meeting.pk in invited if meeting.audience_snapshotted else member(user, meeting)):
             rows.append((meeting, perms, staff))
     managed = [meeting.pk for meeting, _, staff in rows if staff]
-    conferences, jobs, sizes, guests = {}, {}, {}, {}
+    conferences, jobs, sizes, guests, entries = {}, {}, {}, {}, {}
     if managed:
         for row in (
             Conference.objects.filter(meeting__in=managed)
@@ -892,9 +935,12 @@ def listing(user):
         for row in (
             MeetJob.objects.filter(meeting__in=managed)
             .order_by("-next_attempt")
-            .values("meeting_id", "id", "kind", "status", "attempts", "error")
+            .values("meeting_id", "id", "kind", "status", "attempts", "error", "started")
         ):
-            jobs.setdefault(row.pop("meeting_id"), []).append(row)
+            pk, started = row.pop("meeting_id"), row.pop("started")
+            jobs.setdefault(pk, []).append(row)
+            if row["kind"] == "entry":
+                entries.setdefault(pk, []).append((row["status"], started))
         sizes = dict(
             Meeting.audience.through.objects.filter(meeting__in=managed, user__is_active=True)
             .values_list("meeting_id")
@@ -906,7 +952,13 @@ def listing(user):
             .annotate(Count("pk"))
         ):
             guests.setdefault(pk, {})[status] = count
-    found = {"conferences": conferences, "jobs": jobs, "sizes": sizes, "guests": guests}
+    found = {
+        "conferences": conferences,
+        "jobs": jobs,
+        "sizes": sizes,
+        "guests": guests,
+        "entries": entries,
+    }
     return [
         _listed(
             meeting,
@@ -945,6 +997,10 @@ def _listed(meeting, perms, staff, changes, joins, found):
             "entry": meeting.entry if meeting.account_id else None,
         }
         if changes
+        else None,
+        # Who gets in at the link that Google made, and whether Google has set it that way.
+        "entry": {"wanted": meeting.entry, "state": _state_of(found["entries"].get(meeting.pk, []))}
+        if staff and meeting.space
         else None,
         "guests": {
             "added": listed.get("added", 0),

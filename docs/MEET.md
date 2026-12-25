@@ -33,7 +33,7 @@ Campus asks this account only for `openid`, `email` and `meetings.space.created`
 
 ## Create a meeting
 
-Staff with **Create meetings** enter a title, who it is for, a start and who can join. The students are captured when the meeting is saved, and later moves between batches do not change them.
+Staff with **Create meetings** enter a title, who it is for, a start and who can join. A meeting may start now, and its students are told at once. A start more than ten minutes ago is refused. The students are captured when the meeting is saved, and later moves between batches do not change them.
 
 - **Anyone with the link** is Google's `OPEN`. A link that somebody passes on works for everybody.
 - **Only invited students** is Google's `RESTRICTED`. Campus puts the college email address of each invited student on the call's guest list. That sends those addresses to Google. Everybody else has to ask, and staff in the call let them in.
@@ -41,6 +41,10 @@ Staff with **Create meetings** enter a title, who it is for, a start and who can
 Campus asks Google for the link while the person waits, for up to four seconds. If Google does not answer, the minute job goes on with it: up to five attempts, each after a longer pause. A meeting without a link then says **No link yet** and offers **Try again** to whoever may change it, who can also enter a link of their own.
 
 Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others.
+
+**Change meeting** can switch who can join. Until Google has done it, the page says who still gets in. If Google refuses, it offers **Try again**, and saving the same choice again also asks once more.
+
+A student who gets a new college address through account recovery is put on the guest lists of today's and later calls again. Google keeps the old address on the list, because Campus only adds addresses.
 
 ## Large meetings
 
@@ -54,7 +58,7 @@ A meeting with more students than one call takes is divided. Staff see the calls
 
 A batch is never cut in half. One that is above the limit alone is divided into its lab groups, and its students without a lab group go into the smallest call. If a call is still too large, the page marks it. A call may invite as many students as the limit, on the assumption that not everybody comes; staff in the call count too.
 
-The calls follow one another, so that one person can be in each, or start at the same time. All of them have to end on the same day. The server works the calls out again when the meeting is created, and saves all of them or none.
+The calls follow one another, so that one person can be in each, or start at the same time. Staff can move each one, and one that starts before another is over is marked. All of them have to end on the same day. The server works the calls out again when the meeting is created, and saves all of them or none.
 
 Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant.
 
