@@ -1,14 +1,17 @@
-"""Meeting notices, persistent connector jobs and private attendance read models."""
+"""Meetings: their Google Meet links, divided calls, messages, and private attendance read models."""
 
 import re
 import hashlib
 import json
 import logging
-from datetime import timedelta
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -20,9 +23,9 @@ from .models import (
     Conference,
     ContentItem,
     GoogleIdentity,
+    MeetGuest,
     MeetJob,
     Meeting,
-    Organizer,
     Outbox,
     Recipient,
     Revision,
@@ -32,41 +35,61 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 5
 
 
-class CreateInput(StrictInput):
-    operation = serializers.UUIDField()
-    title = serializers.CharField(max_length=200)
+class DivideInput(StrictInput):
     audience = serializers.ListField(child=serializers.CharField(max_length=80), allow_empty=True)
     starts = serializers.DateTimeField()
-    mode = serializers.ChoiceField(choices=["link", "create", "associate"])
+    # How a large audience is divided. Without it Campus decides by the limit of one call.
+    divide = serializers.ChoiceField(choices=audiences.PART_SIZES, required=False, allow_null=True)
+    # The length of a call when the calls follow each other. Without it they are at the same time.
+    minutes = serializers.IntegerField(required=False, allow_null=True, min_value=5, max_value=240)
+    gap = serializers.IntegerField(required=False, default=0, min_value=0, max_value=120)
+    # The start of each call, when staff changed one.
+    times = serializers.ListField(child=serializers.DateTimeField(), required=False, allow_null=True)
+
+
+class CreateInput(DivideInput):
+    operation = serializers.UUIDField()
+    title = serializers.CharField(max_length=200)
+    mode = serializers.ChoiceField(choices=["link", "create"])
     join_uri = serializers.CharField(required=False, default="", max_length=200, allow_blank=True)
+    entry = serializers.ChoiceField(choices=["open", "invited"], required=False, default="open")
 
 
 class ChangeInput(StrictInput):
     title = serializers.CharField(max_length=200)
     starts = serializers.DateTimeField()
     join_uri = serializers.CharField(required=False, max_length=200)
+    entry = serializers.ChoiceField(choices=["open", "invited"], required=False)
+    all_calls = serializers.BooleanField(required=False, default=False)
 
 
 class CancelInput(StrictInput):
     reason = serializers.CharField(max_length=500)
+    all_calls = serializers.BooleanField(required=False, default=False)
 
 
 class JobInput(StrictInput):
     operation = serializers.UUIDField()
-    kind = serializers.ChoiceField(choices=["discover", "import", "associate"])
+    kind = serializers.ChoiceField(choices=["create", "guests", "discover", "import"])
     conference_id = serializers.IntegerField(required=False, min_value=1)
-    join_uri = serializers.CharField(required=False, default="", max_length=200, allow_blank=True)
 
     def validate(self, attrs):
         if (attrs["kind"] == "import") != ("conference_id" in attrs):
             raise serializers.ValidationError("Choose exactly one conference for an import.")
-        if attrs["kind"] != "associate" and attrs["join_uri"]:
-            raise serializers.ValidationError("Only association accepts a meeting link.")
         return attrs
 
 
-def capability(kind):
-    return {"create": "meeting.create", "associate": "meeting.manage"}.get(kind, "meeting.attendance.import")
+# Who sees a meeting without being invited to it, and who of them can also join it.
+RUNS = {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"}
+JOINS = {"meeting.join", "meeting.manage"}
+STAFF = RUNS | JOINS
+
+
+def may_ask_google(user, meeting, kind):
+    """Whether this person may start, and still have done, this kind of request to Google."""
+    if kind in {"discover", "import"}:
+        return "meeting.attendance.import" in access.resolve(user, meeting.area)["permissions"]
+    return may_change(user, meeting)
 
 
 def member(user, meeting):
@@ -90,53 +113,153 @@ def link(value):
     return value
 
 
-@transaction.atomic
+# --- dividing a large audience --------------------------------------------------------------------
+
+
+@dataclass
+class Call:
+    part: audiences.Part
+    starts: datetime
+    minutes: int | None
+
+
+def divide(values):
+    """The calls a meeting needs, with their students and times, and the limit they were made for.
+
+    The page shows this before anything is sent, and `create` works it out again.
+    """
+    limit = google.capacity()
+    keys, starts, minutes = values["audience"], values["starts"], values.get("minutes")
+    by = values.get("divide")
+    if by is None:
+        by = "all" if len(audiences.recipients(keys)) <= limit else "fit"
+    parts = audiences.split(keys, by, limit)
+    if len(parts) == 1:
+        minutes = None
+    step = timedelta(minutes=minutes + values.get("gap", 0)) if minutes else timedelta()
+    times = values.get("times") or [starts + step * number for number in range(len(parts))]
+    if len(times) != len(parts):
+        raise ValidationError("The batches changed in the meantime. Check the calls again.")
+    calls = [Call(part, time, minutes) for part, time in zip(parts, times)]
+    length = timedelta(minutes=minutes or 0)
+    if (
+        len(calls) > 1
+        and len({reports.local_day(t) for call in calls for t in (call.starts, call.starts + length)}) > 1
+    ):
+        raise ValidationError(
+            "These calls do not all fit in one day. Start earlier, make them shorter, or have them at the same time."
+        )
+    return by, limit, calls
+
+
+def preview(user, values):
+    """What the window shows while staff fill it in."""
+    audiences.plan(user, "meeting", values["audience"])
+    by, limit, calls = divide(values)
+    return {
+        "divide": by,
+        "limit": limit,
+        "students": sum(len(call.part.users) for call in calls),
+        "calls": [
+            {
+                "audience": call.part.label,
+                "students": len(call.part.users),
+                "starts": call.starts.isoformat(),
+            }
+            for call in calls
+        ],
+    }
+
+
+# --- creating -------------------------------------------------------------------------------------
+
+
 def create(user, values):
+    """Save a meeting, or all calls of a divided one, and get its links from Google at once if it answers."""
+    made, fresh = _save(user, values)
+    if fresh and values["mode"] == "create":
+        _links_now([meeting.pk for meeting in made])
+    return made[0]
+
+
+@transaction.atomic
+def _save(user, values):
     access.lock_portal()
     chosen = audiences.plan(user, "meeting", values["audience"])
-    area = chosen.area
-    old = Meeting.objects.filter(operation=values["operation"]).first()
-    uri = link(values["join_uri"]) if values["mode"] != "create" else ""
+    operation = values["operation"]
+    fingerprint = _fingerprint({**values, "operation": None, "audience": chosen.keys, "user": user.pk})
+    old = list(Meeting.objects.filter(Q(operation=operation) | Q(group=operation)).order_by("pk"))
     if old:
-        if (
-            (old.organizer_id, old.audience_keys, old.title, old.starts)
-            != (user.pk, chosen.keys, values["title"], values["starts"])
-            or old.creation_mode != values["mode"]
-            or (values["mode"] != "create" and old.join_uri != uri)
-        ):
+        if old[0].request_fingerprint != fingerprint:
             raise ValidationError("This operation was already used for different meeting details.")
-        return old
-    if values["mode"] != "link":
-        google.require_configuration()
-        if not Organizer.objects.filter(user=user).exists():
-            raise ValidationError("Connect your organizer Google account first.")
-    meeting = Meeting.objects.create(
-        title=values["title"],
-        starts=values["starts"],
-        area=area,
-        audience_keys=chosen.keys,
-        audience_label=chosen.label,
-        organizer=user,
-        join_uri=uri,
-        status="linked" if values["mode"] == "link" else "queued",
-        operation=values["operation"],
-        creation_mode=values["mode"],
-        audience_snapshotted=True,
-    )
-    meeting.audience.set(audiences.recipients(chosen.keys))
-    if values["mode"] != "link":
-        if values["mode"] == "associate":
-            access.require(user, "meeting.manage", area)
-        MeetJob.objects.create(
-            id=values["operation"],
-            meeting=meeting,
-            actor=user,
-            kind="create" if values["mode"] == "create" else "associate",
+        return old, False
+    uri, account = "", None
+    if values["mode"] == "link":
+        uri = link(values["join_uri"])
+        # One link is one call, however many students there are.
+        calls = [
+            Call(
+                audiences.Part(chosen.keys, chosen.label, audiences.recipients(chosen.keys)),
+                values["starts"],
+                None,
+            )
+        ]
+    else:
+        account = google.current()
+        if account is None:
+            raise ValidationError(
+                "Google Meet is not connected. Use your own Meet link, or ask an administrator."
+            )
+        _, _, calls = divide(values)
+    made = []
+    for number, call in enumerate(calls):
+        place = chosen if len(calls) == 1 else audiences.plan(user, "meeting", call.part.keys)
+        meeting = Meeting.objects.create(
+            title=values["title"],
+            starts=call.starts,
+            minutes=call.minutes,
+            area=place.area,
+            audience_keys=place.keys,
+            audience_label=place.label,
+            organizer=user,
+            join_uri=uri,
+            status="queued" if account else "linked",
+            operation=operation if number == 0 else uuid.uuid5(operation, str(number)),
+            group=operation if len(calls) > 1 else None,
+            request_fingerprint=fingerprint,
+            creation_mode=values["mode"],
+            account=account,
+            entry=values.get("entry", "open") if account else "open",
+            audience_snapshotted=True,
         )
-    access.audit(user, "meeting.created", meeting.pk, "Meeting audience captured")
-    if meeting.starts > timezone.now():
-        _tell(user, meeting, NEW)
-    return meeting
+        meeting.audience.set(call.part.users)
+        if account:
+            MeetJob.objects.create(meeting=meeting, actor=user, kind="create")
+        access.audit(user, "meeting.created", meeting.pk, "Meeting audience captured")
+        if meeting.starts > timezone.now():
+            _tell(user, meeting, NEW)
+        made.append(meeting)
+    return made, True
+
+
+def _fingerprint(values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
+
+
+AT_ONCE = 4  # seconds
+
+
+def _links_now(meetings):
+    """Ask Google for the links while the person waits. What takes longer, the job does within a minute."""
+    until = time.monotonic() + AT_ONCE
+    for job in MeetJob.objects.filter(meeting__in=meetings, kind="create", status="queued").order_by(
+        "meeting"
+    ):
+        if time.monotonic() > until or not process_one(job.pk):
+            break
+        job.refresh_from_db()
+        if job.status != "succeeded":
+            break
 
 
 # --- changing and cancelling ----------------------------------------------------------------------
@@ -201,106 +324,190 @@ def _tell(actor, meeting, news):
         Outbox.objects.filter(recipient__in=told, status__in=["queued", "retry"]).update(
             status="skipped", error="A newer message about this meeting took its place."
         )
-    batches = audiences.recipients(meeting.audience_keys)
-    invited = meeting.audience.filter(is_active=True).values_list("pk", flat=True)
+    invited = list(meeting.audience.filter(is_active=True).values_list("pk", flat=True))
+    batches = audiences.batches_of(invited)
     publishing.send_out(revision, {pk: batches.get(pk) for pk in invited})
+
+
+def _calls(user, meeting, all_calls):
+    """This meeting, or every call of a divided one that can still be changed."""
+    first = _changeable(user, meeting)
+    if not all_calls or not first.group:
+        return [first]
+    others = (
+        Meeting.objects.filter(group=first.group, cancelled_at=None)
+        .exclude(pk=first.pk)
+        .order_by("starts", "pk")
+    )
+    return [first, *(_changeable(user, other) for other in others if not over(other))]
 
 
 @transaction.atomic
 def change(user, meeting, values):
     """Correct a meeting. Only a new time is worth a message."""
-    meeting = _changeable(user, meeting)
-    before = {"title": meeting.title, "starts": meeting.starts.isoformat()}
-    moved = values["starts"] != meeting.starts
-    if moved and values["starts"] <= timezone.now():
+    calls = _calls(user, meeting, values.get("all_calls"))
+    meeting = calls[0]
+    # All calls of a divided meeting move by the same amount, so that they still follow each other.
+    by = values["starts"] - meeting.starts
+    if len(calls) > 1 and "join_uri" in values:
+        raise ValidationError("Each call has its own link. Change them one at a time.")
+    if by and min(call.starts for call in calls) + by <= timezone.now():
         raise ValidationError("Choose a time in the future.")
-    if "join_uri" in values:
-        if meeting.creation_mode != "link" or meeting.space:
+    if by and len({reports.local_day(call.starts + by) for call in calls}) > 1:
+        raise ValidationError("These calls would not all be on one day.")
+    for call in calls:
+        _change(user, call, values, by)
+    return meeting
+
+
+def _change(user, meeting, values, by):
+    before = {"title": meeting.title, "starts": meeting.starts.isoformat()}
+    if "join_uri" in values and values["join_uri"] != meeting.join_uri:
+        if meeting.space:
             raise ValidationError("Google made the link of this meeting, so it cannot be changed here.")
         meeting.join_uri = link(values["join_uri"])
-    meeting.title, meeting.starts = values["title"], values["starts"]
+        meeting.creation_mode, meeting.status, meeting.error = "link", "linked", ""
+        meeting.account, meeting.entry = None, "open"
+        MeetJob.objects.filter(meeting=meeting, status="queued").update(
+            status="failed", error="Staff used a link of their own."
+        )
+    entry = values.get("entry", meeting.entry)
+    if meeting.account_id and entry != meeting.entry:
+        meeting.entry = entry
+        if meeting.space:
+            _queue_entry(user, meeting)
+    meeting.title, meeting.starts = values["title"], meeting.starts + by
     meeting.save()
     access.audit(user, "meeting.change", meeting.pk, details={"before": before})
     if meeting.notice_id and before["title"] != meeting.title:
         meeting.notice.revisions.update(title=meeting.title)
         ContentItem.objects.filter(pk=meeting.notice_id).update(title=meeting.title)
-    if moved:
+    if by:
         _tell(user, meeting, MOVED)
-    return meeting
 
 
 @transaction.atomic
-def cancel(user, meeting, reason):
+def cancel(user, meeting, reason, all_calls=False):
     """Call a meeting off. It stays in the list with the reason, and nobody can join it."""
-    meeting = _changeable(user, meeting)
-    meeting.cancel_reason, meeting.cancelled_at = access.clean_reason(reason), timezone.now()
-    meeting.save()
-    MeetJob.objects.filter(meeting=meeting, status="queued").update(
-        status="failed", error="The meeting was cancelled."
-    )
-    access.audit(user, "meeting.cancel", meeting.pk, meeting.cancel_reason)
-    _tell(user, meeting, CANCELLED)
-    return meeting
+    reason = access.clean_reason(reason)
+    calls = _calls(user, meeting, all_calls)
+    for call in calls:
+        call.cancel_reason, call.cancelled_at = reason, timezone.now()
+        call.save()
+        MeetJob.objects.filter(meeting=call, status="queued").update(
+            status="failed", error="The meeting was cancelled."
+        )
+        access.audit(user, "meeting.cancel", call.pk, reason)
+        _tell(user, call, CANCELLED)
+    return calls[0]
+
+
+def may_join(user, meeting, permissions):
+    """Whether somebody who was not invited can join: whoever made the meeting, and staff with the permission."""
+    return user.pk == meeting.organizer_id or bool(JOINS & set(permissions))
 
 
 def join(user, meeting):
-    if user.pk != meeting.organizer_id and not member(user, meeting):
-        access.require(user, "meeting.manage", meeting.area)
+    staff = may_join(user, meeting, access.resolve(user, meeting.area)["permissions"])
+    if not staff and not member(user, meeting):
+        raise PermissionDenied("This meeting is not for you.")
     if meeting.cancelled_at:
         raise ValidationError("This meeting is cancelled.")
     if not meeting.join_uri:
         raise ValidationError("This meeting has no available join link yet.")
+    if staff:
+        _let_run(user, meeting)
     return link(meeting.join_uri)
+
+
+def _let_run(user, meeting):
+    """Make a staff member a co-host at Google, so that they get in at once and can let others in."""
+    if not meeting.space or not meeting.account_id or not user.email:
+        return
+    if user.email.casefold() == meeting.account.email.casefold():
+        return  # The call is theirs already.
+    if MeetGuest.objects.filter(meeting=meeting, user=user, cohost=True, status="added").exists():
+        return
+    try:
+        _add_guest(meeting, user.email, cohost=True)
+    except (google.ProviderError, ValidationError):
+        return  # They still get the link, and Google asks somebody in the call to let them in.
+    MeetGuest.objects.update_or_create(
+        meeting=meeting, user=user, defaults={"cohost": True, "status": "added", "tried_at": timezone.now()}
+    )
+
+
+def _add_guest(meeting, email, cohost=False):
+    """Put an address on the call's guest list. Whoever is on it already counts as added."""
+    try:
+        google.api(
+            meeting.account_id,
+            "POST",
+            meeting.space + "/members",
+            json={"email": email, **({"role": "COHOST"} if cohost else {})},
+            timeout=6,
+        )
+    except google.ProviderError as error:
+        if error.status != 409:
+            raise
+
+
+# --- requests to Google ---------------------------------------------------------------------------
 
 
 @transaction.atomic
 def queue(user, meeting, values):
-    access.require(user, capability(values["kind"]), meeting.area)
-    google.require_configuration()
+    kind = values["kind"]
     meeting = Meeting.objects.select_for_update().get(pk=meeting.pk)
+    if not may_ask_google(user, meeting, kind):
+        raise PermissionDenied("You do not have the permission for this.")
+    google.require_configuration()
     if meeting.cancelled_at:
         raise ValidationError("This meeting is cancelled.")
-    fingerprint = hashlib.sha256(
-        json.dumps(
-            {
-                "meeting": meeting.pk,
-                "kind": values["kind"],
-                "conference": values.get("conference_id"),
-                "uri": values.get("join_uri", ""),
-            },
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
+    fingerprint = _fingerprint(
+        {"meeting": meeting.pk, "kind": kind, "conference": values.get("conference_id")}
+    )
     old = MeetJob.objects.filter(pk=values["operation"]).first()
     if old:
         if old.actor_id != user.pk or old.request_fingerprint != fingerprint:
             raise ValidationError("This job identifier was already used for another request.")
         return old
     if MeetJob.objects.filter(meeting=meeting, status__in=["queued", "running"]).exists():
-        raise ValidationError("A connector job is pending for this meeting. Wait for it to finish.")
-    if not meeting.space and values["kind"] != "associate":
-        raise ValidationError("Associate this meeting with a Google space first.")
-    if values["kind"] == "associate":
-        if not Organizer.objects.filter(user_id=meeting.organizer_id).exists():
-            raise ValidationError("The organizer must connect their Google account first.")
-        uri = link(values["join_uri"])
-        if meeting.space:
-            raise ValidationError("This meeting already has a verified Google space.")
-        meeting.join_uri = uri
-        meeting.save(update_fields=["join_uri"])
+        raise ValidationError("Google is still busy with this meeting. Wait until that is done.")
+    if kind == "create":
+        account = google.current()
+        if meeting.space or meeting.creation_mode != "create":
+            raise ValidationError("This meeting already has a link.")
+        if account is None:
+            raise ValidationError("Google Meet is not connected.")
+        meeting.account, meeting.status, meeting.error = account, "queued", ""
+        meeting.save(update_fields=["account", "status", "error"])
+    elif not meeting.space:
+        raise ValidationError("Campus did not make the link of this meeting.")
+    if kind == "guests":
+        meeting.guests.filter(status="refused").update(status="waiting")
     conference = None
-    if values["kind"] == "import":
+    if kind == "import":
         conference = get_object_or_404(Conference, pk=values.get("conference_id"), meeting=meeting)
     job = MeetJob.objects.create(
         id=values["operation"],
         meeting=meeting,
         conference=conference,
         actor=user,
-        kind=values["kind"],
+        kind=kind,
         request_fingerprint=fingerprint,
     )
-    access.audit(user, "meeting.job_queued", job.pk, values["kind"])
+    access.audit(user, "meeting.job_queued", job.pk, kind)
     return job
+
+
+def _queue_entry(user, meeting):
+    """Tell Google who gets in without asking. The newest wish counts, so one waiting request is enough."""
+    if not MeetJob.objects.filter(meeting=meeting, kind="entry", status="queued").exists():
+        MeetJob.objects.create(meeting=meeting, actor=user, kind="entry")
+
+
+ACCESS = {"open": "OPEN", "invited": "RESTRICTED"}
 
 
 def resource(value, pattern):
@@ -331,13 +538,13 @@ def conference_data(row, space):
 
 
 def fetch_sessions(meeting, conference):
-    record = google.api(meeting.organizer_id, "GET", conference.resource)
+    record = google.api(meeting.account_id, "GET", conference.resource)
     name, start, end = conference_data(record, meeting.space)
     if name != conference.resource or not end:
         raise google.ProviderError("Wait until this exact conference has ended before importing attendance.")
     rows = []
     names = set()
-    for participant in google.pages(meeting.organizer_id, name + "/participants", "participants"):
+    for participant in google.pages(meeting.account_id, name + "/participants", "participants"):
         parent = resource(participant.get("name"), re.escape(name) + r"/participants/[A-Za-z0-9_-]+")
         signed = participant.get("signedinUser", {})
         identity = signed or participant.get("anonymousUser") or participant.get("phoneUser") or {}
@@ -350,7 +557,7 @@ def fetch_sessions(meeting, conference):
         if not isinstance(display, str):
             raise google.ProviderError("Google returned an invalid display name.")
         for session in google.pages(
-            meeting.organizer_id, parent + "/participantSessions", "participantSessions"
+            meeting.account_id, parent + "/participantSessions", "participantSessions"
         ):
             session_name = resource(
                 session.get("name"), re.escape(parent) + r"/participantSessions/[A-Za-z0-9_-]+"
@@ -374,25 +581,31 @@ def fetch_sessions(meeting, conference):
 
 def run_remote(job):
     meeting = job.meeting
-    if job.kind in {"create", "associate"}:
-        data = (
-            google.api(meeting.organizer_id, "POST", "spaces", json={})
-            if job.kind == "create"
-            else google.api(meeting.organizer_id, "GET", "spaces/" + link(meeting.join_uri).rsplit("/", 1)[1])
-        )
+    if job.kind == "create":
+        wanted = ACCESS[meeting.entry]
+        data = google.api(meeting.account_id, "POST", "spaces", json={"config": {"accessType": wanted}})
         try:
             space = resource(data.get("name"), r"spaces/[A-Za-z0-9_-]+")
             uri = link(data.get("meetingUri", ""))
         except (ValidationError, google.ProviderError):
-            raise google.ProviderError(
-                "Google returned an invalid meeting space.", uncertain=job.kind == "create"
-            ) from None
-        return (space, uri)
+            raise google.ProviderError("Google returned an invalid meeting space.") from None
+        config = data.get("config")
+        return space, uri, config.get("accessType") if isinstance(config, dict) else None
+    if job.kind == "entry":
+        return google.api(
+            meeting.account_id,
+            "PATCH",
+            meeting.space,
+            params={"updateMask": "config.accessType"},
+            json={"config": {"accessType": ACCESS[meeting.entry]}},
+        )
+    if job.kind == "guests":
+        return add_guests(meeting)
     if job.kind == "discover":
         return [
             conference_data(row, meeting.space)
             for row in google.pages(
-                meeting.organizer_id,
+                meeting.account_id,
                 "conferenceRecords",
                 "conferenceRecords",
                 {"filter": 'space.name = "' + meeting.space + '"'},
@@ -401,59 +614,109 @@ def run_remote(job):
     return fetch_sessions(meeting, job.conference)
 
 
-def process_one():
+# Google allows an account 10 new links and 100 other changes a minute. Some room is left for people who join.
+LINKS_A_MINUTE, GUESTS_A_MINUTE = 8, 80
+
+
+def add_guests(meeting):
+    """Put the next invited students on the guest list, and say whether some are left for the next minute."""
+    listed = set(meeting.guests.values_list("user_id", flat=True))
+    MeetGuest.objects.bulk_create(
+        [
+            MeetGuest(meeting=meeting, user_id=pk)
+            for pk in meeting.audience.filter(is_active=True).values_list("pk", flat=True)
+            if pk not in listed
+        ],
+        ignore_conflicts=True,
+    )
+    just_now = MeetGuest.objects.filter(
+        meeting__account=meeting.account_id, tried_at__gt=timezone.now() - timedelta(minutes=1)
+    ).count()
+    waiting = meeting.guests.filter(status="waiting").select_related("user").order_by("pk")
+    for guest in waiting[: max(0, GUESTS_A_MINUTE - just_now)]:
+        try:
+            if not guest.user.email:
+                raise google.ProviderError("No address.", status=400)
+            _add_guest(meeting, guest.user.email)
+            guest.status = "added"
+        except google.ProviderError as error:
+            # Something about this one address. Anything else stops the round, and the others wait.
+            if error.status not in {400, 403, 404}:
+                raise
+            guest.status = "refused"
+        guest.tried_at = timezone.now()
+        guest.save(update_fields=["status", "tried_at"])
+    return meeting.guests.filter(status="waiting").exists()
+
+
+def _claim(pk):
+    """Take the next request that is due, or this one."""
     now = timezone.now()
-    with transaction.atomic():
-        # A lost response to spaces.create cannot safely be repeated: Google supplies no request id.
-        for stale in MeetJob.objects.select_for_update().filter(
-            status="running", started__lt=now - timedelta(minutes=10)
-        ):
+    for stale in MeetJob.objects.select_for_update().filter(
+        status="running", started__lt=now - timedelta(minutes=10)
+    ):
+        if stale.attempts < MAX_ATTEMPTS:
+            stale.status, stale.error = "queued", "This was interrupted and starts again."
+        else:
+            stale.status, stale.error = "failed", "This job was interrupted too often."
             if stale.kind == "create":
-                stale.status = "uncertain"
-                stale.error = "Worker interrupted. Reconcile Google space manually."
-            elif stale.attempts < MAX_ATTEMPTS:
-                stale.status, stale.error = "queued", "Worker interrupted; import will retry."
-            else:
-                stale.status, stale.error = "failed", "This job was interrupted too often."
-            stale.save()
-            if stale.kind == "create" or (stale.kind == "associate" and stale.status == "failed"):
-                Meeting.objects.filter(pk=stale.meeting_id).update(status=stale.status, error=stale.error)
-        job = (
-            MeetJob.objects.select_for_update(skip_locked=True)
-            .filter(status="queued", next_attempt__lte=now)
-            .order_by("next_attempt")
-            .first()
-        )
-        if not job:
-            return False
+                Meeting.objects.filter(pk=stale.meeting_id).update(status="failed", error=stale.error)
+        stale.save()
+    busy = [
+        row["meeting__account"]
+        for row in MeetJob.objects.filter(kind="create", started__gt=now - timedelta(minutes=1))
+        .values("meeting__account")
+        .annotate(links=Count("pk"))
+        if row["links"] >= LINKS_A_MINUTE
+    ]
+    due = MeetJob.objects.select_for_update(skip_locked=True).filter(status="queued", next_attempt__lte=now)
+    if pk:
+        due = due.filter(pk=pk)
+    if busy:
+        due = due.exclude(kind="create", meeting__in=Meeting.objects.filter(account__in=busy))
+    job = due.order_by("next_attempt").first()
+    if job:
         job.status, job.started, job.attempts = "running", now, job.attempts + 1
         job.save()
-    remote_succeeded = False
+    return job
+
+
+def process_one(pk=None):
+    with transaction.atomic():
+        job = _claim(pk)
+    if not job:
+        return False
     try:
-        access.require(job.actor, capability(job.kind), job.meeting.area)
-        if not job.actor.is_active or not job.meeting.organizer.is_active:
-            raise PermissionDenied("A required account is inactive.")
+        if not job.actor.is_active or not may_ask_google(job.actor, job.meeting, job.kind):
+            raise PermissionDenied("A required permission is missing.")
         result = run_remote(job)
-        remote_succeeded = True
         with transaction.atomic():
             current = MeetJob.objects.select_for_update().get(pk=job.pk)
             if current.status != "running" or current.started != job.started:
                 return True
+            meeting = Meeting.objects.select_for_update().get(pk=job.meeting_id)
             job.actor.refresh_from_db(fields=["is_active"])
-            job.meeting.organizer.refresh_from_db(fields=["is_active"])
-            access.require(job.actor, capability(job.kind), job.meeting.area)
-            if not job.meeting.organizer.is_active:
-                raise PermissionDenied("The organizer account is inactive.")
-            if job.kind in {"create", "associate"}:
-                Meeting.objects.filter(pk=job.meeting_id).update(
-                    space=result[0], join_uri=result[1], status="ready", error=""
-                )
+            if not job.actor.is_active or not may_ask_google(job.actor, meeting, job.kind):
+                raise PermissionDenied("A required permission is missing.")
+            current.status, current.error = "succeeded", ""
+            if job.kind == "create":
+                _use_space(job.actor, meeting, *result)
+            elif job.kind == "entry":
+                if meeting.entry != job.meeting.entry:
+                    current.status, current.next_attempt = "queued", timezone.now()
+                elif meeting.entry == "invited":
+                    _queue_guests(job.actor, meeting)
+            elif job.kind == "guests":
+                if result and meeting.entry == "invited" and not meeting.cancelled_at:
+                    # Not a failure: Google takes only so many in a minute.
+                    current.status, current.attempts = "queued", 0
+                    current.next_attempt = timezone.now() + timedelta(seconds=45)
             elif job.kind == "discover":
                 for name, start, end in result:
                     conference, fresh = Conference.objects.get_or_create(
                         resource=name,
                         defaults={
-                            "meeting": job.meeting,
+                            "meeting": meeting,
                             "starts": start,
                             "ends": end,
                             "status": "available" if end else "active",
@@ -475,41 +738,56 @@ def process_one():
                 Conference.objects.filter(pk=job.conference_id).update(
                     status="imported", imported_at=timezone.now(), starts=start, ends=end
                 )
-            current.status, current.error = "succeeded", ""
             current.save()
     except Exception as error:
-        known = isinstance(error, (google.ProviderError, ValidationError, PermissionDenied))
-        if not known:
-            # Only the kind: the text of an error can hold an address or a name.
-            logger.error("Meeting job failed: %s", type(error).__name__)
-        message = (
-            str(error)
-            if isinstance(error, google.ProviderError)
-            else "This job stopped because of an unexpected problem."
-            if not known
-            else "Meeting configuration or permissions are unavailable. Check access and reconnect."
-        )
-        uncertain = job.kind == "create" and (
-            remote_succeeded or not known or (isinstance(error, google.ProviderError) and error.uncertain)
-        )
-        retry = (
-            (not known or (isinstance(error, google.ProviderError) and error.retryable))
-            and job.kind != "create"
-            and job.attempts < MAX_ATTEMPTS
-        )
-        with transaction.atomic():
-            current = MeetJob.objects.select_for_update().get(pk=job.pk)
-            if current.status != "running" or current.started != job.started:
-                return True
-            current.status = "uncertain" if uncertain else "queued" if retry else "failed"
-            current.error, current.next_attempt = (
-                message[:300],
-                timezone.now() + timedelta(minutes=2**job.attempts),
-            )
-            current.save()
-            if job.kind in {"create", "associate"}:
-                Meeting.objects.filter(pk=job.meeting_id).update(status=current.status, error=message[:300])
+        _failed(job, error)
     return True
+
+
+def _use_space(actor, meeting, space, uri, entry):
+    """Give a meeting the link that Google made, unless staff typed one in while Google was working."""
+    if meeting.creation_mode != "create" or meeting.space:
+        return
+    meeting.space, meeting.join_uri, meeting.status, meeting.error = space, uri, "ready", ""
+    meeting.save(update_fields=["space", "join_uri", "status", "error"])
+    if meeting.cancelled_at:
+        return
+    if entry != ACCESS[meeting.entry]:
+        _queue_entry(actor, meeting)
+    elif meeting.entry == "invited":
+        _queue_guests(actor, meeting)
+
+
+def _queue_guests(actor, meeting):
+    if not MeetJob.objects.filter(meeting=meeting, kind="guests", status="queued").exists():
+        MeetJob.objects.create(meeting=meeting, actor=actor, kind="guests")
+
+
+def _failed(job, error):
+    known = isinstance(error, (google.ProviderError, ValidationError, PermissionDenied))
+    if not known:
+        # Only the kind: the text of an error can hold an address or a name.
+        logger.error("Meeting job failed: %s", type(error).__name__)
+    message = (
+        str(error)
+        if isinstance(error, google.ProviderError)
+        else "This job stopped because of an unexpected problem."
+        if not known
+        else "Whoever asked for this may no longer do it, or Google Meet is not set up."
+    )[:300]
+    # A link that was made but got lost is not used by anybody, so making another one does no harm.
+    retry = (not known or getattr(error, "retryable", False)) and job.attempts < MAX_ATTEMPTS
+    with transaction.atomic():
+        current = MeetJob.objects.select_for_update().get(pk=job.pk)
+        if current.status != "running" or current.started != job.started:
+            return
+        current.status, current.error = "queued" if retry else "failed", message
+        current.next_attempt = timezone.now() + timedelta(minutes=2 ** (job.attempts - 1))
+        current.save()
+        if job.kind == "create":
+            Meeting.objects.filter(pk=job.meeting_id, space="", creation_mode="create").update(
+                status=current.status, error=message
+            )
 
 
 def merge_seconds(intervals):
@@ -586,7 +864,6 @@ def report(user, conference):
     }
 
 
-STAFF = {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"}
 JOBS_SHOWN = 10
 
 
@@ -604,7 +881,7 @@ def listing(user):
         if staff or (meeting.pk in invited if meeting.audience_snapshotted else member(user, meeting)):
             rows.append((meeting, perms, staff))
     managed = [meeting.pk for meeting, _, staff in rows if staff]
-    conferences, jobs, sizes = {}, {}, {}
+    conferences, jobs, sizes, guests = {}, {}, {}, {}
     if managed:
         for row in (
             Conference.objects.filter(meeting__in=managed)
@@ -623,38 +900,65 @@ def listing(user):
             .values_list("meeting_id")
             .annotate(Count("pk"))
         )
-    return [_listed(user, meeting, perms, staff, conferences, jobs, sizes) for meeting, perms, staff in rows]
+        for pk, status, count in (
+            MeetGuest.objects.filter(meeting__in=managed, cohost=False)
+            .values_list("meeting_id", "status")
+            .annotate(Count("pk"))
+        ):
+            guests.setdefault(pk, {})[status] = count
+    found = {"conferences": conferences, "jobs": jobs, "sizes": sizes, "guests": guests}
+    return [
+        _listed(
+            meeting,
+            perms,
+            staff,
+            may_change(user, meeting, perms),
+            not staff or may_join(user, meeting, perms) or meeting.pk in invited,
+            found,
+        )
+        for meeting, perms, staff in rows
+    ]
 
 
-def _listed(user, meeting, perms, staff, conferences, jobs, sizes):
-    changes = not meeting.cancelled_at and not over(meeting) and may_change(user, meeting, perms)
+def _listed(meeting, perms, staff, changes, joins, found):
+    changes = changes and not meeting.cancelled_at and not over(meeting)
+    invited, listed = found["sizes"].get(meeting.pk, 0), found["guests"].get(meeting.pk, {})
     return {
         "id": meeting.pk,
         "title": meeting.title,
         "starts": meeting.starts.isoformat(),
+        "minutes": meeting.minutes,
+        # A student sees one meeting, and nothing about the calls of the others.
+        "group": str(meeting.group) if meeting.group and staff else None,
+        "invited": invited if staff else None,
         "status": meeting.status,
         "area_id": meeting.area_id,
         "audience": meeting.audience_label,
-        "joinable": bool(meeting.join_uri) and not meeting.cancelled_at,
+        "joinable": joins and bool(meeting.join_uri) and not meeting.cancelled_at,
+        # For staff to pass on. A student joins with the button, so that the right account is used.
+        "link": meeting.join_uri if staff and joins and not meeting.cancelled_at else "",
         "cancelled": bool(meeting.cancelled_at),
         "cancel_reason": meeting.cancel_reason,
-        # What staff need to change it: how many people get a message, and the link they typed.
+        # What staff need to change it: the link they typed, or who gets in at the one that Google made.
         "change": {
-            "invited": sizes.get(meeting.pk, 0),
-            "join_uri": meeting.join_uri if meeting.creation_mode == "link" and not meeting.space else None,
+            "join_uri": None if meeting.space else meeting.join_uri,
+            "entry": meeting.entry if meeting.account_id else None,
         }
         if changes
+        else None,
+        "guests": {
+            "added": listed.get("added", 0),
+            "refused": listed.get("refused", 0),
+            "waiting": max(0, invited - listed.get("added", 0) - listed.get("refused", 0)),
+        }
+        if staff and meeting.entry == "invited" and meeting.space
         else None,
         "can_import": "meeting.attendance.import" in perms
         and bool(meeting.space)
         and not meeting.cancelled_at
         and google.configured(),
         "can_read": "meeting.attendance.read" in perms,
-        "can_associate": "meeting.manage" in perms
-        and not meeting.space
-        and not meeting.cancelled_at
-        and google.configured(),
         "error": meeting.error if staff else "",
-        "conferences": conferences.get(meeting.pk, []) if staff else [],
-        "jobs": jobs.get(meeting.pk, [])[:JOBS_SHOWN] if staff else [],
+        "conferences": found["conferences"].get(meeting.pk, []) if staff else [],
+        "jobs": found["jobs"].get(meeting.pk, [])[:JOBS_SHOWN] if staff else [],
     }

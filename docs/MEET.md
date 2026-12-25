@@ -1,63 +1,89 @@
-# Google Meet connector
+# Google Meet
 
-Google hosts the calls. The portal stores private join links and imports connection metadata. It does not carry video/audio, create Calendar events or store recordings.
+Google hosts the calls. Campus makes the links, keeps them private and imports who was connected. It carries no video or audio, creates no Calendar events and stores no recordings.
 
-The implementation has been exercised with PostgreSQL and a loopback HTTP provider fixture. A real Google account, Workspace consent and API access have **not** been verified. Keep that distinction when demonstrating or deploying it.
+One Google account of the college makes the links of all meetings. Staff create a meeting in Campus and never see Google. Without a connected account, staff paste links of their own.
 
-## Configure organizer access
+**What has been checked.** The flow on this page was tested on PostgreSQL with a stand-in for Google. An earlier version was tried once with a real account: making a link, joining, and importing attendance twice. The following still has to be tried with real Google:
 
-1. Enable the Google Meet REST API in a college-controlled Google Cloud project. Configure a web application OAuth client and the consent audience/test users appropriate to the college. Meet readonly access may require Google verification or Workspace administrator approval.
-2. Set `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET` and `MEET_REDIRECT_URI` in private environment configuration. The callback must be exactly `/api/google/callback` on the portal's origin. Register the identical complete URI with Google. Production requires HTTPS. `DEBUG=1` permits loopback HTTP for local development.
-3. Generate a Fernet key with `.venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and put it in private `MEET_TOKEN_KEY` configuration. Keep it out of Git and logs. Preserve it with separately protected backups; losing it makes existing credentials unreadable.
-4. Set `MEET_ALLOWED_DOMAIN` to the college Workspace hosted domain if required. The server validates Google's `hd` response, not just an email suffix. Restart Django after configuration changes.
-5. Open **Meetings → Google account → Connect as organizer** as a user with scoped `meeting.create` or `meeting.manage` permission. The selected Google account must have a verified email matching that portal account. Grant the requested access. Connection does not grant portal permissions.
+- an invited address from another domain joins without asking, and one that is not invited has to ask;
+- staff who press **Join** have the controls of a co-host;
+- two calls of the same account run at the same time.
 
-The organizer requests `openid`, `email`, `meetings.space.created` and `meetings.space.readonly`. Readonly supports associating externally created spaces and their conference metadata. Student **Connect my Google account** requests only `openid` and `email`; it establishes an identity mapping, not SSO. No Drive, Calendar, recording or media scope is requested.
+## Connect the account
 
-OAuth state is one-use, expires after ten minutes and is bound to the same signed-in Django session and user. PKCE protects the authorization-code exchange. Organizer tokens are encrypted at rest. Token refresh locks that organizer's row to avoid concurrent refresh overwrites. The UI never receives tokens. **Stop being organizer** asks Google to revoke the grant before removing local credentials. Identity and imported attendance remain stored. Changing an already bound identity requires a separately reviewed operational correction; there is no self-service identity reassignment.
+1. In a Google Cloud project of the college, enable the Google Meet REST API and create an OAuth client of the type "Web application". Set the app's publishing status to "In production". In "Testing", only the test users listed there can connect ("Access blocked", error 403), and Google ends the connection after seven days. "Internal" shuts out students whose accounts are in another domain. Google may show a page that says the app is not verified.
+2. Set `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET` and `MEET_REDIRECT_URI` in the private configuration. The callback is `/api/google/callback` on the portal's address, and Google must have exactly the same address. It has to be HTTPS; `DEBUG=1` also allows HTTP on this computer.
+3. Make a key with `.venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and set it as `MEET_TOKEN_KEY`. Keep it out of Git and logs, and back it up apart from the database. Without it the stored permission cannot be read, and the account has to be connected again.
+4. Restart Django. As someone with the college-wide permission **Connect the Google account for meetings**, open **Meetings → Google account for meetings** and press **Connect a Google account**. Choose the account that should own the calls. It does not have to belong to anybody in Campus, and `MEET_ALLOWED_DOMAIN` does not apply to it.
+5. Set **People in one call**. Google does not tell Campus which plan an account has.
 
-## Create and share meetings
+| Google plan | People in one call |
+| --- | --- |
+| Personal, Business Starter, Education Fundamentals | 100 |
+| Business Standard | 150 |
+| Business Plus, Enterprise Standard | 500 |
+| Enterprise Plus, Education Plus | 1,000, of whom those after the first 500 can only watch |
 
-Choose the audience, title, start time and source:
+Google changes its plans, so check yours. A personal account also ends group calls after 60 minutes.
 
-- **Share an existing link** works without Google API configuration. It does not imply API access or attendance tracking.
-- **Create a new Google space** saves the meeting and queues a worker job using the connected organizer's grant.
-- **Associate and verify an existing space** requires both creation and management permission. Google verifies access before the portal stores the canonical space identifier.
+**Use another account** makes the links of new meetings with the other one. The earlier account stays connected, so that attendance of its meetings can still be imported. **Remove** asks Google to end the permission and then forgets it; links that were already made keep working.
 
-New meetings capture the selected current student audience at save time. Later transfers do not rewrite that audience. Records created before this phase keep their previous dynamic-scope behavior. Meeting creators must review the intended audience before saving. Meeting notices do not automatically publish an announcement or send an invitation; announcements remain a separate content flow.
+Campus asks this account only for `openid`, `email` and `meetings.space.created`: the calls that Campus itself made, and nothing else in the account. Students who connect their own account for attendance are asked only for `openid` and `email`; `MEET_ALLOWED_DOMAIN` can limit that to one Workspace domain. OAuth state works once, for ten minutes, in the same session and for the same person, and PKCE protects the exchange. Tokens are encrypted and never reach the browser.
 
-Run the worker regularly using a scheduler or supervised process:
+## Create a meeting
 
-```sh
-./scripts/manage process_meet_jobs --limit 20
-```
+Staff with **Create meetings** enter a title, who it is for, a start and who can join. The students are captured when the meeting is saved, and later moves between batches do not change them.
 
-The command processes due jobs once and exits; it is not a persistent daemon. The Meetings page shows the recorded job status and updates by itself while a job is waiting or running. Queued is not completed. A job that breaks or is interrupted five times ends as failed. No join URL is available for a newly created space until Google returns one. API joins validate the session and captured audience or `meeting.manage` permission. The join action navigates to Google. Use Google's admission controls too, since copied links can bypass the portal.
+- **Anyone with the link** is Google's `OPEN`. A link that somebody passes on works for everybody.
+- **Only invited students** is Google's `RESTRICTED`. Campus puts the college email address of each invited student on the call's guest list. That sends those addresses to Google. Everybody else has to ask, and staff in the call let them in.
 
-Google space creation does not provide the request identifier needed for a safe automatic repeat after a lost response. An uncertain creation is therefore not automatically retried. Reconcile it in the organizer's Google account, then use **Check and use this link** on that existing portal meeting. Do not create another meeting merely to clear an error. That action can also enable API imports for an ordinary shared link. A verified space cannot be reassigned through this action.
+Campus asks Google for the link while the person waits, for up to four seconds. If Google does not answer, the minute job goes on with it: up to five attempts, each after a longer pause. A meeting without a link then says **No link yet** and offers **Try again** to whoever may change it, who can also enter a link of their own.
+
+Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others.
+
+## Large meetings
+
+A meeting with more students than one call takes is divided. Staff see the calls before anything is sent.
+
+| Choice | Calls |
+| --- | --- |
+| As many batches as fit | Whole batches together, up to the limit. This is selected. |
+| One batch, One lab group | One call for each |
+| Everyone | One call. The page says about how many cannot join. |
+
+A batch is never cut in half. One that is above the limit alone is divided into its lab groups, and its students without a lab group go into the smallest call. If a call is still too large, the page marks it. A call may invite as many students as the limit, on the assumption that not everybody comes; staff in the call count too.
+
+The calls follow one another, so that one person can be in each, or start at the same time. All of them have to end on the same day. The server works the calls out again when the meeting is created, and saves all of them or none.
+
+Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant.
+
+## Who can join
+
+An invited student, whoever created the meeting, and staff with **Join meetings** or **Manage meetings** for those students. When staff press **Join**, Campus adds the email address of their Campus account as a co-host at Google, so that they do not have to ask and can let others in. They have to be signed in to Google with that address. If Google refuses, they still get the link.
 
 ## Import attendance
 
-1. After a call, open the meeting and choose **Find calls**. Run the worker; the page updates by itself.
-2. Select the exact conference by its start/end times. A reusable space can have multiple calls. Active conferences cannot be imported.
-3. Choose **Import** and run the worker. Open **See attendance** with scoped `meeting.attendance.read` permission. Import permission alone does not grant report reading, and vice versa.
+Only for links that Campus made.
 
-Discovery and imports fetch every page. An import checks that the exact conference belongs to that space and has ended. All sessions are fetched and validated before one database transaction replaces the preceding completed import. Partial failures leave the preceding result intact. Session resource names are unique; reimports replace the same conference's sessions rather than doubling them.
+1. After a call, open the meeting and press **Find calls**.
+2. Choose the call by its start and end. One link can have several. A call that is still going on cannot be imported.
+3. Press **Import**, then **See attendance**. Importing and reading are separate permissions.
 
-Transient discovery/import failures retry up to five attempts with exponential minute delays. Permanent authorization/configuration failures remain visible. Use **Find calls** or **Import again** after correcting the problem to queue a new attempt. A worker interruption older than ten minutes requeues a read job; interrupted creation becomes uncertain. Simultaneous workers claim jobs with PostgreSQL row locks. API operation UUIDs make identical retries safe and reject conflicting reuse.
+The minute job does the work and the page updates by itself. An import reads every page from Google and checks that the call belongs to the link and has ended, then replaces the earlier import in one transaction. A failure leaves the earlier one as it was, and importing twice does not double anything.
 
-Verified Google subjects match portal identities established through OAuth. Display names never establish identity. Anonymous, phone and unlinked signed-in participants remain unmatched. Reports merge overlapping intervals across devices and rejoins before calculating duration. An unmatched audience account is not automatically absent; duration is evidence of connection, not attention. A failed or missing import is unavailable attendance, not a zero-attendance result. Matching reflects the currently verified identity mapping; correcting a mapping requires review of historical reports.
+Attendance finds a person by the Google account they connected under **Meetings → Get your attendance counted**, never by a display name. Guests, phones and accounts that nobody connected stay unmatched. Time on several devices is merged. A student who is missing from the report was not always absent, and being connected does not prove attention. A missing import is not an attendance of zero.
 
-[Google retains conference records for 30 days after the conference ends](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords). Import promptly and set the college's retention policy for locally stored private records. The portal does not run automatic post-call discovery yet; staff must queue it and operate the worker. Use one portal meeting per Google space; a conference cannot be attached to two different portal meetings.
+[Google keeps its records for 30 days after the call](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords). Decide how long the college keeps what was imported.
 
-## Operate and verify
+## Operate
 
-- Schedule the worker, monitor failed/uncertain jobs and keep encrypted database backups plus the encryption key protected separately. No new third-party Python package was added; existing locked HTTPX and cryptography dependencies are used.
-- For key rotation, put a new key first in the comma-separated `MEET_TOKEN_KEY` list while retaining older keys. New or refreshed credentials use the first key. Retain older keys until all existing ciphertext has been re-encrypted or organizers have reconnected; adding a key alone does not rewrite every record.
-- Redact callback query strings in reverse-proxy, load-balancer, APM and access logs. Django's `django.server` filter redacts callback codes/state, but it cannot configure infrastructure outside Django. Do not log HTTP bodies or Authorization headers. Production must use `DEBUG=0`.
-- Record college consent, attendance retention and access policies before enabling real accounts. The portal does not infer attendance-based academic outcomes.
-- Test with a real organizer, a student with a verified identity, an unmatched guest, a rejoin and two simultaneous devices. Exercise two conference records, repeated imports, denied/revoked scopes and refresh expiry. Confirm the public cannot obtain join details or attendance. No such real-account test has been claimed here.
+- `scripts/dev` does not run the minute job. Run `./scripts/manage process_meet_jobs` there. In production the `jobs` service does it every minute.
+- When Google ends the permission, the account line on Meetings opens by itself and offers **Connect again**. Until then staff can paste links.
+- To replace the key, put the new one first in the comma-separated `MEET_TOKEN_KEY` and keep the old one until the account was connected again or its token was renewed.
+- Remove the query string of the callback from the logs of proxies and monitoring. Django does this for its own log, and the supplied gateway writes no access log. Do not log request bodies or `Authorization` headers.
+- Record the college's consent, retention and access rules before using attendance of real students.
 
 ## References
 
-Implementation follows Google's [web-server OAuth flow](https://developers.google.com/identity/protocols/oauth2/web-server), [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [Meet scopes](https://developers.google.com/workspace/meet/api/guides/authenticate-authorize), [space creation](https://developers.google.com/workspace/meet/api/reference/rest/v2/spaces/create), [conference discovery](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords/list) and [participants/session guide](https://developers.google.com/workspace/meet/api/guides/participants). API access remains subject to Google terms and the college's configuration. The implementation uses the documented protocol; it does not copy an upstream application or introduce a hosted service subscription.
+[OAuth for web servers](https://developers.google.com/identity/protocols/oauth2/web-server), [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [Meet scopes](https://developers.google.com/workspace/meet/api/guides/authenticate-authorize), [spaces](https://developers.google.com/workspace/meet/api/reference/rest/v2/spaces), [space members](https://developers.google.com/workspace/meet/api/reference/rest/v2/spaces.members), [usage limits](https://developers.google.com/workspace/meet/api/guides/limits), [conference records](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords/list) and [participants](https://developers.google.com/workspace/meet/api/guides/participants).

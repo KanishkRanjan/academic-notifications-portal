@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { z } from "zod";
-import { ArrowLeft, ChevronRight, Clock, Plus } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock, Copy, Plus } from "lucide-react";
 import { api, capital, okSchema, type Session } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
@@ -24,6 +24,7 @@ import {
   attendanceSchema,
   googleStatusSchema,
   meetingsSchema,
+  shortAudience,
   type GoogleStatus,
   type Meeting,
 } from "../lib/meetings";
@@ -36,7 +37,7 @@ import {
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
-import { AudiencePicker } from "./audience-picker";
+import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
   FormDialog,
@@ -49,14 +50,13 @@ import { PageDrawing } from "./signed-out";
 
 const MEETING_STATUS: Record<string, string> = {
   unavailable: "Link not ready",
-  queued: "Being created",
-  running: "Being created",
-  uncertain: "Needs checking",
-  failed: "Could not be created",
+  queued: "Link is being made",
+  failed: "No link yet",
 };
 const JOB_KIND: Record<string, string> = {
-  create: "Create the meeting",
-  associate: "Check the link",
+  create: "Make the link",
+  entry: "Set who can join",
+  guests: "Add the students",
   discover: "Find calls",
   import: "Import attendance",
 };
@@ -65,11 +65,9 @@ const JOB_STATUS: Record<string, string> = {
   running: "Running",
   succeeded: "Done",
   failed: "Failed",
-  uncertain: "Needs checking",
 };
 export const MEETING_TILE = "#e0eeff";
 const MINUTE = 60_000;
-type Mode = "link" | "create" | "associate";
 type Conference = Meeting["conferences"][number];
 /** Runs a request with the page busy, and shows what went wrong. */
 type Act = (work: () => Promise<string | void>) => Promise<void>;
@@ -90,7 +88,8 @@ const part = (value: string, options: Intl.DateTimeFormatOptions) =>
 const looksAfter = (meeting: Meeting) =>
   meeting.can_import ||
   meeting.can_read ||
-  meeting.can_associate ||
+  !!meeting.link ||
+  !!meeting.change ||
   !!meeting.error ||
   meeting.jobs.length > 0;
 /** Why nobody can join yet. Only the people who look after the meeting can do something about it. */
@@ -110,12 +109,36 @@ const toImport = (meeting: Meeting) =>
 const working = (meeting: Meeting) =>
   meeting.jobs.some(({ status }) => ["queued", "running"].includes(status));
 
+/** A meeting in the list. A divided one is a single entry, shown as the call that matters now. */
+export type Listed = Meeting & { calls: Meeting[] };
+
+/** When a call is over: after its length, or an hour for a meeting without one. */
+const endOf = (meeting: Meeting) =>
+  at(meeting) + (meeting.minutes ?? 60) * MINUTE;
+const goingOn = (meeting: Meeting, now: number) =>
+  !meeting.cancelled && at(meeting) <= now && now < endOf(meeting);
+
+/** The calls of one divided meeting together, by time. */
+export function together(meetings: Meeting[], now: number): Listed[] {
+  const groups = new Map<string, Meeting[]>();
+  for (const meeting of meetings) {
+    const key = meeting.group ?? String(meeting.id);
+    groups.set(key, [...(groups.get(key) ?? []), meeting]);
+  }
+  return [...groups.values()].map((found) => {
+    const calls = found.sort((a, b) => at(a) - at(b) || a.id - b.id);
+    const on = calls.filter(({ cancelled }) => !cancelled);
+    const shown = on.find((call) => endOf(call) > now) ?? on.at(-1) ?? calls[0];
+    return { ...shown, calls };
+  });
+}
+
 /**
  * The one meeting to show large, the ones after it, and the earlier ones, newest first. Meetings
  * have no end time, so today's last started one stays first until another is about to begin or has
  * waited an hour, and otherwise until the end of its day.
  */
-export function arrange(meetings: Meeting[], now: number) {
+export function arrange(meetings: Listed[], now: number) {
   const sorted = meetings.filter(listed).sort((a, b) => at(a) - at(b));
   const on = sorted.filter((meeting) => !meeting.cancelled);
   const ahead = on.filter((meeting) => at(meeting) > now);
@@ -166,11 +189,22 @@ function distance(meeting: Meeting, now: number) {
   return days === 1 ? "Tomorrow" : `In ${days} days`;
 }
 
+/** "17:30", or "17:30 to 17:45" for a call with a length. */
+const clock = (meeting: Meeting) =>
+  clockLabel(meeting.starts) +
+  (meeting.minutes
+    ? ` to ${clockLabel(new Date(endOf(meeting)).toISOString())}`
+    : "");
+
 /** "17:30" today, or "Fri, 25 Dec, 15:30". */
 const when = (meeting: Meeting) =>
   isToday(meeting)
-    ? clockLabel(meeting.starts)
-    : `${part(meeting.starts, { weekday: "short" })}, ${moment(meeting.starts)}`;
+    ? clock(meeting)
+    : `${part(meeting.starts, { weekday: "short" })}, ${part(meeting.starts, { day: "numeric", month: "short" })}, ${clock(meeting)}`;
+
+/** Who it is for, or how many calls there are. */
+const forWhom = ({ calls, audience }: Listed) =>
+  calls.length > 1 ? plural(calls.length, "call") : shortAudience(audience);
 
 function When({ meeting, day }: { meeting: Meeting; day?: boolean }) {
   return (
@@ -211,7 +245,7 @@ function Fold({
   );
 }
 
-function MeetingRow({ meeting }: { meeting: Meeting }) {
+function MeetingRow({ meeting }: { meeting: Listed }) {
   const year = part(meeting.starts, { year: "numeric" });
   return (
     <article className={`meeting-row${meeting.cancelled ? " is-off" : ""}`}>
@@ -229,7 +263,7 @@ function MeetingRow({ meeting }: { meeting: Meeting }) {
         >
           {meeting.title}
         </a>
-        <p>{meeting.audience}</p>
+        <p>{forWhom(meeting)}</p>
         {at(meeting) > Date.now() &&
           !meeting.joinable &&
           !meeting.cancelled && (
@@ -237,7 +271,7 @@ function MeetingRow({ meeting }: { meeting: Meeting }) {
               <LinkState meeting={meeting} />
             </p>
           )}
-        {toImport(meeting) && <p>Attendance ready to import</p>}
+        {meeting.calls.some(toImport) && <p>Attendance ready to import</p>}
       </div>
       <time className="meeting-time" dateTime={meeting.starts}>
         <span className="visually-hidden">
@@ -264,6 +298,7 @@ function MeetingRow({ meeting }: { meeting: Meeting }) {
 /** The next meeting large, the others by date, and the earlier ones and the Google account folded. */
 function MeetingList({
   meetings,
+  student,
   connection,
   returned,
   busy,
@@ -272,6 +307,8 @@ function MeetingList({
   reload,
 }: {
   meetings: Meeting[];
+  /** Attendance is counted for students only, so nobody else is asked to connect an account for it. */
+  student: boolean;
   connection: GoogleStatus;
   /** What Google answered, when the person just came back from there. */
   returned: string | null;
@@ -281,14 +318,13 @@ function MeetingList({
   reload: () => Promise<void>;
 }) {
   const now = useNow();
-  const { first, rest, earlier } = arrange(meetings, now);
+  const own = student && connection.configured;
+  const { first, rest, earlier } = arrange(together(meetings, now), now);
   const coming = usePage(rest, "coming");
   const past = usePage(earlier, "earlier");
   const today = first && isToday(first);
   const joins = first?.joinable && today;
-  const waiting = earlier.filter(toImport).length;
-  const staff = connection.can_organize || connection.organizer_connected;
-  const account = connection.configured || staff;
+  const waiting = earlier.filter(({ calls }) => calls.some(toImport)).length;
   return (
     <div className="first-list">
       {first ? (
@@ -303,7 +339,7 @@ function MeetingList({
           title={first.title}
           facts={
             <>
-              <span>{first.audience}</span>
+              <span>{forWhom(first)}</span>
               <When meeting={first} />
               <LinkState meeting={first} />
               {joins && looksAfter(first) && (
@@ -314,7 +350,9 @@ function MeetingList({
                     plainClick(event, () => openItem(hrefOf(first)))
                   }
                 >
-                  Attendance and link
+                  {first.calls.length > 1
+                    ? "See all calls"
+                    : "Details and link"}
                 </a>
               )}
             </>
@@ -345,7 +383,7 @@ function MeetingList({
           {coming.more}
         </section>
       )}
-      {(earlier.length > 0 || account) && (
+      {(earlier.length > 0 || own || connection.accounts) && (
         <div className="folds">
           {earlier.length > 0 && (
             <Fold
@@ -363,10 +401,18 @@ function MeetingList({
               {past.more}
             </Fold>
           )}
-          {account && (
-            <GoogleAccount
+          {own && (
+            <OwnAccount
               connection={connection}
-              staff={staff}
+              open={!!returned}
+              busy={busy}
+              act={act}
+            />
+          )}
+          {connection.accounts && (
+            <MeetingAccount
+              accounts={connection.accounts}
+              configured={connection.configured}
               open={!!returned}
               busy={busy}
               act={act}
@@ -379,108 +425,203 @@ function MeetingList({
   );
 }
 
-function GoogleAccount({
-  connection,
-  staff,
+const connect = (act: Act, purpose: "identity" | "host") =>
+  void act(async () => {
+    const result = await api("google/connect", z.object({ url: z.url() }), {
+      purpose,
+    });
+    window.location.assign(result.url);
+  });
+
+/** A person's own Google account, by which the attendance finds them. */
+function OwnAccount({
+  connection: { identity_connected },
   open,
   busy,
   act,
-  reload,
 }: {
   connection: GoogleStatus;
-  staff: boolean;
   open: boolean;
   busy: boolean;
   act: Act;
-  reload: () => Promise<void>;
 }) {
-  const { configured, identity_connected, organizer_connected } = connection;
-  const connect = (purpose: "identity" | "organizer") =>
-    act(async () => {
-      const result = await api("google/connect", z.object({ url: z.url() }), {
-        purpose,
-      });
-      window.location.assign(result.url);
-    });
   return (
     <Fold
       title={
-        staff || identity_connected
-          ? "Google account"
+        identity_connected
+          ? "Your Google account"
           : "Get your attendance counted"
       }
       detail={
-        !configured
-          ? "Google is not set up on this portal"
-          : organizer_connected
-            ? "Connected as organizer"
-            : identity_connected
-              ? "Connected"
-              : staff
-                ? "Not connected"
-                : "Connect your college Google account once"
+        identity_connected
+          ? "Connected"
+          : "Connect your college Google account once"
       }
       open={open}
     >
       <p>
-        {!configured
-          ? "You can still share existing Meet links, but not create meetings or import attendance."
-          : identity_connected
-            ? "Your attendance can be matched to your college Google account."
-            : "Connect your college Google account so that your attendance can be matched to you. Google asks for your permission first."}
+        {identity_connected
+          ? "Your attendance can be matched to your college Google account."
+          : "Connect your college Google account so that your attendance can be matched to you. Google asks for your permission first."}
       </p>
-      {configured && connection.can_organize && (
-        <p>
-          Connecting as organizer also lets the portal create meetings and
-          import attendance through your Google account.
-        </p>
-      )}
-      {configured && (
+      {!identity_connected && (
         <div className="meeting-actions">
-          {!identity_connected && (
-            <button
-              type="button"
-              className={`button${staff ? "" : " primary"}`}
-              disabled={busy}
-              onClick={() => void connect("identity")}
-            >
-              Connect my Google account
-            </button>
-          )}
-          {connection.can_organize && (
-            <button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() => void connect("organizer")}
-            >
-              {organizer_connected
-                ? "Reconnect as organizer"
-                : "Connect as organizer"}
-            </button>
-          )}
-          {organizer_connected && (
-            <button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  await api("google/disconnect", okSchema, {});
-                  await reload();
-                  return "The portal can no longer use your account as organizer. Your own connection and imported attendance are kept.";
-                })
-              }
-            >
-              Stop being organizer
-            </button>
-          )}
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => connect(act, "identity")}
+          >
+            Connect my Google account
+          </button>
         </div>
       )}
       <p className="muted small">
         This is used only to match your attendance. It does not sign you in or
         change what you may do here.
       </p>
+    </Fold>
+  );
+}
+
+/** The one Google account that makes the links of all meetings, for whoever may connect it. */
+function MeetingAccount({
+  accounts,
+  configured,
+  open,
+  busy,
+  act,
+  reload,
+}: {
+  accounts: NonNullable<GoogleStatus["accounts"]>;
+  configured: boolean;
+  open: boolean;
+  busy: boolean;
+  act: Act;
+  reload: () => Promise<void>;
+}) {
+  const current = accounts.find((account) => account.current);
+  const [removing, setRemoving] = useState<(typeof accounts)[number] | null>(
+    null,
+  );
+  return (
+    <Fold
+      title="Google account for meetings"
+      detail={
+        !configured
+          ? "Google is not set up on this portal"
+          : !current
+            ? "Not connected, so staff paste their own links"
+            : current.working
+              ? current.email
+              : "Google ended the connection"
+      }
+      open={open || (!!current && !current.working)}
+    >
+      <p>
+        {configured
+          ? "Campus makes the Google Meet links of all meetings with this account. Staff do not need to connect anything."
+          : "Whoever runs the server has to enter the Google settings first. Until then, staff paste their own Meet links."}
+      </p>
+      {current && (
+        <form
+          key={current.id}
+          className="account-limit"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const capacity = Number(
+              new FormData(event.currentTarget).get("capacity"),
+            );
+            void act(async () => {
+              await api("google/capacity", okSchema, {
+                account: current.id,
+                capacity,
+              });
+              await reload();
+              return `One call now takes ${capacity} people.`;
+            });
+          }}
+        >
+          <label className="field">
+            People in one call
+            <input
+              name="capacity"
+              type="number"
+              min={2}
+              max={1000}
+              required
+              defaultValue={current.capacity}
+            />
+          </label>
+          <button className="button" disabled={busy}>
+            Save
+          </button>
+          <p className="muted small">
+            This depends on the Google plan: 100 for a personal account, more
+            for most paid ones. Larger meetings are divided into several calls.
+          </p>
+        </form>
+      )}
+      {configured && (
+        <div className="meeting-actions">
+          <button
+            type="button"
+            className={`button${current?.working ? "" : " primary"}`}
+            disabled={busy}
+            onClick={() => connect(act, "host")}
+          >
+            {!current
+              ? "Connect a Google account"
+              : current.working
+                ? "Use another account"
+                : "Connect again"}
+          </button>
+          {current && (
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => setRemoving(current)}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      )}
+      {accounts
+        .filter((account) => !account.current)
+        .map((account) => (
+          <p key={account.id} className="small">
+            {account.email} made earlier meetings and is still used for their
+            attendance.{" "}
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => setRemoving(account)}
+            >
+              Remove
+            </button>
+          </p>
+        ))}
+      {removing && (
+        <FormDialog
+          title="Remove this Google account?"
+          confirm="Remove account"
+          danger
+          close={() => setRemoving(null)}
+          save={async () => {
+            await api("google/disconnect", okSchema, { account: removing.id });
+            await reload();
+          }}
+        >
+          <p className="muted">
+            {removing.current && "Campus can no longer make Meet links. "}
+            Links that {removing.email} made still work, but their attendance
+            can no longer be imported.
+          </p>
+        </FormDialog>
+      )}
     </Fold>
   );
 }
@@ -572,13 +713,11 @@ function Attendance({ conference }: { conference: Conference }) {
 /** What staff do with one meeting: its calls and their attendance, and its link. */
 function StaffTools({
   meeting,
-  connection,
   busy,
   act,
   reload,
 }: {
   meeting: Meeting;
-  connection: GoogleStatus;
   busy: boolean;
   act: Act;
   reload: () => Promise<void>;
@@ -586,8 +725,8 @@ function StaffTools({
   const [shown, setShown] = useState<number | null>(null);
   const pending = working(meeting);
   const ask = (
-    kind: "discover" | "import" | "associate",
-    more: { conference_id?: number; join_uri?: string } = {},
+    kind: "create" | "guests" | "discover" | "import",
+    more: { conference_id?: number } = {},
   ) =>
     act(async () => {
       await api(`meetings/${meeting.id}/jobs`, z.object({ id: z.string() }), {
@@ -600,140 +739,279 @@ function StaffTools({
   const calls = [...meeting.conferences].sort(
     (a, b) => Date.parse(b.starts ?? "") - Date.parse(a.starts ?? ""),
   );
+  const { guests, change } = meeting;
+  // With several calls on the page, say which one this is about.
+  const ofCall = meeting.group && ` of the ${clockLabel(meeting.starts)} call`;
+  const again = (kind: "create" | "guests") =>
+    change &&
+    !pending && (
+      <button
+        type="button"
+        className="button"
+        disabled={busy}
+        onClick={() => void ask(kind)}
+      >
+        Try again
+      </button>
+    );
   return (
     <>
-      <section>
-        <div className="meeting-heading">
-          <h2>Attendance</h2>
-          {meeting.can_import && (
-            <button
-              type="button"
-              className="button"
-              disabled={busy || pending}
-              onClick={() => void ask("discover")}
-            >
-              Find calls
-            </button>
-          )}
-        </div>
-        {pending && (
-          <p role="status" className="muted small">
-            Waiting for Google. This page updates by itself.
-          </p>
-        )}
-        {meeting.error && <p className="notice">{meeting.error}</p>}
-        {!calls.length && !pending && (
-          <p className="muted small">
-            {meeting.can_import
-              ? "No calls yet. After the call ends, press Find calls."
-              : !connection.configured
-                ? "Google is not set up on this portal, so attendance cannot be imported."
-                : meeting.can_associate
-                  ? "Check the Google Meet link below first. Then attendance can be imported."
-                  : "No attendance has been imported yet."}
-          </p>
-        )}
-        {calls.map((call) => (
-          <div key={call.id} className="meeting-call">
-            <p>
-              <strong>
-                {call.starts ? `Call on ${moment(call.starts)}` : call.resource}
-              </strong>
-              <small>
-                {!call.ends
-                  ? "Still going on"
-                  : call.imported_at
-                    ? "Attendance imported"
-                    : "Ended, attendance not imported yet"}
-              </small>
-            </p>
-            <div>
-              {meeting.can_import && call.ends && (
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy || pending}
-                  onClick={() => void ask("import", { conference_id: call.id })}
-                >
-                  {call.imported_at ? "Import again" : "Import"}
-                </button>
-              )}
-              {meeting.can_read && call.imported_at && (
-                <button
-                  type="button"
-                  className="button"
-                  aria-expanded={shown === call.id}
-                  onClick={() => setShown(shown === call.id ? null : call.id)}
-                >
-                  {shown === call.id ? "Hide attendance" : "See attendance"}
-                </button>
-              )}
+      {!meeting.cancelled && (
+        <section>
+          <h2>Link{ofCall}</h2>
+          {meeting.link ? (
+            <CopyLink link={meeting.link} />
+          ) : (
+            <div className="meeting-call">
+              <p>
+                {meeting.status === "failed"
+                  ? "Google could not make the link."
+                  : "Google is making the link. This page updates by itself."}
+                {meeting.error && <small>{meeting.error}</small>}
+              </p>
+              {meeting.status === "failed" && again("create")}
             </div>
-            {shown === call.id && <Attendance conference={call} />}
-          </div>
-        ))}
-      </section>
-      {(meeting.can_associate || meeting.jobs.length > 0) && (
-        <div className="folds">
-          {meeting.can_associate && (
-            <Fold
-              title="Check the Google Meet link"
-              detail="Needed before attendance can be imported"
-            >
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const link = new FormData(event.currentTarget).get("link");
-                  if (typeof link === "string")
-                    void ask("associate", { join_uri: link });
-                }}
+          )}
+          {guests && (
+            <div className="meeting-call">
+              <p>
+                {guests.waiting
+                  ? `${guests.added} of ${plural(guests.added + guests.refused + guests.waiting, "student")} can join without asking. The others follow, about 80 each minute.`
+                  : `${plural(guests.added, "student")} can join without asking.`}
+                {guests.refused > 0 && (
+                  <small>
+                    Google did not take{" "}
+                    {plural(guests.refused, "address", "addresses")}. These
+                    students have to ask in the call.
+                  </small>
+                )}
+              </p>
+              {(guests.refused > 0 || guests.waiting > 0) && again("guests")}
+            </div>
+          )}
+        </section>
+      )}
+      {(meeting.can_import || meeting.can_read) && (
+        <section>
+          <div className="meeting-heading">
+            <h2>Attendance{ofCall}</h2>
+            {meeting.can_import && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy || pending}
+                onClick={() => void ask("discover")}
               >
-                <label className="field">
-                  Google Meet link
-                  <input
-                    name="link"
-                    type="url"
-                    placeholder="https://meet.google.com/abc-defg-hij"
-                    required
-                  />
-                </label>
-                <p className="muted small">
-                  The organizer&apos;s Google account must have access to it.
-                </p>
-                <button className="button" disabled={busy || pending}>
-                  Check and use this link
-                </button>
-              </form>
-            </Fold>
+                Find calls
+              </button>
+            )}
+          </div>
+          {pending && (
+            <p role="status" className="muted small">
+              Waiting for Google. This page updates by itself.
+            </p>
           )}
-          {meeting.jobs.length > 0 && (
-            <Fold title="Requests to Google">
-              {meeting.jobs.map((job) => (
-                <p key={job.id} className="small">
-                  {JOB_KIND[job.kind] ?? capital(job.kind)}:{" "}
-                  {(
-                    JOB_STATUS[job.status] ?? capital(job.status)
-                  ).toLowerCase()}
-                  , {plural(job.attempts, "attempt")}
-                  {job.error && `. ${job.error}`}
-                </p>
-              ))}
-            </Fold>
+          {!calls.length && !pending && (
+            <p className="muted small">
+              {meeting.can_import
+                ? "No calls yet. After the call ends, press Find calls."
+                : meeting.link && meeting.change?.join_uri
+                  ? "Attendance can be imported only for links that Campus made."
+                  : "No attendance has been imported yet."}
+            </p>
           )}
+          {calls.map((call) => (
+            <div key={call.id} className="meeting-call">
+              <p>
+                <strong>
+                  {call.starts
+                    ? `Call on ${moment(call.starts)}`
+                    : call.resource}
+                </strong>
+                <small>
+                  {!call.ends
+                    ? "Still going on"
+                    : call.imported_at
+                      ? "Attendance imported"
+                      : "Ended, attendance not imported yet"}
+                </small>
+              </p>
+              <div>
+                {meeting.can_import && call.ends && (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy || pending}
+                    onClick={() =>
+                      void ask("import", { conference_id: call.id })
+                    }
+                  >
+                    {call.imported_at ? "Import again" : "Import"}
+                  </button>
+                )}
+                {meeting.can_read && call.imported_at && (
+                  <button
+                    type="button"
+                    className="button"
+                    aria-expanded={shown === call.id}
+                    onClick={() => setShown(shown === call.id ? null : call.id)}
+                  >
+                    {shown === call.id ? "Hide attendance" : "See attendance"}
+                  </button>
+                )}
+              </div>
+              {shown === call.id && <Attendance conference={call} />}
+            </div>
+          ))}
+        </section>
+      )}
+      {meeting.jobs.length > 0 && (
+        <div className="folds">
+          <Fold title="Requests to Google">
+            {meeting.jobs.map((job) => (
+              <p key={job.id} className="small">
+                {JOB_KIND[job.kind] ?? capital(job.kind)}:{" "}
+                {(JOB_STATUS[job.status] ?? capital(job.status)).toLowerCase()},{" "}
+                {plural(job.attempts, "attempt")}
+                {job.error && `. ${job.error}`}
+              </p>
+            ))}
+          </Fold>
         </div>
       )}
     </>
   );
 }
 
+/** The link for staff to pass on. */
+function CopyLink({ link }: { link: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="meeting-call">
+      <p>{link.replace("https://", "")}</p>
+      <button
+        type="button"
+        className="button"
+        onClick={() =>
+          void navigator.clipboard.writeText(link).then(() => setCopied(true))
+        }
+      >
+        <Copy size={16} aria-hidden="true" />
+        <span aria-live="polite">{copied ? "Copied" : "Copy link"}</span>
+      </button>
+    </div>
+  );
+}
+
+/** The calls of a divided meeting. One person can go from one to the next. */
+function CallList({
+  calls,
+  shown,
+  busy,
+  join,
+}: {
+  calls: Meeting[];
+  shown: number;
+  busy: boolean;
+  join: (meeting: Meeting) => void;
+}) {
+  const now = useNow();
+  const { offline } = useConnection();
+  return (
+    <section>
+      <h2>{plural(calls.length, "call")}</h2>
+      <ol className="call-list">
+        {calls.map((call) => (
+          <li
+            key={call.id}
+            className={
+              call.cancelled
+                ? "is-off"
+                : goingOn(call, now)
+                  ? "is-now"
+                  : undefined
+            }
+          >
+            <span className="call-time">
+              <time dateTime={call.starts}>{clock(call)}</time>
+              {goingOn(call, now) && <em>Going on now</em>}
+            </span>
+            <span>
+              <a
+                href={hrefOf(call)}
+                aria-current={call.id === shown || undefined}
+                onClick={(event) =>
+                  plainClick(event, () =>
+                    updatePortalParams({ meeting: String(call.id) }, true),
+                  )
+                }
+              >
+                {shortAudience(call.audience)}
+              </a>
+              <small>{plural(call.invited ?? 0, "student")}</small>
+            </span>
+            {call.cancelled ? (
+              <em>Cancelled</em>
+            ) : call.joinable ? (
+              <button
+                type="button"
+                className="button"
+                aria-label={`Join the call of ${shortAudience(call.audience)}`}
+                disabled={busy || offline}
+                onClick={() => join(call)}
+              >
+                Join
+              </button>
+            ) : (
+              <LinkState meeting={call} />
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** Whether a change is for one call of a divided meeting or for all of them. */
+function WhichCalls({
+  count,
+  all,
+  setAll,
+}: {
+  count: number;
+  all: boolean;
+  setAll: (all: boolean) => void;
+}) {
+  if (count < 2) return null;
+  return (
+    <fieldset className="field entry-field">
+      <legend>Which calls?</legend>
+      {[false, true].map((value) => (
+        <label key={String(value)} className="choice">
+          <input
+            type="radio"
+            name="which"
+            checked={all === value}
+            onChange={() => setAll(value)}
+          />
+          <span>{value ? `All ${count} calls` : "Only this call"}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 /** Correct a meeting. A new time sends a message, and the window says so. */
 function ChangeMeeting({
   meeting,
-  change: { invited, join_uri },
+  calls,
+  change,
   reload,
   close,
 }: {
   meeting: Meeting;
+  /** The calls of the same meeting that can still be changed, this one too. */
+  calls: Meeting[];
   change: NonNullable<Meeting["change"]>;
   reload: () => Promise<void>;
   close: () => void;
@@ -741,7 +1019,12 @@ function ChangeMeeting({
   const before = dateTimeInput(meeting.starts);
   const [title, setTitle] = useState(meeting.title);
   const [starts, setStarts] = useState(before);
-  const [uri, setUri] = useState(join_uri ?? "");
+  const [entry, setEntry] = useState(change.entry);
+  const [uri, setUri] = useState(change.join_uri ?? "");
+  const [all, setAll] = useState(false);
+  // While Google is still at it, a link of one's own would only be in the way.
+  const typed = !all && change.join_uri !== null && meeting.status !== "queued";
+  const told = invitedTo(all ? calls : [meeting]);
   return (
     <FormDialog
       title="Change meeting"
@@ -751,11 +1034,14 @@ function ChangeMeeting({
         await api(`meetings/${meeting.id}/change`, okSchema, {
           title: title.trim(),
           starts: typedMoment(starts, meeting.starts),
-          ...(join_uri !== null && { join_uri: uri.trim() }),
+          all_calls: all,
+          ...(entry && { entry }),
+          ...(typed && uri.trim() && { join_uri: uri.trim() }),
         });
         await reload();
       }}
     >
+      <WhichCalls count={calls.length} all={all} setAll={setAll} />
       <label className="field">
         Title
         <input
@@ -774,43 +1060,58 @@ function ChangeMeeting({
           onChange={(event) => setStarts(event.target.value)}
         />
       </label>
-      {join_uri !== null && (
+      {typed ? (
         <label className="field">
           Google Meet link
           <input
             type="url"
-            required
+            required={!!change.join_uri}
+            placeholder="https://meet.google.com/abc-defg-hij"
             value={uri}
             onChange={(event) => setUri(event.target.value)}
           />
         </label>
+      ) : (
+        entry && <EntryField value={entry} onChange={setEntry} />
       )}
-      {starts !== before && invited > 0 && (
+      {starts !== before && told > 0 && (
         <p className="muted" role="status">
-          The time is new, so {plural(invited, "student gets", "students get")}{" "}
-          a message.
+          {all && "All calls move by the same time. "}
+          The time is new, so {plural(told, "student gets", "students get")} a
+          message.
         </p>
       )}
     </FormDialog>
   );
 }
 
+const invitedTo = (calls: Meeting[]) =>
+  calls.reduce((sum, { invited }) => sum + (invited ?? 0), 0);
+
 function CancelMeeting({
   meeting,
-  invited,
+  calls,
   reload,
   close,
 }: {
   meeting: Meeting;
-  invited: number;
+  calls: Meeting[];
   reload: () => Promise<void>;
   close: () => void;
 }) {
   const [reason, setReason] = useState("");
+  const [all, setAll] = useState(false);
+  const told = invitedTo(all ? calls : [meeting]);
   return (
     <FormDialog
-      title="Cancel this meeting?"
-      confirm="Cancel meeting"
+      title={calls.length > 1 ? "Cancel calls?" : "Cancel this meeting?"}
+      confirm={
+        calls.length < 2
+          ? "Cancel meeting"
+          : all
+            ? "Cancel all calls"
+            : "Cancel this call"
+      }
       back="Keep meeting"
       danger
       ready={!!reason.trim()}
@@ -818,13 +1119,15 @@ function CancelMeeting({
       save={async () => {
         await api(`meetings/${meeting.id}/cancel`, okSchema, {
           reason: reason.trim(),
+          all_calls: all,
         });
         await reload();
       }}
     >
+      <WhichCalls count={calls.length} all={all} setAll={setAll} />
       <p className="muted">
-        {invited > 0 &&
-          `${plural(invited, "student gets", "students get")} a message with your reason. `}
+        {told > 0 &&
+          `${plural(told, "student gets", "students get")} a message with your reason. `}
         This cannot be undone.
       </p>
       <label className="field">
@@ -845,6 +1148,7 @@ function CancelMeeting({
 /** One meeting, built like the page of a post: a phone keeps the button to join at the bottom. */
 function MeetingPage({
   meeting,
+  calls,
   connection,
   busy,
   act,
@@ -853,6 +1157,8 @@ function MeetingPage({
   notice,
 }: {
   meeting: Meeting;
+  /** All calls of a divided meeting for staff, or this meeting alone. */
+  calls: Meeting[];
   connection: GoogleStatus;
   busy: boolean;
   act: Act;
@@ -867,6 +1173,8 @@ function MeetingPage({
   const over = !today && at(meeting) < now;
   const [shown, setShown] = useState<"change" | "cancel" | null>(null);
   const { change } = meeting;
+  const changeable = calls.filter((call) => call.change);
+  const audience = shortAudience(meeting.audience);
   const changeButton = (place: string) =>
     change && (
       <button
@@ -896,7 +1204,10 @@ function MeetingPage({
           <div className="post-heading">
             <div>
               <h1>{meeting.title}</h1>
-              <p className="post-byline">For {meeting.audience}</p>
+              <p className="post-byline">
+                For {audience}
+                {calls.length > 1 && `, one of ${calls.length} calls`}
+              </p>
               <When meeting={meeting} day />
             </div>
             <span className="post-art">
@@ -906,29 +1217,38 @@ function MeetingPage({
         </header>
         <div className="post-text meeting-text">
           {notice}
+          {calls.length > 1 && (
+            <CallList
+              calls={calls}
+              shown={meeting.id}
+              busy={busy}
+              join={join}
+            />
+          )}
           {meeting.cancelled ? (
             <section className="called-off">
               <h2>This meeting is cancelled</h2>
               <p>{meeting.cancel_reason}</p>
             </section>
           ) : (
-            <p>
-              {over
-                ? "The call took place on Google Meet."
-                : "The call takes place on Google Meet."}
-              {!over &&
-                !looksAfter(meeting) &&
-                (connection.identity_connected
-                  ? " Join with your college Google account, so that your attendance can be matched to you."
-                  : connection.configured &&
-                    " To have your attendance counted, connect your college Google account on the Meetings page once, and join with it.")}
-            </p>
+            calls.length < 2 && (
+              <p>
+                {over
+                  ? "The call took place on Google Meet."
+                  : "The call takes place on Google Meet."}
+                {!over &&
+                  !looksAfter(meeting) &&
+                  (connection.identity_connected
+                    ? " Join with your college Google account, so that your attendance can be matched to you."
+                    : connection.configured &&
+                      " To have your attendance counted, connect your college Google account on the Meetings page once, and join with it.")}
+              </p>
+            )
           )}
           {looksAfter(meeting) &&
             (!meeting.cancelled || meeting.conferences.length > 0) && (
               <StaffTools
                 meeting={meeting}
-                connection={connection}
                 busy={busy}
                 act={act}
                 reload={reload}
@@ -970,7 +1290,7 @@ function MeetingPage({
           <dl className="post-facts">
             <div>
               <dt>For</dt>
-              <dd>{meeting.audience}</dd>
+              <dd>{audience}</dd>
             </div>
           </dl>
           {change && (
@@ -988,6 +1308,7 @@ function MeetingPage({
       {change && shown === "change" && (
         <ChangeMeeting
           meeting={meeting}
+          calls={changeable}
           change={change}
           reload={reload}
           close={() => setShown(null)}
@@ -996,157 +1317,12 @@ function MeetingPage({
       {change && shown === "cancel" && (
         <CancelMeeting
           meeting={meeting}
-          invited={change.invited}
+          calls={changeable}
           reload={reload}
           close={() => setShown(null)}
         />
       )}
     </div>
-  );
-}
-
-function MeetingCreator({
-  session,
-  connection,
-  busy,
-  act,
-  created,
-}: {
-  session: Session;
-  connection: GoogleStatus;
-  busy: boolean;
-  act: Act;
-  created: () => Promise<void>;
-}) {
-  const [title, setTitle] = useState("");
-  const [uri, setUri] = useState("");
-  const [starts, setStarts] = useState("");
-  const [mode, setMode] = useState<Mode>("link");
-  const [audience, setAudience] = useState<string[]>([]);
-  const [operation, setOperation] = useState("");
-  return (
-    <form
-      className="panel editor meeting-creator"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void act(async () => {
-          // The same id for a second try, so that a lost answer never makes two meetings.
-          const id = operation || crypto.randomUUID();
-          setOperation(id);
-          await api("meetings", z.object({ id: z.number() }), {
-            operation: id,
-            title,
-            starts: new Date(starts).toISOString(),
-            audience,
-            mode,
-            join_uri: mode === "create" ? "" : uri,
-          });
-          await created();
-          return mode === "link"
-            ? "Meeting shared."
-            : "Meeting saved. Google is preparing it, and this page updates by itself.";
-        });
-      }}
-    >
-      <label className="field">
-        Title
-        <input
-          required
-          maxLength={200}
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            setOperation("");
-          }}
-        />
-      </label>
-      <label className="field">
-        Meeting source
-        <select
-          value={mode}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (value === "link" || value === "create" || value === "associate")
-              setMode(value);
-            setOperation("");
-          }}
-        >
-          <option value="link">Share an existing link</option>
-          <option
-            value="create"
-            disabled={!connection.configured || !connection.organizer_connected}
-          >
-            Create a new Google space
-          </option>
-          {session.areas.some((a) =>
-            a.permissions.includes("meeting.manage"),
-          ) && (
-            <option
-              value="associate"
-              disabled={
-                !connection.configured || !connection.organizer_connected
-              }
-            >
-              Associate and verify an existing space
-            </option>
-          )}
-        </select>
-      </label>
-      {mode !== "link" && (
-        <p className="notice">
-          Google sets this up in the background. It does not start a call or
-          send a calendar invitation. Do not submit again while it is being
-          created.
-        </p>
-      )}
-      {mode !== "create" && (
-        <label className="field">
-          Google Meet link
-          <input
-            type="url"
-            required
-            value={uri}
-            onChange={(e) => {
-              setUri(e.target.value);
-              setOperation("");
-            }}
-            placeholder="https://meet.google.com/abc-defg-hij"
-          />
-        </label>
-      )}
-      <label className="field">
-        Starts
-        <input
-          type="datetime-local"
-          required
-          value={starts}
-          onChange={(e) => {
-            setStarts(e.target.value);
-            setOperation("");
-          }}
-          onInput={(e) => {
-            setStarts(e.currentTarget.value);
-            setOperation("");
-          }}
-        />
-      </label>
-      <AudiencePicker
-        kind="meeting"
-        value={audience}
-        onChange={(keys) => {
-          setAudience(keys);
-          setOperation("");
-        }}
-      />
-      <p className="fine-print">
-        The meeting goes to the students in this audience when you share it.
-        Later batch changes do not alter it. The portal keeps the join link
-        private, but also let only the right people in on Google Meet.
-      </p>
-      <button className="button primary" disabled={busy}>
-        Share meeting
-      </button>
-    </form>
   );
 }
 
@@ -1166,7 +1342,7 @@ export function Meetings({
   const [connection, setConnection] = useState<GoogleStatus | null>(null);
   const [failed, setFailed] = useState("");
   const [message, setMessage] = useState(
-    returned === "connected" ? "Your Google account is connected." : "",
+    returned === "connected" ? "The Google account is connected." : "",
   );
   const [busy, setBusy] = useState(false);
   const going = useRef(false);
@@ -1244,6 +1420,13 @@ export function Meetings({
       <MeetingPage
         key={meeting.id}
         meeting={meeting}
+        calls={
+          meeting.group
+            ? meetings!
+                .filter(({ group }) => group === meeting.group)
+                .sort((a, b) => at(a) - at(b) || a.id - b.id)
+            : [meeting]
+        }
         connection={connection}
         busy={busy}
         act={act}
@@ -1269,8 +1452,8 @@ export function Meetings({
                 updatePortalParams({ new: creating ? null : "1" }, true)
               }
             >
-              <Plus size={17} aria-hidden="true" />
-              Share a meeting
+              {!creating && <Plus size={17} aria-hidden="true" />}
+              {creating ? "Close" : "Create meeting"}
             </button>
           )
         }
@@ -1283,20 +1466,20 @@ export function Meetings({
         </p>
       )}
       {connection && creating && (
-        <MeetingCreator
-          session={session}
+        <CreateMeeting
           connection={connection}
           busy={busy}
-          act={act}
-          created={async () => {
+          run={act}
+          created={async (id) => {
             await reload();
-            updatePortalParams({ new: null }, true);
+            updatePortalParams({ new: null, meeting: String(id) });
           }}
         />
       )}
       {meetings && connection && (
         <MeetingList
           meetings={meetings}
+          student={session.user?.category === "student"}
           connection={connection}
           returned={returned}
           busy={busy}

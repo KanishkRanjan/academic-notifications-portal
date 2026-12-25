@@ -2,7 +2,8 @@
 """Make the staff guide.
 
 scripts/staff-guide portal                   Refill this checkout's demo and run it, with uploads kept
-                                             in .runtime. Whatever its database held is removed.
+                                             in .runtime and a stand-in for Google Meet. Whatever its
+                                             database held is removed.
 scripts/staff-guide pictures [CHAPTER ...]   Take the pictures from that portal.
 scripts/staff-guide                          Make docs/staff-guide/Campus staff guide.pdf.
 """
@@ -63,7 +64,7 @@ def portal():
         "DJANGO_ORIGIN": f"http://{backend}",
         "TMPDIR": str(ROOT / ".runtime" / "tmp"),
     }
-    manage = [PYTHON, GUIDE / "local_files.py"]
+    manage = [PYTHON, GUIDE / "stand_ins.py"]
     commands = [
         ([*manage, "runserver", backend, "--noreload"], ROOT),
         ([*manage, "scan_uploads", "--watch"], ROOT),

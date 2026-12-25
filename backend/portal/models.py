@@ -728,9 +728,28 @@ class GoogleIdentity(models.Model):
     subject = models.CharField(max_length=200, unique=True)
 
 
-class Organizer(models.Model):
-    user = models.OneToOneField(USER, on_delete=models.PROTECT)
-    token_ciphertext = models.TextField()
+class MeetAccount(models.Model):
+    """The Google account that makes the college's Meet links.
+
+    One is in use. One that was used before stays for the attendance of its meetings. A removed account
+    keeps its row, because meetings point to it, but no permission.
+    """
+
+    subject = models.CharField(max_length=200, unique=True)
+    email = models.EmailField()
+    token_ciphertext = models.TextField(blank=True)
+    # Google does not say which plan an account has, so staff enter how many people one call takes.
+    capacity = models.PositiveIntegerField(default=100)
+    current = models.BooleanField(default=False)
+    connected_by = models.ForeignKey(USER, on_delete=models.PROTECT)
+    connected_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["current"], condition=Q(current=True), name="one_current_meet_account"
+            )
+        ]
 
 
 class Meeting(models.Model):
@@ -745,13 +764,34 @@ class Meeting(models.Model):
     status = models.CharField(max_length=20, default="unavailable")
     error = models.CharField(max_length=300, blank=True)
     operation = models.UUIDField(null=True, unique=True)
+    request_fingerprint = models.CharField(max_length=64, blank=True)
     creation_mode = models.CharField(max_length=12, default="link")
+    # The Google account that made the link. A link that staff typed in has none.
+    account = models.ForeignKey(MeetAccount, null=True, blank=True, on_delete=models.PROTECT)
+    # Who gets in without asking: "open" is anyone with the link, "invited" only the audience.
+    entry = models.CharField(max_length=8, default="open")
+    # The calls of one divided meeting share this. Each has its own students, link and message.
+    group = models.UUIDField(null=True, blank=True, db_index=True)
+    minutes = models.PositiveSmallIntegerField(null=True, blank=True)
     audience = models.ManyToManyField(USER, related_name="meeting_audience", blank=True)
     audience_snapshotted = models.BooleanField(default=False)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.CharField(max_length=500, blank=True)
     # What the invited people have in their inbox about it. Every message is a version of this.
     notice = models.OneToOneField(ContentItem, null=True, blank=True, on_delete=models.PROTECT)
+
+
+class MeetGuest(models.Model):
+    """Someone on a call's guest list at Google, who gets in without asking."""
+
+    meeting = models.ForeignKey(Meeting, on_delete=models.CASCADE, related_name="guests")
+    user = models.ForeignKey(USER, on_delete=models.PROTECT)
+    cohost = models.BooleanField(default=False)
+    status = models.CharField(max_length=8, default="waiting")  # waiting, added or refused
+    tried_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["meeting", "user"], name="unique_meet_guest")]
 
 
 class Conference(models.Model):

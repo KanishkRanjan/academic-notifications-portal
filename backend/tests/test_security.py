@@ -363,7 +363,10 @@ class EveryAddressTests(Seeded):
             ("GET", f"export/views/{self.policy.pk}", {}, NOBODY),
             ("GET", f"export/form/{form}", {}, NOBODY),
             ("GET", f"export/poll/{poll}", {}, NOBODY),
-            ("POST", "google/connect", {"purpose": "organizer"}, NOBODY),
+            ("POST", "google/connect", {"purpose": "host"}, NOBODY),
+            ("POST", "google/disconnect", {"account": 1}, NOBODY),
+            ("POST", "google/capacity", {"account": 1, "capacity": 500}, NOBODY),
+            ("POST", "meetings/plan", {"audience": ["college"], "starts": later}, NOBODY),
             ("GET", "documents", {}, NOBODY),
             ("GET", "documents?kind=timetable", {}, NOBODY),
             ("POST", "documents", {"kind": "seating", "title": "Mine"}, NOBODY),
@@ -394,7 +397,6 @@ class EveryAddressTests(Seeded):
         "student-google/redeem",
         "student-google/callback",
         "google/callback",
-        "google/disconnect",
         "phones",
     }
 

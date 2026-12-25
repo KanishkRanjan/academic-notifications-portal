@@ -25,7 +25,6 @@ from .models import (
 
 SHOWN = 5
 AHEAD = 14  # days to look for classes and meetings
-MEETING_STAFF = ("meeting.manage", "meeting.attendance.import", "meeting.attendance.read")
 SETTLED = ("clean", "infected", "rejected")  # scan results after which an import can be opened
 
 
@@ -403,7 +402,7 @@ def meetings_ahead(user, days, resolver=None):
     def sees(meeting):
         if meeting.organizer_id == user.pk:
             return True
-        if resolver and any(resolver.allows(capability, meeting.area) for capability in MEETING_STAFF):
+        if resolver and any(resolver.allows(capability, meeting.area) for capability in meetings.STAFF):
             return True
         return meeting.pk in invited if meeting.audience_snapshotted else meetings.member(user, meeting)
 

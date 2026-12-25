@@ -61,7 +61,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 - Identified and anonymous-answer polls, tracked participation, duplicate-vote protection, aggregate privacy thresholds and permission-protected participation exports.
 - Configurable permission bundles, scoped assignments, permission resolution and inspection, effective-dated roster changes with preview and retry-safe confirmation.
 - Private AWS S3 file storage with file validation and quarantine, public published attachments, inline images and locally bundled PDF.js previews. Word and Excel documents download.
-- Authenticated Google Meet link sharing, organizer OAuth, queued space creation/association, conference imports and private duration reports. Real Google-account verification remains pending. Calls run on Google, never on this server.
+- Google Meet meetings: one college Google account makes the links, large meetings are divided into calls, and students see only their own. Guest lists, conference imports and private duration reports. The new flow still has to be tried with a real Google account. Calls run on Google, never on this server.
 
 Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
 
@@ -169,7 +169,7 @@ The default email transport writes files under `.runtime/mail`. Run `./scripts/m
 
 Configure the private S3 bucket and AWS credentials as described in [Upload operations](docs/UPLOADS.md). Uploads enter quarantine in S3 and the scanner worker checks them before publication, response submission or download. `scripts/dev` starts that worker; production must supervise `./scripts/manage scan_uploads --watch` separately. Configure the supplied ClamAV adapter and official signature updates using [upload scanning operations](docs/UPLOADS.md). Missing configuration and scanner errors keep files blocked. The local scanner was exercised with official databases and the harmless EICAR test file. PDF.js renders PDFs in the page; images display inline and Office files download.
 
-Meet link sharing works without API configuration. The optional connector adds organizer OAuth, encrypted refresh tokens, queued space creation/association, exact-conference attendance imports and private reports. Run `./scripts/manage process_meet_jobs` to process queued work. Missing configuration disables API controls explicitly. See [Google Meet setup and limitations](docs/MEET.md). Connector behavior was tested with a loopback HTTP fixture, not a real Google account.
+Staff can always paste a Google Meet link. With the optional connector, one college Google account makes the links of all meetings: they create a meeting in Campus and never see Google. The minute job (`./scripts/manage process_meet_jobs`) makes links that Google did not return at once, fills guest lists and imports attendance. Missing configuration disables this explicitly. See [Google Meet](docs/MEET.md). The new flow was tested with a stand-in for Google, not yet with a real account.
 
 ## Project map
 

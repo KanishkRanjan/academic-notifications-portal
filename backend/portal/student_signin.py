@@ -25,7 +25,6 @@ from .models import (
     AccountSecurity,
     GoogleIdentity,
     GoogleSignInAttempt,
-    Organizer,
     Scope,
     StudentRecovery,
 )
@@ -289,7 +288,6 @@ def bind(info, recovery_id=None):
         user.email = email
         user.set_unusable_password()
         user.save(update_fields=["email", "password"])
-        Organizer.objects.filter(user=user).delete()
         # Whoever had the old account may still hold a phone or a browser that is signed in.
         access.sign_out_everywhere(user)
         grant.closed_at = timezone.now()

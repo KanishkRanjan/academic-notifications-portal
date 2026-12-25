@@ -136,9 +136,28 @@ CATALOGUE = (
         global_only=True,
     ),
     _entry(
-        "meeting.create", "Meetings", "Create meetings", "Add meeting links and create Google Meet spaces."
+        "meeting.create", "Meetings", "Create meetings", "Create meetings, and change or cancel your own."
     ),
-    _entry("meeting.manage", "Meetings", "Manage meetings", "Edit meetings and link existing spaces."),
+    _entry(
+        "meeting.join",
+        "Meetings",
+        "Join meetings",
+        "See and join every meeting, without being invited. In Google Meet, let people in and run the call.",
+    ),
+    _entry(
+        "meeting.manage",
+        "Meetings",
+        "Manage meetings",
+        "Change, cancel and join meetings that other staff created.",
+    ),
+    _entry(
+        "meeting.account",
+        "Meetings",
+        "Connect the Google account for meetings",
+        "Choose the Google account that makes the links of all meetings, and how many people one call takes.",
+        global_only=True,
+        danger=True,
+    ),
     _entry(
         "meeting.attendance.import",
         "Meetings",

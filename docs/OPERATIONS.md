@@ -55,7 +55,7 @@ Start from `.env.example`. Do not commit `.env` or place secrets in frontend var
 | `DEFAULT_FROM_EMAIL` | Authorized sender address |
 | `DJANGO_ORIGIN` | Next.js server-side backend destination; default loopback port 8100 |
 
-The optional `MEET_*` connector is implemented locally; see [Meet setup and unverified real-account acceptance](MEET.md).
+The optional `MEET_*` settings let Campus make Google Meet links with one college account; see [Google Meet](MEET.md) for the setup and what is still unverified.
 
 Do not put real student email addresses in a demo database configured to use SES or SMTP. File transport is the tested default. See [email through Amazon SES](#email-through-amazon-ses).
 
