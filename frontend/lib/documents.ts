@@ -363,11 +363,22 @@ export function clockLabel(value: string) {
 /** The clock at the college at a moment, as a field writes it: "2026-12-30T17:00:00". */
 export const collegeClock = (value: string | number) =>
   new Date(value).toLocaleString("sv-SE", { timeZone: ZONE }).replace(" ", "T");
-/** The moment that a field stands for. It is college time, also on a device that is set to another zone. */
-export function collegeMoment(typed: string) {
+/**
+ * The moment that a field stands for, or null when it holds none. While somebody types a year, a field
+ * already gives "0002". It is college time, also on a device that is set to another zone.
+ */
+export function wholeMoment(typed: string) {
   const time = Date.parse(`${typed}Z`);
+  // Django accepts the same years.
+  if (!/^20\d\d-/.test(typed) || Number.isNaN(time)) return null;
   const ahead = Date.parse(`${collegeClock(time)}Z`) - time;
   return new Date(time - ahead).toISOString();
+}
+/** The same for sending it: what is not a whole date is said, and never sent as no date. */
+export function collegeMoment(typed: string) {
+  const moment = wholeMoment(typed);
+  if (!moment) throw new Error("Choose a year from 2000 to 2099.");
+  return moment;
 }
 /** What a date and time field starts with. */
 export const dateTimeInput = (value: string | null | undefined) =>

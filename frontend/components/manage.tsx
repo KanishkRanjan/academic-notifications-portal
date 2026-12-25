@@ -18,7 +18,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
-import { collegeMoment, dateTimeInput, typedMoment } from "../lib/documents";
+import { dateTimeInput, typedMoment, wholeMoment } from "../lib/documents";
 import { useConnection } from "../lib/saved";
 import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
@@ -359,6 +359,7 @@ export function Workspace({
   const files = (source?.attachments ?? []).filter(
     ({ id }) => !removed.includes(id),
   );
+  const due = wholeMoment(deadline);
   const maySkipCheck =
     kind === "general" &&
     session.areas.some((area) => area.permissions.includes("files.scan.skip"));
@@ -797,7 +798,7 @@ export function Workspace({
                   <p>{summary}</p>
                 </div>
               </div>
-              {deadline && <p>Deadline {dateLabel(collegeMoment(deadline))}</p>}
+              {due && <p>Deadline {dateLabel(due)}</p>}
               {includeAction && actionLabel && (
                 <p className="muted">{actionLabel}</p>
               )}
