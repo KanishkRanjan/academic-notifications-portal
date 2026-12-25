@@ -18,7 +18,7 @@ if (process.argv[2] !== "one") {
     );
   console.log(`Typed times are college time in ${zones.length} time zones.`);
 } else {
-  const { collegeClock, collegeMoment, dateTimeInput, typedMoment } =
+  const { collegeClock, collegeMoment, dateLabel, dateTimeInput, typedMoment } =
     await import("../lib/documents.ts");
   const five = "2026-12-30T11:30:00.000Z";
   assert.equal(collegeMoment("2026-12-30T17:00"), five);
@@ -31,4 +31,7 @@ if (process.argv[2] !== "one") {
   const exact = "2026-12-30T11:30:42.123Z";
   assert.equal(typedMoment(dateTimeInput(exact), exact), exact);
   assert.equal(typedMoment("2026-12-30T17:00", null), five);
+  // A date without a time, such as the first day of a year, is the same day everywhere.
+  const day = { day: "numeric", month: "short", year: "numeric" };
+  assert.match(dateLabel("2026-07-01", day), /^1 Jul/);
 }
