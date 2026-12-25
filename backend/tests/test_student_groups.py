@@ -27,7 +27,7 @@ from portal.models import (
     Student,
     StudyYear,
 )
-from portal.roster import current_membership
+from portal.roster import current_membership, placement_label
 
 
 @override_settings(DEBUG=True)
@@ -144,6 +144,8 @@ class StudentGroupTests(TestCase):
         old.refresh_from_db()
         updated = current_membership(self.student, timezone.now())
         self.assertEqual(old.ends, updated.starts)
+        [move] = [m for m in self.owner.get("/api/roster/moves").json() if m["kind"] == "move"]
+        self.assertEqual(move["to"], placement_label(updated.batch, updated.lab_group))
         self.assertNotEqual(old.batch_id, updated.batch_id)
         self.assertIsNotNone(updated.lab_group_id)
         self.assertEqual(MinorPlacement.objects.get(student=self.student).minor, minor)

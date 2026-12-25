@@ -2,6 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import threading
 import time
+from threading import Event
+from time import sleep
 import uuid
 from django.utils import timezone
 from django.contrib.auth.models import User
@@ -12,6 +14,7 @@ from django.test import Client, TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area, ContentItem
 from portal import (
     access,
+    academic,
     batches,
     documents,
     polls,
@@ -23,7 +26,7 @@ from portal import (
     year_change,
 )
 from portal.models import Assignment, Audit, Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
-from portal.models import Overwrite, Role
+from portal.models import Overwrite, Role, Student, Subject
 
 
 def audience(area_id):
@@ -237,6 +240,43 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             results = list(pool.map(self.worker, [save, save]))
         self.assertCountEqual(results, ["saved", "refused"])
         self.assertEqual(batch.lab_groups.count(), 2)
+
+    def test_nobody_lands_in_a_batch_that_is_removed_at_that_moment(self):
+        """The move waits for the removal, then sees that the batch is gone."""
+        owner, student = User.objects.get(username="owner"), Student.objects.get(user__username="student")
+        old = roster.current_membership(student, timezone.now())
+        spare = batches.add(
+            owner,
+            {"period": old.batch.period, "year": 2, "name": "Spare", "capacity": None, "labs": ["Kept"]},
+        )
+        subject = Subject.objects.create(code="SPARE", name="Spare")
+        academic.create_offering(
+            owner, {"subject": subject, "period": old.batch.period, "batches": [spare]}
+        )  # In use, so it is archived and not deleted.
+        removed = Event()
+
+        def remove():
+            with transaction.atomic():
+                batches.remove(owner, spare, "Synthetic")
+                removed.set()
+                sleep(0.5)
+
+        def move():
+            removed.wait(20)
+            data = {"students": [student.pk], "status": "active", "batch": spare.pk, "acknowledged": True}
+            client = Client()
+            client.force_login(owner)
+            return client.post(
+                "/api/roster/move",
+                {**data, "operation_id": str(uuid.uuid4()), "reason": "Synthetic"},
+                content_type="application/json",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            gone, moved = pool.submit(self.worker, remove), pool.submit(self.worker, move)
+            gone.result()
+            self.assertIn("Somebody removed this batch", moved.result().content.decode())
+        self.assertEqual(roster.current_membership(student, timezone.now()), old)
 
     def test_simultaneous_undo_restores_a_student_once(self):
         owner = User.objects.get(username="owner")

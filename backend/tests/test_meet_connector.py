@@ -51,7 +51,10 @@ class ProviderFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         self.server.requests.append((self.command, self.path, body, self.headers.get("Authorization")))
+        test = self.server.test
         time.sleep(self.server.slow.get(self.path, 0))
+        if self.server.test != test:
+            return  # Nobody waits for this any more, and it must not count in the next test.
         if self.path.startswith("/v2/") and self.server.rejected:
             self.server.rejected -= 1
             return self.reply({"secret": "do-not-expose"}, 401)
@@ -214,6 +217,7 @@ class MeetConnectorTests(TestCase):
         )
         self.server.space, self.server.space_status = "spaces/space1", 200
         self.server.slow, self.server.rejected = {}, 0
+        self.server.test = self.id()
         self.server.made, self.server.access, self.server.members, self.server.patch = 0, None, {}, 200
         self.key = Fernet.generate_key().decode()
         self.settings_override = override_settings(
