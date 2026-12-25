@@ -216,6 +216,8 @@ export const calendarStatusSchema = z.object({
   events: z.record(z.string(), z.number()),
   calendars: z.record(z.string(), z.number()).optional().default({}),
   failures: z.array(z.string()).optional().default([]),
+  /** Batches with classes ahead but no lab group, and so no class calendar. */
+  without_groups: z.array(z.string()).optional().default([]),
 });
 export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
 
