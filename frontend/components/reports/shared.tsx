@@ -92,7 +92,6 @@ export function Filters() {
   const { params } = usePortalLocation();
   const choices = useReport<Choices>("reports/choices", choicesSchema);
   const batches = choices.data?.batches ?? [];
-  const several = new Set(batches.map((b) => b.period)).size > 1;
   return (
     <div className="report-filters">
       <label className="field">
@@ -116,11 +115,7 @@ export function Filters() {
         label="Batch"
         nodes={[
           { value: "all", label: "All batches" },
-          ...batches.map((b) => ({
-            value: String(b.id),
-            label: b.label,
-            hint: several ? b.period : undefined,
-          })),
+          ...batches.map((b) => ({ value: String(b.id), label: b.label })),
         ]}
         selected={[String(routeId(params, "batch") ?? "all")]}
         onChange={([value]) =>

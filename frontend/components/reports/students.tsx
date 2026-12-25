@@ -29,7 +29,12 @@ import {
 } from "./shared";
 import { usePage } from "../interaction";
 
-export function Students({ canExport }: { canExport: boolean }) {
+export function Students({
+  canExport,
+}: {
+  /** Whether this person may download reports about this type of post, or about any without one. */
+  canExport: (kind: string | null) => boolean;
+}) {
   const { params } = usePortalLocation();
   const student = routeId(params, "student");
   return student ? (
@@ -47,7 +52,12 @@ const LISTS = [
 ] as const;
 type List = (typeof LISTS)[number]["id"];
 
-function StudentList({ canExport }: { canExport: boolean }) {
+function StudentList({
+  canExport,
+}: {
+  canExport: (kind: string | null) => boolean;
+}) {
+  const { params } = usePortalLocation();
   const filters = useFilters();
   const report = useReport("reports/students" + filters, studentsSchema);
   const [term, setTerm] = useState("");
@@ -82,7 +92,7 @@ function StudentList({ canExport }: { canExport: boolean }) {
               placeholder="Name or roll number"
             />
           </label>
-          {canExport && all.length > 0 && (
+          {canExport(params.get("kind")) && all.length > 0 && (
             <a className="button" href={"/api/export/students" + filters}>
               Download all
             </a>
@@ -218,7 +228,7 @@ function Student({ id }: { id: number }) {
               <Stat
                 label="Opened while signed in"
                 value={data.posts.filter((p) => p.opened_at).length}
-                hint={`of ${plural(data.posts.length, "post")}`}
+                hint={`of ${plural(data.posts.length, "post")} since they joined`}
               />
               <Stat
                 label="Something still to do"
@@ -280,7 +290,8 @@ function Student({ id }: { id: number }) {
             )}
             <p className="fine-print">
               Only posts, forms and polls you have permission to report on are
-              listed.
+              listed, from every academic year. The list of students counts only
+              the time that is chosen there.
             </p>
           </>
         )}

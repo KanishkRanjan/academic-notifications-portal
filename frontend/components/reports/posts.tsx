@@ -310,7 +310,7 @@ function Numbers({ data }: { data: PostReport }) {
         hint={
           data.typical_seconds === null
             ? "nobody yet"
-            : `usually within ${duration(data.typical_seconds)}`
+            : `usually after ${duration(data.typical_seconds)}`
         }
       />
       {data.requests.length > 0 && (

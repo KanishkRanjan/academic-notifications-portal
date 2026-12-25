@@ -12,6 +12,7 @@ call a missing open "unread".
 import csv
 import datetime
 import io
+import re
 from collections import Counter
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count, Max, Q
+from django.db.models import Count, F, Max, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -106,7 +107,10 @@ STATES = ("missing", "not_opened", "opened_not_done", "late", "done", "excused")
 
 
 def batch_label(batch):
-    return f"Year {batch.year.number} · {batch.name}" if batch else "No batch"
+    """A batch's name, with the academic year when that is not the current one."""
+    if not batch:
+        return "No batch"
+    return f"Year {batch.year.number} · {batch.name}{audiences.period_note(batch.period)}"
 
 
 def person_name(user):
@@ -139,10 +143,10 @@ class Viewer:
             )
         return self._areas
 
-    def may_report(self):
+    def may_report(self, action="reports"):
         """Whether this person has a report permission anywhere."""
         return any(
-            self.resolver.content_allowed("reports", area, kind)
+            self.resolver.content_allowed(action, area, kind)
             for area in self.areas()
             for kind in access.CONTENT_KINDS
         )
@@ -243,8 +247,8 @@ def _since(value, now):
     if value == "all":
         return None
     if value == "year":
-        today = local_day(now)
-        period = AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).first()
+        # Between two years this is still the one that ended last.
+        period = AcademicPeriod.objects.filter(starts__lte=local_day(now)).order_by("-starts").first()
         if period is None:
             return None
         return datetime.datetime.combine(period.starts, datetime.time(), tzinfo=zone())
@@ -279,7 +283,7 @@ def choices(viewer, params=None):
     kinds = {kind for _, kind in found}
     return {
         "batches": [
-            {"id": b.pk, "label": batch_label(b), "period": b.period.name}
+            {"id": b.pk, "label": batch_label(b)}
             for b in batches.order_by("-period__starts", "year__number", "name")
         ],
         "kinds": [
@@ -357,7 +361,7 @@ def overview(viewer, params):
             totals.setdefault(key, Counter()).update({name: row[name] for name in wanted})
     found = [_post_row(r, by_post[r.pk], viewer, asks) for r in revisions if r.pk in by_post]
     attention = _attention(found)
-    named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
+    named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year", "period")
     behind = {
         row["user"]: row
         for row in rows.order_by().values("user").annotate(**counts("todo", "overdue")).filter(todo__gt=0)
@@ -381,7 +385,7 @@ def overview(viewer, params):
                 "label": batch_label(batch),
                 **{k: by_batch[batch.pk][k] for k in ("sent", "opened", "required", "finished", "overdue")},
             }
-            for batch in named.order_by("year__number", "name")
+            for batch in named.order_by("-period__starts", "year__number", "name")
         ],
         "students": [listed[user.pk] for user in worst],
         "students_behind": len(behind),
@@ -513,8 +517,15 @@ def reminded(viewer, asks, recipients):
 def _recipient_rows(viewer, revision, state, action="reports"):
     recipients = list(
         viewer.recipients([revision], action)
-        .select_related("user__student", "batch__year")
-        .order_by("batch__year__number", "batch__name", "user__first_name", "user__last_name", "pk")
+        .select_related("user__student", "batch__year", "batch__period")
+        .order_by(
+            F("batch__period__starts").desc(nulls_last=True),
+            "batch__year__number",
+            "batch__name",
+            "user__first_name",
+            "user__last_name",
+            "pk",
+        )
     )
     now = viewer.now
     asks = viewer.asks([revision], action).load(recipients)
@@ -694,7 +705,9 @@ def _student_rows(rows):
     )
     named = {
         b.pk: batch_label(b)
-        for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related("year")
+        for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related(
+            "year", "period"
+        )
     }
     return [
         {
@@ -717,7 +730,9 @@ def students(viewer, params, action="reports"):
 def student(viewer, user_id):
     """Everything one student received, with what they are missing first."""
     revisions = current_versions(viewer.now)
-    rows = list(viewer.recipients(revisions).filter(user=user_id).select_related("batch__year"))
+    rows = list(
+        viewer.recipients(revisions).filter(user=user_id).select_related("batch__year", "batch__period")
+    )
     by_revision = {r.pk: r for r in revisions}
     forms_due = _asked(viewer, user_id)
     if not rows and not forms_due:
@@ -760,7 +775,8 @@ def student(viewer, user_id):
     newest = max(rows, key=lambda r: (by_revision[r.revision_id].published_at, r.pk), default=None)
     return {
         **person(user),
-        "batch": batch_label(newest.batch if newest else None),
+        # Someone who sees only this student's forms or polls has no post to read the batch from.
+        "batch": batch_label(newest.batch) if newest else _people([user], viewer.now, viewer.now)[0]["batch"],
         "last_login": user.last_login.isoformat() if user.last_login else None,
         "posts": found,
         "forms": forms_due,
@@ -886,7 +902,7 @@ def _people(users, deadline, now):
     for membership in (
         Membership.objects.filter(student__user__in=users, starts__lte=at, cancelled_at=None)
         .filter(Q(ends__isnull=True) | Q(ends__gt=at))
-        .select_related("student", "batch__year")
+        .select_related("student", "batch__year", "batch__period")
         .order_by("starts", "pk")
     ):
         placed[membership.student.user_id] = membership.batch
@@ -1023,8 +1039,14 @@ def poll(viewer, poll_id):
 
 
 def _cell(value):
-    """A text that Excel would calculate as a formula gets a mark in front. A number stays a number."""
+    """A text that Excel would calculate as a formula gets a mark in front. A number stays a number.
+
+    Excel would also drop the first zeros of a roll or phone number and round a long one, so a text of
+    digits like that is written as `="0012"`, which spreadsheets show as it is.
+    """
     text = str(value)
+    if isinstance(value, str) and re.fullmatch(r"0[0-9]+|[0-9]{12,}", text):
+        return f'="{text}"'
     if isinstance(value, (int, float)) or not text.lstrip().startswith(("=", "+", "-", "@")):
         return text
     return "'" + text
@@ -1120,9 +1142,9 @@ def _step_cell(step):
 
 
 def export_students(viewer, params):
-    rows = students(viewer, params, "export")
-    if not rows:
+    if not viewer.may_report("export"):
         raise PermissionDenied("You cannot download a student report.")
+    rows = students(viewer, params, "export")
     table = [["Name", "Username", "Roll number", "Batch", "Received", "Opened while signed in"]]
     table[0] += ["Not opened or not done", "Still to do", "Overdue", "Last sign-in"]
     for r in rows:

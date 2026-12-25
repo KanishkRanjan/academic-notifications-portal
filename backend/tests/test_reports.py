@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from portal import academic, documents, polls, publishing, reports
 from portal.models import (
+    AcademicPeriod,
     AdmissionCohort,
     Area,
     AnonymousAnswer,
@@ -26,6 +27,7 @@ from portal.models import (
     Outbox,
     Poll,
     Recipient,
+    Revision,
     Role,
     Scope,
     Student,
@@ -269,6 +271,37 @@ class PostReportTests(ReportData, TestCase):
             self.assertEqual(sum(p["opened"] for p in line["points"]) + line["later"], 4)
             self.assertEqual(line["points"][-1]["total"] + line["later"], 4)
 
+    def test_this_year_after_its_last_day_is_still_the_year_that_ended(self):
+        recent, old = self.publish("Recent", days=5, deadline=-1), self.publish("Old", days=5, deadline=-1)
+        AcademicPeriod.objects.filter(pk=self.a.period_id).update(ends=academic.today() - timedelta(days=2))
+        long_ago = self.now - timedelta(days=900)
+        Revision.objects.filter(pk=old.pk).update(effective_at=long_ago, published_at=long_ago)
+        for found in (
+            self.read(self.owner, "reports/overview")["attention"],
+            self.read(self.owner, "overview")["staff"]["missing"],
+        ):
+            titles = [p["title"] for p in found]
+            self.assertIn(recent.title, titles)
+            self.assertNotIn(old.title, titles)
+
+    def test_batches_of_another_year_say_which_year(self):
+        now, post = self.a.period, self.publish()
+        before = AcademicPeriod.objects.create(
+            name="Year before", starts=now.starts - timedelta(days=365), ends=now.starts - timedelta(days=1)
+        )
+        twin = Batch.objects.create(name=self.a.name, year=self.a.year, period=before)
+        self.set(post, "a1", batch=twin)
+        label = f"Year 2 · {self.a.name}"
+        wanted = {self.a.pk: label, twin.pk: f"{label} · Year before"}
+        for found in (
+            self.read(self.owner, "reports/overview")["batches"],
+            self.read(self.owner, "reports/choices")["batches"],
+            self.read(self.owner, f"reports/posts/{post.item_id}")["batches"],
+        ):
+            self.assertEqual({b["id"]: b["label"] for b in found if b["id"] in wanted}, wanted)
+        rows = self.rows(self.owner, f"content/{post.pk}")
+        self.assertEqual({r["Batch"] for r in rows if r["Username"] == "syn.a1"}, {wanted[twin.pk]})
+
 
 @override_settings(DEBUG=True)
 class ReportAccessTests(ReportData, TestCase):
@@ -335,6 +368,26 @@ class ReportAccessTests(ReportData, TestCase):
         self.read(head, "export/students", 403)
         self.read(head, f"export/content/{self.post_all.pk}", 403)
         self.assertFalse(report["can_export"] or report["can_remind"])
+
+    def test_an_empty_student_list_is_an_empty_file_for_those_who_may_download(self):
+        exams = self.staff("exams", ["content.reports", "content.general.export"])
+        self.publish(kind="exam")
+        self.assertTrue(self.read(exams, "reports/students?kind=exam"))
+        self.assertEqual(self.rows(exams, "students?kind=exam"), [])
+        self.assertEqual(self.rows(self.owner, "students?batch=99999"), [])
+        self.assertTrue(self.rows(exams, "students?kind=general"))
+
+    def test_excel_keeps_every_digit_of_a_number_written_as_text(self):
+        response = reports.safe_csv([["0012", "123456789012", "2024001", "0", "00a", 12, "=1"]])
+        row = next(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(row, ['="0012"', '="123456789012"', "2024001", "0", "00a", "12", "'=1"])
+
+    def test_form_staff_see_the_batch_of_a_student_without_posts_they_may_see(self):
+        version = FormVersion.objects.filter(published=True).first()
+        version.audience.add(self.people["a1"])
+        reader = self.staff("reader", ["form.responses"])
+        found = self.read(reader, f"reports/students/{self.people['a1'].pk}")
+        self.assertEqual((found["posts"], found["batch"]), ([], f"Year 2 · {self.a.name}"))
 
     def test_reports_follow_the_batch_at_publication(self):
         placed = Membership.objects.get(student__user=self.people["a2"])

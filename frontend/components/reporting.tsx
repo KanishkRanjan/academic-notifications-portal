@@ -98,12 +98,17 @@ export function Reports({
           ) : current === "students" ? (
             <Students
               key={generation}
-              canExport={session.areas.some((a) =>
-                a.permissions.some(
-                  (p) =>
-                    p === "content.export" || /^content\.\w+\.export$/.test(p),
-                ),
-              )}
+              canExport={(kind) =>
+                session.areas.some((a) =>
+                  a.permissions.some(
+                    (p) =>
+                      p === "content.export" ||
+                      (kind
+                        ? p === `content.${kind}.export`
+                        : /^content\.\w+\.export$/.test(p)),
+                  ),
+                )
+              }
             />
           ) : current === "forms" ? (
             <FormsAndPolls key={generation} />
