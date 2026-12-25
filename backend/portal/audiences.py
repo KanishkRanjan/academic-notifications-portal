@@ -566,11 +566,16 @@ def plan(user, kind, keys, action="write"):
 
 def recipients(keys, at=None):
     """Map each current student's user id to their batch, for the union of the keys."""
-    at = at or timezone.now()
     catalogue = Catalogue()
     targets = [catalogue.targets[k] for k in keys if k in catalogue.targets]
+    return {user_id: batch_id for user_id, batch_id, _, _ in _students(catalogue, targets, at)}
+
+
+def _students(catalogue, targets, at=None):
+    """Each current student of these targets once: user, batch, lab group, and the first target they are in."""
     if not targets:
-        return {}
+        return []
+    at = at or timezone.now()
     enrolled = {}
     offering_ids = {t.offering_id for t in targets if t.offering_id}
     if offering_ids:
@@ -585,9 +590,112 @@ def recipients(keys, at=None):
     for user_id, student_id, batch_id, year_id, lab_id in _memberships(at).values_list(
         "student__user_id", "student_id", "batch_id", "batch__year_id", "lab_group_id"
     ):
-        if any(_matches(t, student_id, batch_id, year_id, lab_id, enrolled, offering_rows) for t in targets):
-            result[user_id] = batch_id
-    return result
+        for t in targets:
+            if _matches(t, student_id, batch_id, year_id, lab_id, enrolled, offering_rows):
+                result[user_id] = (user_id, batch_id, lab_id, t)
+                break
+    return list(result.values())
+
+
+@dataclass
+class Part:
+    """One share of a divided audience."""
+
+    keys: list[str]
+    label: str
+    users: dict[int, int]  # user id to batch
+
+
+PART_SIZES = ("fit", "batch", "lab", "all")
+
+
+def split(keys, by, limit):
+    """Divide an audience so that every student is in exactly one part.
+
+    "fit" puts as many whole batches together as the limit allows, "batch" and "lab" make a part for each
+    batch or lab group, and "all" does not divide. A batch above the limit is divided into its lab groups.
+    """
+    catalogue = Catalogue()
+    chosen = [catalogue.targets[k] for k in keys if k in catalogue.targets]
+    everyone = {user: batch for user, batch, _, _ in _students(catalogue, chosen)}
+    if by == "all" or not everyone:
+        return [Part(list(keys), _labels(chosen), everyone)]
+    order = {key: place for place, key in enumerate(catalogue.targets)}
+
+    def by_batch(target):
+        if target.batch_id:
+            return [target]
+        children = [catalogue.targets[k] for k in catalogue.children.get(target.key, [])]
+        return [t for child in children for t in by_batch(child)]
+
+    pieces = sorted({t.key: t for c in chosen for t in by_batch(c)}.values(), key=lambda t: order[t.key])
+    batches = {}
+    for user, batch, lab, target in _students(catalogue, pieces):
+        batches.setdefault(batch, []).append((user, lab, target))
+    # In the order of the tree, which is by year and then by name.
+    place = {batch.pk: number for number, batch in enumerate(catalogue.batches)}
+    whole = []
+    for batch in sorted(batches, key=lambda pk: place.get(pk, len(place))):
+        rows = batches[batch]
+        targets = {t.key: t for _, _, t in rows}
+        part = _part(order, targets.values(), {user: batch for user, _, _ in rows})
+        whole.append((part, _labs(catalogue, order, batch, rows) if by == "lab" or len(rows) > limit else []))
+    parts = [piece for part, labs in whole for piece in (labs or [part])]
+    if not parts:
+        return [Part(list(keys), _labels(chosen), everyone)]
+    # A batch without a place in the tree cannot be chosen alone, but its students belong to the college.
+    placed = set().union(*(part.users for part in parts))
+    min(parts, key=lambda part: len(part.users)).users.update(
+        {user: batch for user, batch in everyone.items() if user not in placed}
+    )
+    if by != "fit":
+        return parts
+    packed = []
+    for part in parts:
+        if packed and len(packed[-1].users) + len(part.users) <= limit:
+            last = packed[-1]
+            packed[-1] = Part(
+                last.keys + part.keys, f"{last.label}, {part.label}"[:500], {**last.users, **part.users}
+            )
+        else:
+            packed.append(part)
+    return packed
+
+
+def _labels(targets):
+    return ", ".join(t.summary for t in targets)[:500]
+
+
+def _part(order, targets, users):
+    targets = sorted(targets, key=lambda t: order[t.key])
+    return Part([t.key for t in targets], _labels(targets), users)
+
+
+def _labs(catalogue, order, batch, rows):
+    """One batch by lab group. Students without a lab group go into the smallest one."""
+    found, without = {}, {}
+    for user, lab, target in rows:
+        inside = [target, *(catalogue.targets[k] for k in catalogue.children.get(target.key, []))]
+        own = next((t for t in inside if t.lab_id and t.lab_id == lab), None)
+        if own is None:
+            without[user] = batch
+            continue
+        targets, users = found.setdefault(lab, ({}, {}))
+        targets[own.key], users[user] = own, batch
+    parts = [_part(order, targets.values(), users) for targets, users in found.values()]
+    if not parts:
+        return []
+    min(parts, key=lambda part: len(part.users)).users.update(without)
+    return sorted(parts, key=lambda part: order[part.keys[0]])
+
+
+def batches_of(users, at=None):
+    """The batch each of these students is in now."""
+    return dict(
+        _memberships(at or timezone.now())
+        .filter(student__user__in=users)
+        .values_list("student__user_id", "batch_id")
+    )
 
 
 def count(user, kind, keys):

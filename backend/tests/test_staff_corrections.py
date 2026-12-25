@@ -207,7 +207,7 @@ class MeetingTests(CorrectionData, TestCase):
         for user in (self.organizer, self.manager):
             [row] = [r for r in self.read(user, "meetings") if r["id"] == meeting.pk]
             self.assertEqual(row["change"]["join_uri"], LINK)
-            self.assertGreaterEqual(row["change"]["invited"], 5)
+            self.assertGreaterEqual(row["invited"], 5)
         self.change(meeting, self.manager, title="Renamed by a manager")
         # An organizer who lost the permission can no longer change it.
         self.organizer.assignment_set.update(revoked_at=timezone.now())
@@ -218,8 +218,9 @@ class MeetingTests(CorrectionData, TestCase):
         self.assertIn("future", json.dumps(self.change(meeting, starts=self.now.isoformat(), status=400)))
         self.change(meeting, join_uri="https://example.com/abc", status=400)
         self.cancel(meeting, reason="  ", status=400)
-        Meeting.objects.filter(pk=meeting.pk).update(creation_mode="create")
-        self.assertIn("Google made", json.dumps(self.change(meeting, join_uri=LINK, status=400)))
+        Meeting.objects.filter(pk=meeting.pk).update(space="spaces/one")
+        other = LINK.replace("abc", "xyz")
+        self.assertIn("Google made", json.dumps(self.change(meeting, join_uri=other, status=400)))
         Meeting.objects.filter(pk=meeting.pk).update(starts=self.now - 2 * DAY)
         self.assertIn("over", json.dumps(self.change(meeting, title="Late", status=400)))
         self.assertIn("over", json.dumps(self.cancel(meeting, status=400)))

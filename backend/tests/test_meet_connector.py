@@ -15,14 +15,20 @@ from django.utils import timezone
 from portal import google_meet as google, meetings
 from portal.models import (
     Area,
+    Assignment,
     AttendanceSession,
     Audit,
     Conference,
     GoogleIdentity,
-    Meeting,
+    MeetAccount,
     MeetAuthorization,
+    MeetGuest,
     MeetJob,
-    Organizer,
+    Meeting,
+    Membership,
+    Role,
+    Scope,
+    Student,
 )
 
 
@@ -57,16 +63,32 @@ class ProviderFixture(BaseHTTPRequestHandler):
         if self.path == "/v2/spaces":
             if self.server.fail_create:
                 return self.reply({"secret": "do-not-expose"}, 503)
-            return self.reply({"name": "spaces/space1", "meetingUri": "https://meet.google.com/abc-defg-hij"})
+            self.server.made += 1
+            number, config = self.server.made, json.loads(body)["config"]
+            code = "abc-defg-hij" if number == 1 else "abc-defg-hi" + "abcdefghijklmnopqrstuvwxyz"[number]
+            return self.reply(
+                {
+                    "name": f"spaces/space{number}",
+                    "meetingUri": "https://meet.google.com/" + code,
+                    "config": {"accessType": self.server.access or config["accessType"]},
+                }
+            )
+        if self.path.endswith("/members"):
+            return self.reply(
+                {"secret": "do-not-expose"}, self.server.members.get(json.loads(body)["email"], 200)
+            )
         self.reply({}, 404)
+
+    def do_PATCH(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        self.server.requests.append((self.command, self.path, body, self.headers.get("Authorization")))
+        self.reply({"config": json.loads(body)["config"]}, self.server.patch)
 
     def do_GET(self):
         self.server.requests.append((self.command, self.path, "", self.headers.get("Authorization")))
         path = urlsplit(self.path).path
         if path == "/userinfo":
             return self.reply(self.server.info)
-        if path == "/v2/spaces/abc-defg-hij":
-            return self.reply({"name": "spaces/space1", "meetingUri": "https://meet.google.com/abc-defg-hij"})
         record = {
             "name": "conferenceRecords/call1",
             "space": self.server.space,
@@ -172,15 +194,15 @@ class MeetConnectorTests(TestCase):
         self.client.force_login(self.owner)
         self.server.info = {
             "sub": "111",
-            "email": self.owner.email,
+            "email": "meet.host@example.net",
             "email_verified": True,
-            "hd": "example.edu",
         }
         self.server.requests = []
         self.server.fail_create = self.server.fail_import = self.server.fail_token = self.server.active = (
             False
         )
         self.server.space = "spaces/space1"
+        self.server.made, self.server.access, self.server.members, self.server.patch = 0, None, {}, 200
         self.key = Fernet.generate_key().decode()
         self.settings_override = override_settings(
             MEET_CLIENT_ID="synthetic-client",
@@ -195,7 +217,7 @@ class MeetConnectorTests(TestCase):
     def post(self, path, body=None, client=None):
         return (client or self.client).post("/api/" + path, body or {}, content_type="application/json")
 
-    def connect(self, client=None, purpose="organizer"):
+    def connect(self, client=None, purpose="host"):
         client = client or self.client
         response = self.post("google/connect", {"purpose": purpose}, client)
         self.assertEqual(response.status_code, 200, response.content)
@@ -203,7 +225,7 @@ class MeetConnectorTests(TestCase):
         response = client.get("/api/google/callback", {"code": "synthetic-code", "state": params["state"][0]})
         return response, params
 
-    def create(self, mode="create", operation=None):
+    def create(self, mode="create", operation=None, **extra):
         return self.post(
             "meetings",
             {
@@ -213,17 +235,55 @@ class MeetConnectorTests(TestCase):
                 "starts": timezone.now().isoformat(),
                 "mode": mode,
                 "join_uri": "" if mode == "create" else "https://meet.google.com/abc-defg-hij",
+                **extra,
             },
         )
 
+    def made(self, **extra):
+        response = self.create(**extra)
+        self.assertEqual(response.status_code, 200, response.content)
+        return Meeting.objects.get(pk=response.json()["id"])
+
+    def sent(self, method, path):
+        return [json.loads(r[2] or "{}") for r in self.server.requests if r[:2] == (method, path)]
+
+    def status(self, client=None):
+        return (client or self.client).get("/api/google/status").json()
+
+    def later(self):
+        """A minute goes by."""
+        soon = timezone.now() - timedelta(seconds=61)
+        MeetJob.objects.filter(status="queued").update(next_attempt=soon)
+        MeetJob.objects.exclude(started=None).update(started=soon)
+        MeetGuest.objects.exclude(tried_at=None).update(tried_at=soon)
+        while meetings.process_one():
+            pass
+
     def ready(self):
         self.assertEqual(self.connect()[0]["Location"], "/meetings?google=connected")
-        response = self.create()
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertTrue(meetings.process_one())
-        meeting = Meeting.objects.get(pk=response.json()["id"])
-        self.assertEqual(meeting.status, "ready")
+        meeting = self.made()
+        self.assertEqual(
+            (meeting.status, meeting.join_uri), ("ready", "https://meet.google.com/abc-defg-hij")
+        )
         return meeting
+
+    def staff(self, name, capabilities, scope=None):
+        user = User.objects.create_user(username=name, email=f"{name}@example.org")
+        Assignment.objects.create(
+            user=user,
+            role=Role.objects.create(name=name, capabilities=capabilities),
+            scope=scope or self.area.scope,
+            assigned_by=self.owner,
+            reason="Test",
+        )
+        client = Client()
+        client.force_login(user)
+        return client
+
+    def as_student(self):
+        client = Client()
+        client.force_login(self.student)
+        return client
 
     def discover(self, meeting):
         response = self.post(
@@ -248,87 +308,135 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
         self.assertIn("no-store", response["Cache-Control"])
         self.assertEqual(params["code_challenge_method"], ["S256"])
+        self.assertEqual(set(params["scope"][0].split()), {"openid", "email"} | google.MEET_SCOPES)
         self.assertIn("code_verifier", self.server.requests[0][2])
         self.assertFalse(MeetAuthorization.objects.exists())
-        organizer = Organizer.objects.get(user=self.owner)
-        self.assertNotIn("synthetic-refresh", organizer.token_ciphertext)
-        value = google.unseal(organizer.token_ciphertext)
+        account = MeetAccount.objects.get()
+        # It is nobody's sign-in, so it says nothing about who attends.
+        self.assertFalse(GoogleIdentity.objects.exists())
+        self.assertNotIn("synthetic-refresh", account.token_ciphertext)
+        value = google.unseal(account.token_ciphertext)
         value["expires_at"] = 0
-        organizer.token_ciphertext = google.seal(value)
-        organizer.save()
+        account.token_ciphertext = google.seal(value)
+        account.save()
         with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode() + "," + self.key):
-            self.assertEqual(google.access_token(self.owner.pk), "synthetic-access")
+            self.assertEqual(google.access_token(account.pk), "synthetic-access")
         self.assertTrue(any("grant_type=refresh_token" in r[2] for r in self.server.requests))
         # Keep both keys while the refreshed ciphertext uses the new primary key.
-        organizer.refresh_from_db()
         with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode()):
-            self.assertFalse(self.client.get("/api/google/status").json()["organizer_connected"])
-        organizer.token_ciphertext = google.seal(value)
-        organizer.save()
-        self.assertTrue(self.client.get("/api/google/status").json()["organizer_connected"])
+            self.assertFalse(self.status()["automatic"])
+            self.assertFalse(self.status()["accounts"][0]["working"])
+        account.token_ciphertext = google.seal(value)
+        account.save()
+        self.assertTrue(self.status()["automatic"])
         self.assertNotIn("token", self.client.get("/api/google/status").content.decode())
         with override_settings(MEET_TOKEN_KEY="invalid"):
             self.assertFalse(google.configured())
-        # Revocation with the original stored key, before rotation is tested separately above.
-        organizer.token_ciphertext = google.seal(value)
-        organizer.save()
-        self.assertEqual(self.post("google/disconnect").status_code, 200)
-        self.assertFalse(Organizer.objects.exists())
-        self.assertTrue(GoogleIdentity.objects.filter(user=self.owner).exists())
+        self.assertEqual(self.post("google/disconnect", {"account": account.pk}).status_code, 200)
+        self.assertEqual(len([r for r in self.server.requests if r[1] == "/revoke"]), 1)
+        self.assertEqual((self.status()["automatic"], self.status()["accounts"]), (False, []))
+        self.assertEqual(MeetAccount.objects.get().token_ciphertext, "")
 
     def test_a_permission_that_google_ended_is_said_and_can_be_connected_again(self):
         self.ready()
-        organizer = Organizer.objects.get(user=self.owner)
-        value = google.unseal(organizer.token_ciphertext)
-        organizer.token_ciphertext = google.seal({**value, "expires_at": 0})
-        organizer.save()
+        account = MeetAccount.objects.get()
+        value = google.unseal(account.token_ciphertext)
+        account.token_ciphertext = google.seal({**value, "expires_at": 0})
+        account.save()
         self.server.fail_token = True
-        meeting = Meeting.objects.get(pk=self.create().json()["id"])
-        meetings.process_one()
-        meeting.refresh_from_db()
+        meeting = self.made()
         self.assertEqual(meeting.status, "failed")
-        self.assertIn("must connect again", meeting.error)
-        self.assertFalse(self.client.get("/api/google/status").json()["organizer_connected"])
-        self.assertEqual(Audit.objects.get(action="google.ended").target, str(self.owner.pk))
+        self.assertIn("must be connected again", meeting.error)
+        [row] = self.status()["accounts"]
+        self.assertEqual((row["current"], row["working"], self.status()["automatic"]), (True, False, False))
+        self.assertEqual(Audit.objects.get(action="google.ended").target, str(account.pk))
+        self.assertIn("not connected", str(self.create().content))
         self.server.fail_token = False
         self.connect()
-        self.assertTrue(self.client.get("/api/google/status").json()["organizer_connected"])
+        self.assertTrue(self.status()["automatic"])
+        again = {"operation": str(uuid.uuid4()), "kind": "create"}
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", again).status_code, 200)
+        meetings.process_one()
+        meeting.refresh_from_db()
+        self.assertEqual((meeting.status, meeting.error), ("ready", ""))
 
-    def test_an_organizer_whose_key_was_replaced_can_disconnect(self):
+    def test_an_account_whose_key_was_replaced_can_be_removed(self):
         self.ready()
         with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode()):
-            self.assertEqual(self.post("google/disconnect").status_code, 200)
-        self.assertFalse(Organizer.objects.exists())
+            body = {"account": MeetAccount.objects.get().pk}
+            self.assertEqual(self.post("google/disconnect", body).status_code, 200)
+        self.assertEqual(self.status()["accounts"], [])
 
     def test_oauth_session_binding_one_time_expiry_cancellation_and_identity_validation(self):
-        result = self.post("google/connect", {"purpose": "organizer"}).json()
-        state = parse_qs(urlsplit(result["url"]).query)["state"][0]
+        def callback(client=None, **query):
+            return (client or self.client).get("/api/google/callback", query)["Location"]
+
+        def begin(purpose):
+            result = self.post("google/connect", {"purpose": purpose}).json()
+            return parse_qs(urlsplit(result["url"]).query)["state"][0]
+
+        state = begin("host")
         other = Client()
         other.force_login(self.owner)
-        self.assertEqual(
-            other.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
-            "/meetings?google=failed",
-        )
+        self.assertEqual(callback(other, state=state, code="x"), "/meetings?google=failed")
         self.assertEqual(len(self.server.requests), 0)
-        self.assertEqual(
-            self.client.get("/api/google/callback", {"state": state, "error": "access_denied"})["Location"],
-            "/meetings?google=failed",
-        )
+        self.assertEqual(callback(state=state, error="access_denied"), "/meetings?google=failed")
         self.assertFalse(MeetAuthorization.objects.exists())
+        self.assertEqual(callback(state=state, code="x"), "/meetings?google=failed")
+        # The account for attendance must be the person's own. The one for meetings only has to be confirmed.
+        self.assertEqual(self.connect(purpose="identity")[0]["Location"], "/meetings?google=failed")
+        self.assertFalse(GoogleIdentity.objects.exists())
+        # The page gets the plain sentence, and only once.
         self.assertEqual(
-            self.client.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
-            "/meetings?google=failed",
+            self.status()["connection_error"],
+            "Choose the Google account that has the same email address as your Campus account.",
         )
-        self.server.info["email"] = "wrong@example.edu"
+        self.assertEqual(self.status()["connection_error"], "")
+        self.server.info["email_verified"] = False
         self.assertEqual(self.connect()[0]["Location"], "/meetings?google=failed")
-        self.assertFalse(Organizer.objects.exists())
-        result = self.post("google/connect", {"purpose": "identity"}).json()
-        state = parse_qs(urlsplit(result["url"]).query)["state"][0]
+        self.assertFalse(MeetAccount.objects.exists())
+        state = begin("identity")
         MeetAuthorization.objects.update(expires=timezone.now() - timedelta(seconds=1))
-        self.assertEqual(
-            self.client.get("/api/google/callback", {"state": state, "code": "x"})["Location"],
-            "/meetings?google=failed",
-        )
+        self.assertEqual(callback(state=state, code="x"), "/meetings?google=failed")
+
+    def test_only_the_permission_for_it_connects_changes_or_shows_the_account(self):
+        self.connect()
+        account = MeetAccount.objects.get()
+        staff = self.staff("meeting.staff", ["meeting.create", "meeting.manage", "meeting.join"])
+        for path, body in (
+            ("google/connect", {"purpose": "host"}),
+            ("google/disconnect", {"account": account.pk}),
+            ("google/capacity", {"account": account.pk, "capacity": 500}),
+        ):
+            for client in (staff, self.as_student()):
+                self.assertEqual(self.post(path, body, client).status_code, 403, path)
+        self.assertEqual((self.status(staff)["automatic"], self.status(staff)["accounts"]), (True, None))
+        self.assertNotIn("meet.host", staff.get("/api/google/status").content.decode())
+        holder = self.staff("meeting.account", ["meeting.account"])
+        body = {"account": account.pk, "capacity": 500}
+        self.assertEqual(self.post("google/capacity", body, holder).status_code, 200)
+        for wrong in (1, 1001, "500", True, None):
+            self.assertEqual(
+                self.post("google/capacity", {**body, "capacity": wrong}, holder).status_code, 400
+            )
+        self.assertEqual(self.status(holder)["accounts"][0]["capacity"], 500)
+        self.assertEqual(self.connect(holder)[0]["Location"], "/meetings?google=connected")
+        self.assertEqual(self.status(holder)["accounts"][0]["capacity"], 500)
+
+    def test_another_account_makes_the_new_links_and_the_old_one_still_has_its_attendance(self):
+        old = self.ready()
+        first = MeetAccount.objects.get()
+        self.server.info.update(sub="112", email="second.host@example.net")
+        self.connect()
+        self.assertEqual([a["email"] for a in self.status()["accounts"]][0], "second.host@example.net")
+        new = self.made()
+        self.assertNotEqual((old.account_id, old.space), (new.account_id, new.space))
+        self.assertEqual(self.import_conference(self.discover(old)).status, "succeeded")
+        self.assertEqual(self.post("google/disconnect", {"account": first.pk}).status_code, 200)
+        self.assertTrue(self.status()["automatic"])
+        response = self.post(f"meetings/{old.pk}/jobs", {"operation": str(uuid.uuid4()), "kind": "discover"})
+        meetings.process_one()
+        self.assertIn("not connected", MeetJob.objects.get(pk=response.json()["id"]).error)
 
     def test_student_identity_connection_has_no_meet_scope_or_staff_privileges(self):
         client = Client()
@@ -337,8 +445,8 @@ class MeetConnectorTests(TestCase):
         response, params = self.connect(client, "identity")
         self.assertEqual(response["Location"], "/meetings?google=connected")
         self.assertEqual(set(params["scope"][0].split()), {"openid", "email"})
-        self.assertFalse(Organizer.objects.exists())
-        self.assertEqual(self.post("google/connect", {"purpose": "organizer"}, client).status_code, 403)
+        self.assertFalse(MeetAccount.objects.exists())
+        self.assertEqual(self.post("google/connect", {"purpose": "host"}, client).status_code, 403)
         self.assertEqual(self.post("meetings", {}, client).status_code, 400)
         self.assertEqual(Client().get("/api/google/status").status_code, 403)
 
@@ -434,74 +542,115 @@ class MeetConnectorTests(TestCase):
         report = meetings.report(self.owner, conference)
         self.assertTrue(all(r["user_id"] is None for r in report["rows"]))
 
-    def test_uncertain_creation_is_not_retried_and_can_be_reconciled_by_link(self):
+    def test_a_link_that_google_could_not_make_at_once_comes_later(self):
         self.connect()
         self.server.fail_create = True
-        response = self.create()
-        meeting = Meeting.objects.get(pk=response.json()["id"])
-        meetings.process_one()
+        meeting = self.made()
+        self.assertEqual(meeting.status, "queued")
+        self.assertIn("temporarily unavailable", meeting.error)
+        self.assertFalse(meetings.process_one())  # not before a minute has gone by
+        student = self.as_student()
+        [row] = student.get("/api/meetings").json()
+        self.assertEqual((row["joinable"], row["error"], row["jobs"]), (False, "", []))
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=student).status_code, 400)
+        self.server.fail_create = False
+        self.later()
         meeting.refresh_from_db()
-        self.assertEqual(meeting.status, "uncertain")
+        self.assertEqual((meeting.status, meeting.error), ("ready", ""))
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=student).status_code, 200)
+
+    def test_after_five_failures_staff_try_again_or_use_their_own_link(self):
+        self.connect()
+        self.server.fail_create = True
+        first, second = self.made(), self.made()
+        for _ in range(5):
+            self.later()
+        for meeting in (first, second):
+            meeting.refresh_from_db()
+            self.assertEqual(meeting.status, "failed")
         self.assertFalse(meetings.process_one())
-        self.assertEqual(len([r for r in self.server.requests if r[0] == "POST" and r[1] == "/v2/spaces"]), 1)
-        self.assertEqual(
-            self.post(
-                f"meetings/{meeting.pk}/jobs",
-                {
-                    "operation": str(uuid.uuid4()),
-                    "kind": "associate",
-                    "join_uri": "https://meet.google.com/abc-defg-hij",
-                },
-            ).status_code,
-            200,
-        )
+        self.server.fail_create = False
+        again = {"operation": str(uuid.uuid4()), "kind": "create"}
+        outsider = self.staff("other.creator", ["meeting.create"])
+        self.assertEqual(self.post(f"meetings/{first.pk}/jobs", again, outsider).status_code, 403)
+        self.assertEqual(self.post(f"meetings/{first.pk}/jobs", again).status_code, 200)
         meetings.process_one()
+        first.refresh_from_db()
+        self.assertEqual(first.status, "ready")
+        self.assertEqual(
+            self.post(f"meetings/{first.pk}/jobs", {**again, "operation": str(uuid.uuid4())}).status_code, 400
+        )
+        own = "https://meet.google.com/own-link-abc"
+        body = {"title": second.title, "starts": second.starts.isoformat(), "join_uri": own}
+        self.assertEqual(self.post(f"meetings/{second.pk}/change", body).status_code, 200)
+        second.refresh_from_db()
+        self.assertEqual((second.join_uri, second.status, second.account_id), (own, "linked", None))
+        self.assertEqual(
+            self.post(f"meetings/{first.pk}/change", {**body, "title": first.title}).status_code, 400
+        )
+
+    def test_a_typed_link_wins_over_one_that_google_is_still_making(self):
+        self.connect()
+        self.server.fail_create = True
+        meeting = self.made()
+        self.server.fail_create = False
+        own = "https://meet.google.com/own-link-abc"
+
+        def typed_meanwhile(job):
+            result = run_remote(job)
+            body = {"title": meeting.title, "starts": meeting.starts.isoformat(), "join_uri": own}
+            self.assertEqual(self.post(f"meetings/{meeting.pk}/change", body).status_code, 200)
+            return result
+
+        run_remote = meetings.run_remote
+        with patch("portal.meetings.run_remote", side_effect=typed_meanwhile):
+            self.later()
         meeting.refresh_from_db()
-        self.assertEqual(meeting.status, "ready")
+        self.assertEqual((meeting.join_uri, meeting.space, meeting.status), (own, "", "linked"))
 
     def test_disabled_configuration_csrf_key_failure_and_worker_permission_loss(self):
         with override_settings(MEET_CLIENT_ID=""):
-            self.assertFalse(self.client.get("/api/google/status").json()["configured"])
-            self.assertEqual(self.post("google/connect", {"purpose": "organizer"}).status_code, 400)
+            self.assertFalse(self.status()["configured"])
+            self.assertEqual(self.post("google/connect", {"purpose": "host"}).status_code, 400)
             self.assertEqual(self.create("link").status_code, 200)
             self.assertEqual(self.create().status_code, 400)
         protected = Client(enforce_csrf_checks=True)
         protected.force_login(self.owner)
-        self.assertEqual(self.post("google/connect", {"purpose": "organizer"}, protected).status_code, 403)
+        self.assertEqual(self.post("google/connect", {"purpose": "host"}, protected).status_code, 403)
         self.connect()
+        self.server.fail_create = True
         self.create()
+        self.server.fail_create, before = False, len(self.sent("POST", "/v2/spaces"))
         self.owner.is_active = False
         self.owner.save()
-        meetings.process_one()
-        job = MeetJob.objects.get(kind="create")
-        self.assertNotEqual(job.status, "succeeded")
-        self.assertFalse(any(r[1] == "/v2/spaces" for r in self.server.requests))
+        self.later()
+        self.assertEqual(MeetJob.objects.get(kind="create").status, "failed")
+        self.assertEqual(len(self.sent("POST", "/v2/spaces")), before)
 
-    def test_job_retry_identity_conflicts_and_stale_creation_are_explicit(self):
+    def test_job_retry_identity_conflicts_and_an_interrupted_creation(self):
         meeting = self.ready()
         values = {"operation": str(uuid.uuid4()), "kind": "discover"}
         first = self.post(f"meetings/{meeting.pk}/jobs", values)
         self.assertEqual(first.status_code, 200)
         MeetJob.objects.filter(pk=first.json()["id"]).update(status="running", started=timezone.now())
         self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", values).json(), first.json())
-        values["kind"] = "associate"
-        values["join_uri"] = "https://meet.google.com/abc-defg-hij"
-        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", values).status_code, 400)
+        for kind in ("guests", "associate"):
+            self.assertEqual(
+                self.post(f"meetings/{meeting.pk}/jobs", {**values, "kind": kind}).status_code, 400
+            )
         self.assertEqual(MeetJob.objects.count(), 2)
-        MeetJob.objects.filter(pk=first.json()["id"]).update(status="failed")
-        GoogleIdentity.objects.filter(user=self.owner).update(subject="333")
-        self.assertEqual(self.connect()[0]["Location"], "/meetings?google=failed")
+        GoogleIdentity.objects.create(user=self.owner, subject="333")
+        self.server.info["email"] = self.owner.email
+        self.assertEqual(self.connect(purpose="identity")[0]["Location"], "/meetings?google=failed")
         self.assertEqual(GoogleIdentity.objects.get(user=self.owner).subject, "333")
-        response = self.create()
-        stale = MeetJob.objects.get(meeting_id=response.json()["id"])
-        stale.status = "running"
-        stale.started = timezone.now() - timedelta(minutes=11)
-        stale.save()
-        calls = len(self.server.requests)
-        self.assertFalse(meetings.process_one())
-        stale.refresh_from_db()
-        self.assertEqual(stale.status, "uncertain")
-        self.assertEqual(len(self.server.requests), calls)
+        with patch("portal.meetings._links_now"):
+            other = self.made()
+        MeetJob.objects.filter(meeting=other).update(
+            status="running", started=timezone.now() - timedelta(minutes=11), attempts=1
+        )
+        self.assertTrue(meetings.process_one())
+        other.refresh_from_db()
+        self.assertEqual(other.status, "ready")
 
     def test_a_job_that_always_breaks_ends_as_failed(self):
         meeting = self.ready()
@@ -515,17 +664,136 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(job.values_list("status", "attempts").get(), ("queued", 1))
         # One that stops its worker every time is not started forever either.
         long_ago = timezone.now() - timedelta(minutes=11)
-        job.update(status="running", started=long_ago, attempts=meetings.MAX_ATTEMPTS)
+        for row in (job, MeetJob.objects.filter(kind="create")):
+            row.update(status="running", started=long_ago, attempts=meetings.MAX_ATTEMPTS)
         self.assertFalse(meetings.process_one())
         self.assertEqual(job.get().status, "failed")
-        # Whether Google made the space is not known, so it is never made twice.
-        created = MeetJob.objects.filter(meeting_id=self.create().json()["id"])
-        with patch("portal.meetings.run_remote", side_effect=KeyError), self.assertLogs("portal.meetings"):
-            meetings.process_one()
-        self.assertEqual(created.get().status, "uncertain")
+
+    # --- who gets in ------------------------------------------------------------------------------
+
+    def test_anyone_with_the_link_or_only_the_invited(self):
+        self.connect()
+        open_call = self.made()
+        self.assertEqual(self.sent("POST", "/v2/spaces"), [{"config": {"accessType": "OPEN"}}])
+        self.assertFalse(meetings.process_one())
+        closed = self.made(entry="invited")
+        self.assertEqual(self.sent("POST", "/v2/spaces")[1], {"config": {"accessType": "RESTRICTED"}})
+        self.later()
+        students = {u.email for u in closed.audience.all()}
+        self.assertGreater(len(students), 1)
+        self.assertEqual({m["email"] for m in self.sent("POST", "/v2/spaces/space2/members")}, students)
+        self.assertFalse(any("role" in m for m in self.sent("POST", "/v2/spaces/space2/members")))
+        rows = {r["id"]: r for r in self.client.get("/api/meetings").json()}
+        self.assertIsNone(rows[open_call.pk]["guests"])
+        self.assertEqual(rows[closed.pk]["guests"], {"added": len(students), "refused": 0, "waiting": 0})
+        self.assertIsNone(self.as_student().get("/api/meetings").json()[1]["guests"])
+
+        def switch(meeting, entry):
+            body = {"title": meeting.title, "starts": meeting.starts.isoformat(), "entry": entry}
+            self.assertEqual(self.post(f"meetings/{meeting.pk}/change", body).status_code, 200)
+            self.later()
+
+        path = "/v2/spaces/space1?updateMask=config.accessType"
+        switch(open_call, "invited")
+        self.assertEqual(self.sent("PATCH", path), [{"config": {"accessType": "RESTRICTED"}}])
+        self.assertEqual(len(self.sent("POST", "/v2/spaces/space1/members")), len(students))
+        switch(open_call, "open")
+        self.assertEqual(self.sent("PATCH", path)[1], {"config": {"accessType": "OPEN"}})
+        switch(open_call, "invited")
+        self.assertEqual(len(self.sent("POST", "/v2/spaces/space1/members")), len(students))
+
+    def test_a_different_answer_from_google_about_who_gets_in_is_corrected(self):
+        self.connect()
+        self.server.access = "TRUSTED"
+        self.made()
+        self.later()
+        path = "/v2/spaces/space1?updateMask=config.accessType"
+        self.assertEqual(self.sent("PATCH", path), [{"config": {"accessType": "OPEN"}}])
+
+    def many(self, count):
+        """More students in the batch of the demo student."""
+        membership = Membership.objects.filter(student__user=self.student, ends=None).first()
+        for number in range(count):
+            user = User.objects.create_user(username=f"extra{number}", email=f"extra{number}@example.invalid")
+            student = Student.objects.create(
+                user=user,
+                registration=f"EXTRA-{number}",
+                admission_cohort=membership.student.admission_cohort,
+            )
+            Membership.objects.create(student=student, batch=membership.batch, starts=membership.starts)
+
+    def test_guest_lists_keep_to_what_google_takes_in_a_minute(self):
+        self.connect()
+        self.many(100)
+        self.server.members = {
+            "extra3@example.invalid": 400,
+            "extra4@example.invalid": 403,
+            "extra5@example.invalid": 409,
+        }
+        meeting = self.made(entry="invited")
+        everyone = meeting.audience.count()
+        path = "/v2/spaces/space1/members"
+        while meetings.process_one():
+            pass
+        self.assertEqual(len(self.sent("POST", path)), 80)
+        MeetJob.objects.filter(status="queued").update(next_attempt=timezone.now())
+        meetings.process_one()
+        self.assertEqual(len(self.sent("POST", path)), 80)  # the minute is not over
+        self.later()
+        self.assertEqual(len(self.sent("POST", path)), everyone)
+        row = self.client.get("/api/meetings").json()[0]
+        self.assertEqual(row["guests"], {"added": everyone - 2, "refused": 2, "waiting": 0})
+        self.assertNotIn("do-not-expose", json.dumps(row))
+        self.server.members = {}
+        again = {"operation": str(uuid.uuid4()), "kind": "guests"}
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", again).status_code, 200)
+        self.later()
+        self.assertEqual(len(self.sent("POST", path)), everyone + 2)
+        self.assertEqual(self.client.get("/api/meetings").json()[0]["guests"]["refused"], 0)
+
+    def test_a_busy_google_does_not_lose_or_repeat_a_guest(self):
+        self.connect()
+        self.server.members = {self.student.email: 429}
+        meeting = self.made(entry="invited")
+        self.later()
+        job = MeetJob.objects.get(kind="guests")
+        self.assertEqual(job.status, "queued")
+        self.server.members = {}
+        self.later()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "succeeded")
+        self.assertEqual(
+            meeting.guests.filter(status="added").count(), meeting.audience.filter(is_active=True).count()
+        )
+
+    def test_staff_with_the_permission_join_any_call_as_co_host(self):
+        self.connect()
+        meeting = self.made()
+        joiner = self.staff("talk.giver", ["meeting.join"])
+        for _ in range(2):
+            self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=joiner).status_code, 200)
+        path = "/v2/spaces/space1/members"
+        self.assertEqual(self.sent("POST", path), [{"email": "talk.giver@example.org", "role": "COHOST"}])
+        [row] = joiner.get("/api/meetings").json()
+        self.assertEqual((row["joinable"], row["change"]), (True, None))
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=self.as_student()).status_code, 200)
+        self.assertEqual(len(self.sent("POST", path)), 1)
+        # Google said no: they still get the link.
+        self.server.members = {"second.giver@example.org": 403}
+        second = self.staff("second.giver", ["meeting.join"])
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=second).status_code, 200)
+        # Reading attendance is not joining, and another area is another area.
+        reader = self.staff("reader", ["meeting.attendance.read"])
+        self.assertFalse(reader.get("/api/meetings").json()[0]["joinable"])
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=reader).status_code, 403)
+        elsewhere = self.staff(
+            "elsewhere", ["meeting.join"], Scope.objects.filter(batch__isnull=False, offering=None).first()
+        )
+        self.assertEqual(elsewhere.get("/api/meetings").json(), [])
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/join", client=elsewhere).status_code, 403)
 
     def test_report_only_permission_does_not_grant_import_or_outside_scope_access(self):
-        from portal.models import Role, Assignment, Scope, Batch
+        from portal.models import Batch
 
         meeting = self.ready()
         conference = self.discover(meeting)

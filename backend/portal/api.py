@@ -48,7 +48,6 @@ from . import (
 from .dates import sensible
 from .models import (
     AnnouncementTopic,
-    GoogleIdentity,
     Conference,
     Area,
     AccountSecurity,
@@ -1227,20 +1226,21 @@ def handle(request, route):
     if route == "google/status" and method == "GET":
         return Response(
             {
-                "configured": google_meet.configured(),
-                "identity_connected": GoogleIdentity.objects.filter(user=request.user).exists(),
-                "organizer_connected": google_meet.connected(request.user),
-                "can_organize": google_meet.organizer_allowed(request.user),
-                "connection_error": request.session.get("google_connection_error", ""),
+                **google_meet.status(request.user),
+                # Said once, to whoever just came back from Google.
+                "connection_error": request.session.pop("google_connection_error", ""),
             }
         )
     if route == "google/connect" and method == "POST":
         return Response({"url": google_meet.begin(request, data.get("purpose"))})
     if route == "google/disconnect" and method == "POST":
         try:
-            google_meet.disconnect(request.user)
+            google_meet.disconnect(request.user, number(data.get("account")))
         except google_meet.ProviderError as error:
             raise ValidationError(str(error)) from None
+        return Response({"ok": True})
+    if route == "google/capacity" and method == "POST":
+        google_meet.set_capacity(request.user, number(data.get("account")), data.get("capacity"))
         return Response({"ok": True})
     if route == "google/callback" and method == "GET":
         from django.http import HttpResponseRedirect
@@ -1251,7 +1251,9 @@ def handle(request, route):
             request.session.pop("google_connection_error", None)
         except (ValidationError, google_meet.ProviderError) as error:
             result = "failed"
-            request.session["google_connection_error"] = str(error)[:300]
+            # Django keeps the messages of a ValidationError in a list.
+            words = " ".join(error.messages) if isinstance(error, ValidationError) else str(error)
+            request.session["google_connection_error"] = words[:300]
         response = HttpResponseRedirect("/meetings?google=" + result)
         response["Referrer-Policy"] = "no-referrer"
         return response
@@ -1261,6 +1263,10 @@ def handle(request, route):
         parsed = meetings.CreateInput(data=data)
         parsed.is_valid(raise_exception=True)
         return Response({"id": meetings.create(request.user, parsed.validated_data).pk})
+    if route == "meetings/plan" and method == "POST":
+        parsed = meetings.DivideInput(data=data)
+        parsed.is_valid(raise_exception=True)
+        return Response(meetings.preview(request.user, parsed.validated_data))
     if len(parts) == 3 and parts[0] == "meetings" and parts[1].isdecimal():
         meeting = get_object_or_404(Meeting, pk=parts[1])
         if parts[2] == "join" and method == "POST":
@@ -1272,7 +1278,7 @@ def handle(request, route):
             if parts[2] == "change":
                 meetings.change(request.user, meeting, parsed.validated_data)
             else:
-                meetings.cancel(request.user, meeting, parsed.validated_data["reason"])
+                meetings.cancel(request.user, meeting, **parsed.validated_data)
             return Response({"ok": True})
         if parts[2] == "jobs" and method == "POST":
             parsed = meetings.JobInput(data=data)

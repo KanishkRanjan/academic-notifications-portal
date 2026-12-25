@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from portal import overview
 from portal.management.commands import seed_demo
-from portal.models import Form, Membership, Outbox, Poll, Revision, Seat
+from portal.models import Form, Meeting, Membership, Outbox, Poll, Revision, Seat
 
 
 @override_settings(DEBUG=True)
@@ -24,6 +24,10 @@ class FillDemoTests(TestCase):
         seen = overview.read(guest)["student"]
         self.assertEqual({t["type"] for t in seen["tasks"]}, {"post", "form", "poll"})
         self.assertTrue(seen["classes"]["covered"] and seen["meetings"])
+        # One talk was divided by batch, and a student is told about their own call only.
+        calls = Meeting.objects.exclude(group=None)
+        self.assertEqual((calls.count(), calls.values("group").distinct().count()), (2, 1))
+        self.assertEqual(calls.filter(audience=guest).count(), 1)
         self.assertEqual(Seat.objects.filter(student__user=guest).count(), 2)
         # Nothing waits for an invented address. One failed email stays, so that staff can see one.
         self.assertEqual(Outbox.objects.get(), failed)

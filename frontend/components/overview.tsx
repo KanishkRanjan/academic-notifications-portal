@@ -447,7 +447,7 @@ const ACTIONS = {
     href: () => `${portalPaths.roster}?tab=batches`,
   },
   meeting: {
-    label: "Share a meeting",
+    label: "Create a meeting",
     icon: Video,
     href: () => `${portalPaths.meetings}?new=1`,
   },

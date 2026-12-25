@@ -297,16 +297,14 @@ const chapters = {
     await page.press("Go back");
 
     await page.open("/meetings");
-    await page.press("Share a meeting");
+    await page.press("Create meeting");
     await page.fill("Title", "Mentor meeting for first year");
-    await page.fill("Google Meet link", "https://meet.google.com/abc-defg-hij");
-    await page.fill("Starts", `${day(4)}T16:00`);
     await choose("Choose who receives this", "Expand College-wide", "Year 1");
-    await page.picture("meetings-share", { from: "main form" });
-    await page.press("Share meeting");
-    await page.see("Meeting shared.");
-    await page.open("/meetings");
-    await page.press("Mentor meeting for first year");
+    await page.fill("Starts", `${day(4)}T16:00`);
+    await page.see("Divide into several calls");
+    await page.picture("meetings-create", { from: ".meeting-creator" });
+    await page.press("Create meeting");
+    await page.see("Copy link");
     await page.press("Change meeting");
     await page.fill("Starts", `${day(5)}T16:00`);
     await page.see("get a message");
@@ -315,6 +313,27 @@ const chapters = {
     await page.press("Cancel meeting");
     await page.see("Reason for students");
     await page.press("Keep meeting");
+
+    await page.open("/meetings");
+    await page.press("Create meeting");
+    await page.fill("Title", "Welcome to the new semester");
+    await choose("Choose who receives this", "College-wide");
+    await page.fill("Starts", `${day(6)}T10:00`);
+    await page.see("Press a time to change it.");
+    await page.picture("meetings-divide", { from: ".call-box", pad: 12 });
+    await page.press("Create meeting");
+    await page.see("4 calls");
+    await page.picture("meetings-calls", {
+      from: "section:has(> .call-list)",
+      pad: 16,
+    });
+    await page.open("/meetings");
+    await page.press("Google account for meetings");
+    await page.see("People in one call");
+    await page.picture("meetings-account", {
+      from: ".fold[open]",
+      pad: 12,
+    });
   },
   async reports() {
     await page.open("/reports");

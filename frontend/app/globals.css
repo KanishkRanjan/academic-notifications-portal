@@ -3349,6 +3349,146 @@ pre {
 .meeting-creator {
   margin-bottom: 32px;
 }
+.entry-field {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+.entry-field legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+.entry-field .choice {
+  align-items: flex-start;
+}
+.entry-field small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+/* What Campus does with more students than one call takes. */
+.call-box {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: var(--brand-0);
+}
+.call-box > p {
+  margin: 0;
+  font-size: var(--text-14);
+}
+.call-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+}
+@media (min-width: 1180px) {
+  .call-choices {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+.call-choices .field {
+  margin: 0;
+}
+.call-plan,
+.call-list {
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-14);
+  list-style: none;
+}
+.call-plan li {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+}
+.call-plan li > span {
+  overflow-wrap: anywhere;
+}
+.call-plan .text-button {
+  justify-self: start;
+  min-height: 40px;
+  padding: 0;
+}
+.call-plan .is-over {
+  color: var(--error-700);
+  font-weight: 550;
+}
+.creator-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+.call-list {
+  margin-top: 8px;
+}
+.call-list li {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 64px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+.call-list li.is-now {
+  background: var(--brand-0);
+}
+.call-list small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-14);
+}
+.call-list em {
+  color: var(--warning-700);
+  font-style: normal;
+  font-weight: 550;
+}
+.call-time em {
+  display: block;
+}
+.call-list a {
+  color: var(--ink);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.call-list a[aria-current] {
+  color: var(--accent);
+}
+.call-list .is-off a {
+  color: var(--muted);
+}
+.call-list .is-off time {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.call-list .is-off em {
+  color: var(--error-700);
+}
+.account-limit {
+  display: grid;
+  grid-template-columns: 160px auto;
+  justify-content: start;
+  align-items: end;
+  gap: 8px 12px;
+}
+.account-limit > .field {
+  margin: 0;
+}
+.account-limit > .button {
+  justify-self: start;
+}
+.account-limit > p {
+  grid-column: 1 / -1;
+}
 .fold-body .meeting-actions {
   margin: 0;
 }
@@ -7485,6 +7625,33 @@ dialog:has(.class-groups) .document-editor-grid {
 
 /* Phone controls. Last, so every control follows them. */
 @media (max-width: 600px) {
+  .call-choices .field:nth-child(-n + 2) {
+    grid-column: 1 / -1;
+  }
+  .call-box {
+    padding: 16px;
+  }
+  .call-plan li {
+    grid-template-columns: 108px minmax(0, 1fr);
+    padding: 8px 0;
+  }
+  .call-plan li > :last-child {
+    grid-column: 2;
+  }
+  .call-list li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 0;
+  }
+  .call-list li.is-now {
+    margin-inline: -12px;
+    padding-inline: 12px;
+  }
+  .call-time {
+    grid-column: 1 / -1;
+  }
+  .creator-end > .button {
+    width: 100%;
+  }
   /* Buttons in one group share the width; one left alone on a line fills it. */
   .draft-actions > .button,
   .meeting-actions > .button,

@@ -14,24 +14,22 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 from . import access
-from .models import GoogleIdentity, Organizer, MeetAuthorization
+from .models import GoogleIdentity, MeetAccount, MeetAuthorization
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API_URL = "https://meet.googleapis.com/v2/"
-MEET_SCOPES = {
-    "https://www.googleapis.com/auth/meetings.space.created",
-    "https://www.googleapis.com/auth/meetings.space.readonly",
-}
+# Calls that Campus made: their links, guest lists and attendance. Nothing else in the account.
+MEET_SCOPES = {"https://www.googleapis.com/auth/meetings.space.created"}
 
 
 class ProviderError(Exception):
-    def __init__(self, message, retryable=False, uncertain=False, refused=False):
+    def __init__(self, message, retryable=False, refused=False, status=None):
         self.refused = refused  # Google ended the permission itself, so trying again cannot help.
         self.retryable = retryable
-        self.uncertain = uncertain
+        self.status = status
         super().__init__(message)
 
 
@@ -88,21 +86,22 @@ def permission_ended(response):
         return False
 
 
-def http_request(method, url, **kwargs):
+def http_request(method, url, timeout=20, **kwargs):
     try:
-        response = httpx.request(method, url, timeout=20, follow_redirects=False, **kwargs)
+        response = httpx.request(method, url, timeout=timeout, follow_redirects=False, **kwargs)
     except httpx.TransportError:
-        raise ProviderError(
-            "Google could not be reached. Try again later.", retryable=True, uncertain=method == "POST"
-        ) from None
+        raise ProviderError("Google could not be reached. Try again later.", retryable=True) from None
     if response.status_code >= 400 or response.is_redirect:
         if response.status_code in {401, 403}:
-            raise ProviderError("Google authorization is unavailable. Reconnect or check Workspace access.")
+            raise ProviderError(
+                "Google did not allow this. Connect the Google account for meetings again.",
+                status=response.status_code,
+            )
         raise ProviderError(
             "Google rejected the request or is temporarily unavailable.",
             retryable=response.status_code == 429 or response.status_code >= 500,
-            uncertain=method == "POST" and response.status_code >= 500,
             refused=url == TOKEN_URL and permission_ended(response),
+            status=response.status_code,
         )
     try:
         data = response.json()
@@ -110,25 +109,15 @@ def http_request(method, url, **kwargs):
             raise ValueError
         return data
     except (ValueError, TypeError):
-        raise ProviderError("Google returned an invalid response.", uncertain=method == "POST") from None
-
-
-def organizer_allowed(user):
-    from .models import Area
-
-    return any(
-        {"meeting.create", "meeting.manage"} & set(access.resolve(user, area)["permissions"])
-        for area in Area.objects.select_related("scope", "category")
-    )
+        raise ProviderError("Google returned an invalid response.") from None
 
 
 def begin(request, purpose):
-    if purpose not in {"identity", "organizer"}:
-        raise ValidationError("Choose identity or organizer connection.")
-    if purpose == "organizer" and not organizer_allowed(request.user):
-        from django.core.exceptions import PermissionDenied
-
-        raise PermissionDenied("Meeting creation or management permission is required.")
+    """The address at Google where someone connects their own account, or the one that makes the links."""
+    if purpose not in {"identity", "host"}:
+        raise ValidationError("Choose which Google account to connect.")
+    if purpose == "host":
+        access.require_global(request.user, "meeting.account")
     require_configuration()
     if not request.session.session_key:
         request.session.save()
@@ -142,7 +131,7 @@ def begin(request, purpose):
         purpose=purpose,
         expires=timezone.now() + timedelta(minutes=10),
     )
-    scopes = {"openid", "email"} | (MEET_SCOPES if purpose == "organizer" else set())
+    scopes = {"openid", "email"} | (MEET_SCOPES if purpose == "host" else set())
     params = {
         "client_id": settings.MEET_CLIENT_ID,
         "redirect_uri": settings.MEET_REDIRECT_URI,
@@ -155,7 +144,7 @@ def begin(request, purpose):
         "code_challenge_method": "S256",
         "prompt": "consent select_account",
     }
-    if purpose == "organizer":
+    if purpose == "host":
         params["access_type"] = "offline"
     return AUTH_URL + "?" + urlencode(params)
 
@@ -182,8 +171,8 @@ def complete(request):
         auth.delete()
     if request.GET.get("error") or not request.GET.get("code"):
         raise ValidationError("Google connection was cancelled. No account was connected.")
-    if purpose == "organizer" and not organizer_allowed(request.user):
-        raise ValidationError("Your meeting permissions changed. No account was connected.")
+    if purpose == "host" and not access.has_global(request.user, "meeting.account"):
+        raise ValidationError("Your permissions changed. No account was connected.")
     token = request_provider_token(
         {
             "code": request.GET["code"],
@@ -193,24 +182,23 @@ def complete(request):
         }
     )
     info = http_request("GET", USERINFO_URL, headers={"Authorization": "Bearer " + token["access_token"]})
-    subject = info.get("sub", "")
+    subject, email = info.get("sub", ""), info.get("email")
     if (
         not isinstance(subject, str)
         or not re.fullmatch(r"[0-9]{1,200}", subject)
         or info.get("email_verified") is not True
-        or not request.user.email
-        or not isinstance(info.get("email"), str)
-        or info["email"].casefold() != request.user.email.casefold()
+        or not isinstance(email, str)
+        or not email
     ):
-        raise ValidationError("Use the verified Google email recorded on your college account.")
+        raise ValidationError("Google did not confirm the address of this account.")
+    if purpose == "host":
+        return _connect_host(request.user, subject, email, token)
+    if not request.user.email or email.casefold() != request.user.email.casefold():
+        raise ValidationError(
+            "Choose the Google account that has the same email address as your Campus account."
+        )
     if settings.MEET_ALLOWED_DOMAIN and info.get("hd") != settings.MEET_ALLOWED_DOMAIN:
         raise ValidationError("Use your college Google Workspace account.")
-    if purpose == "organizer" and (
-        not MEET_SCOPES.issubset(set(token.get("scope", "").split())) or not token.get("refresh_token")
-    ):
-        raise ValidationError(
-            "Google did not grant offline Meet access. Reconnect and grant the requested permissions."
-        )
     with transaction.atomic():
         # Serialize identity binding for one portal account; uniqueness also guards Google subject reuse.
         from django.contrib.auth.models import User
@@ -224,9 +212,27 @@ def complete(request):
                 "This Google identity conflicts with an existing connection. Contact an administrator."
             )
         GoogleIdentity.objects.get_or_create(user=request.user, subject=subject)
-        if purpose == "organizer":
-            Organizer.objects.update_or_create(user=request.user, defaults={"token_ciphertext": seal(token)})
         access.audit(request.user, "google.connected", purpose, "Verified Google account connection")
+
+
+@transaction.atomic
+def _connect_host(user, subject, email, token):
+    """Make this the account for new meetings. It may be any account, also one that nobody here signs in with."""
+    if not MEET_SCOPES.issubset(set(token.get("scope", "").split())) or not token.get("refresh_token"):
+        raise ValidationError("Google did not allow Campus to make meetings. Connect again and allow it.")
+    access.lock_portal()
+    MeetAccount.objects.filter(current=True).exclude(subject=subject).update(current=False)
+    account, _ = MeetAccount.objects.update_or_create(
+        subject=subject,
+        defaults={
+            "email": email,
+            "token_ciphertext": seal(token),
+            "current": True,
+            "connected_by": user,
+            "connected_at": timezone.now(),
+        },
+    )
+    access.audit(user, "google.connected", account.pk, "Google account for meetings")
 
 
 def request_provider_token(values):
@@ -244,13 +250,16 @@ def request_provider_token(values):
     return {k: token[k] for k in ("access_token", "refresh_token", "expires_at", "scope") if k in token}
 
 
-def access_token(user_id):
+NOT_CONNECTED = "The Google account of this meeting is not connected."
+
+
+def access_token(account_id):
     require_configuration()
     with transaction.atomic():
-        organizer = Organizer.objects.select_for_update().filter(user_id=user_id).first()
-        if not organizer:
-            raise ProviderError("The organizer must connect their Google account.")
-        token = unseal(organizer.token_ciphertext)
+        account = MeetAccount.objects.select_for_update().filter(pk=account_id).first()
+        if not account or not account.token_ciphertext:
+            raise ProviderError(NOT_CONNECTED)
+        token = unseal(account.token_ciphertext)
         if token["expires_at"] > (timezone.now() + timedelta(seconds=60)).timestamp():
             return token["access_token"]
         try:
@@ -261,36 +270,89 @@ def access_token(user_id):
             if not error.refused:
                 raise
             # The stored permission is worth nothing now. Without it the page says so and offers to connect.
-            organizer.delete()
-            access.audit(None, "google.ended", user_id)
+            account.token_ciphertext = ""
+            account.save(update_fields=["token_ciphertext"])
+            access.audit(None, "google.ended", account.pk)
         else:
             token.update(new)
-            organizer.token_ciphertext = seal(token)
-            organizer.save(update_fields=["token_ciphertext"])
+            account.token_ciphertext = seal(token)
+            account.save(update_fields=["token_ciphertext"])
             return token["access_token"]
-    raise ProviderError("Google ended the organizer's permission. The organizer must connect again.")
+    raise ProviderError(
+        "Google ended the permission of the account for meetings. It must be connected again."
+    )
 
 
-def connected(user):
-    """Whether the portal holds a permission from this organizer that it can still read."""
-    organizer = Organizer.objects.filter(user=user).first()
+def usable(account):
+    """Whether the portal holds a permission from this account that it can still read."""
     try:
-        return bool(organizer and unseal(organizer.token_ciphertext))
+        return bool(account and account.token_ciphertext and unseal(account.token_ciphertext))
     except (ProviderError, ValidationError):
         return False
 
 
-def api(user_id, method, resource, **kwargs):
+def current():
+    """The account that makes the links of new meetings, if there is one that works."""
+    account = MeetAccount.objects.filter(current=True).first() if configured() else None
+    return account if usable(account) else None
+
+
+def status(user):
+    """What the Meetings page needs to know about Google. Only those who connect the account see which it is."""
+    may_connect = access.has_global(user, "meeting.account")
+    return {
+        "configured": configured(),
+        "identity_connected": GoogleIdentity.objects.filter(user=user).exists(),
+        "automatic": current() is not None,
+        "accounts": [
+            {
+                "id": row.pk,
+                "email": row.email,
+                "capacity": row.capacity,
+                "current": row.current,
+                "working": usable(row),
+            }
+            for row in MeetAccount.objects.exclude(token_ciphertext="", current=False).order_by(
+                "-current", "-connected_at"
+            )
+        ]
+        if may_connect
+        else None,
+    }
+
+
+def capacity():
+    """How many people one call of the account for meetings takes."""
+    return MeetAccount.objects.filter(current=True).values_list("capacity", flat=True).first() or 100
+
+
+@transaction.atomic
+def set_capacity(user, account_id, capacity):
+    access.require_global(user, "meeting.account")
+    if not isinstance(capacity, int) or isinstance(capacity, bool) or not 2 <= capacity <= 1000:
+        raise ValidationError({"capacity": "Enter a number from 2 to 1,000."})
+    account = MeetAccount.objects.select_for_update().filter(pk=account_id).first()
+    if not account:
+        raise ValidationError("This Google account is no longer connected.")
+    before, account.capacity = account.capacity, capacity
+    account.save(update_fields=["capacity"])
+    access.audit(user, "google.capacity", account.pk, details={"before": before, "after": capacity})
+
+
+def api(account_id, method, resource, **kwargs):
     return http_request(
-        method, API_URL + resource, headers={"Authorization": "Bearer " + access_token(user_id)}, **kwargs
+        method,
+        API_URL + resource,
+        headers={"Authorization": "Bearer " + access_token(account_id)},
+        **kwargs,
     )
 
 
-def pages(user_id, resource, key, params=None):
+def pages(account_id, resource, key, params=None):
     seen = set()
     params = dict(params or {}, pageSize=100)
     for _ in range(1000):
-        data = api(user_id, "GET", resource, params=params)
+        data = api(account_id, "GET", resource, params=params)
         rows = data.get(key, [])
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise ProviderError("Google returned invalid attendance data.")
@@ -305,26 +367,29 @@ def pages(user_id, resource, key, params=None):
     raise ProviderError("Google pagination exceeded the import limit.")
 
 
-def disconnect(user):
+def disconnect(user, account_id):
+    """Take the permission of an account back at Google, then forget it here."""
+    access.require_global(user, "meeting.account")
     require_configuration()
-    organizer = Organizer.objects.filter(user=user).first()
-    if not organizer:
+    account = MeetAccount.objects.filter(pk=account_id).first()
+    if not account:
         return
     try:
-        token = unseal(organizer.token_ciphertext)
+        token = unseal(account.token_ciphertext) if account.token_ciphertext else None
     except ProviderError:
         # The key was replaced, so nobody can use this permission or ask Google to end it.
-        organizer.delete()
-        access.audit(user, "google.disconnected", "organizer", "Unreadable organizer authorization removed")
-        return
-    # Revoke first; if Google is unreachable, retain credentials and show an honest failure.
-    try:
-        response = httpx.post(
-            REVOKE_URL, data={"token": token["refresh_token"]}, timeout=20, follow_redirects=False
-        )
-    except httpx.TransportError:
-        raise ProviderError("Google revocation could not be reached. Try again.") from None
-    if response.status_code not in {200, 400}:
-        raise ProviderError("Google revocation failed. Try again.")
-    Organizer.objects.filter(pk=organizer.pk, token_ciphertext=organizer.token_ciphertext).delete()
-    access.audit(user, "google.disconnected", "organizer", "Organizer authorization revoked")
+        token = None
+    if token:
+        # Revoke first; if Google is unreachable, retain credentials and show an honest failure.
+        try:
+            response = httpx.post(
+                REVOKE_URL, data={"token": token["refresh_token"]}, timeout=20, follow_redirects=False
+            )
+        except httpx.TransportError:
+            raise ProviderError("Google could not be reached, so the account is still connected.") from None
+        if response.status_code not in {200, 400}:
+            raise ProviderError("Google refused to end the permission. Try again.")
+    MeetAccount.objects.filter(pk=account.pk, token_ciphertext=account.token_ciphertext).update(
+        token_ciphertext="", current=False
+    )
+    access.audit(user, "google.disconnected", account.pk, "Google account for meetings")

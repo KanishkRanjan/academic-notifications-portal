@@ -770,7 +770,27 @@ class Command(BaseCommand):
                     "join_uri": f"https://meet.google.com/{code * 3}-demo-{code * 3}",
                 },
             )
+        self.divided(self.at(today + timedelta(days=2), "11:00"))
         self.changes(today)
+
+    def divided(self, starts):
+        """One talk in a call for each batch, as Campus divides a meeting that is too large for one call."""
+        group, minutes = uuid4(), 15
+        for number, part in enumerate(audiences.split([self.year3], "batch", 100)):
+            call = meetings.create(
+                self.publisher,
+                {
+                    "operation": uuid4(),
+                    "title": "How internships work",
+                    "audience": part.keys,
+                    "starts": starts + timedelta(minutes=(minutes + 5) * number),
+                    "mode": "link",
+                    # Invented too: without a Google account, Campus cannot make links itself.
+                    "join_uri": f"https://meet.google.com/{'efgh'[number] * 3}-demo-eee",
+                },
+            )
+            call.group, call.minutes = group, minutes
+            call.save(update_fields=["group", "minutes"])
 
     def changes(self, today):
         """What staff put right later: a meeting that moved, one that is off, and the holidays."""
