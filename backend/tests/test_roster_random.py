@@ -85,12 +85,12 @@ class RandomRosterTests(TestCase):
     # What must hold after each step --------------------------------------------------------------
 
     def timeline(self):
-        """Where everyone is now and later: when a placement starts, and what it is."""
+        """Where everyone is now and later: when a later placement starts, and what it is."""
         rows = {}
         for m in Membership.objects.filter(student__in=self.people, cancelled_at=None).order_by("starts"):
             if m.ends is None or m.ends > self.clock:
                 rows.setdefault(m.student_id, []).append(
-                    (max(m.starts, self.clock), m.batch_id, m.lab_group_id, m.status)
+                    (m.starts if m.starts > self.clock else None, m.batch_id, m.lab_group_id, m.status)
                 )
         return rows
 
@@ -190,6 +190,7 @@ class RandomRosterTests(TestCase):
             )
         # Undoing at once leads back to where everyone was, now and later.
         if pick.random() < 0.3 and all(len(rows) for rows in before.values()):
+            self.clock += timedelta(seconds=1)
             undone = self.undo(operation)
             self.assertEqual(undone.status_code, 200, undone.content)
             if not self.year_ended(before):
