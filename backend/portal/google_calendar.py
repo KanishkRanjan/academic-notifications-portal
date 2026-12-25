@@ -33,6 +33,7 @@ SCOPE = "https://www.googleapis.com/auth/calendar"
 API = "https://www.googleapis.com/calendar/v3"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 MAX_ATTEMPTS = 6
+AGAIN = timedelta(days=1)  # after this a class calendar that some students did not get is tried again
 LONGEST = timedelta(minutes=15)  # a job that runs longer was interrupted
 transport = None  # tests install an httpx.MockTransport here; nothing else sets it
 _tokens = {}
@@ -91,6 +92,8 @@ def queue_document(document):
         return 0
     if document.kind == "timetable":
         return _queue_classes(document)
+    if document.status == "withdrawn":
+        return _remove(CalendarEvent.objects.filter(seat__document=document, deleted=False))
     queued = 0
     if document.replaces_id:
         queued += _remove(CalendarEvent.objects.filter(seat__document_id=document.replaces_id, deleted=False))
@@ -172,16 +175,16 @@ def queue_members():
 
     People move, leave and come back in many places, and some of it is planned ahead. So each run
     compares, instead of every one of those places having to tell. A calendar that failed is tried
-    again only while somebody still has to lose it, and no more often than any other job.
+    again once a day, for those who are still missing. While somebody still has to lose it, that is
+    as often as for any other job.
     """
-    shares = CalendarShare.objects.filter(
-        Q(status="synced") | Q(status="failed", attempts__lt=MAX_ATTEMPTS)
-    ).exclude(calendar_id="")
     current, due, now = members(), [], timezone.now()
-    for share in shares:
+    for share in CalendarShare.objects.filter(status__in=["synced", "failed"]).exclude(calendar_id=""):
         wanted, has = current.get(share.lab_group_id, set()), set(share.shared_with)
-        if has - wanted or (share.status == "synced" and wanted != has):
-            share.attempts = 0 if share.status == "synced" else share.attempts
+        # The time in a failed job is when its last try would have been over.
+        fresh = share.status == "synced" or share.next_attempt < now - AGAIN
+        if wanted != has and (fresh or (has - wanted and share.attempts < MAX_ATTEMPTS)):
+            share.attempts = 0 if fresh else share.attempts
             share.status, share.next_attempt = "queued", now
             due.append(share)
     CalendarShare.objects.bulk_update(due, ["status", "attempts", "next_attempt"])
@@ -422,31 +425,58 @@ def sync_share(share):
     wanted = members(lab_group=share.lab_group_id).get(share.lab_group_id, set())
     # Whoever left goes first: a problem with a new member must not keep the calendar open to them.
     for email in sorted(set(share.shared_with) - wanted):
-        try:
-            call("DELETE", f"{API}/calendars/{calendar}/acl/{quote('user:' + email, safe='')}", owner)
-        except ProviderError as error:
-            if error.status not in {404, 410}:
-                raise
+        _stop_sharing(share.calendar_id, email)
         share.shared_with = sorted(set(share.shared_with) - {email})
         share.save(update_fields=["shared_with"])
+    refused = 0
     for email in sorted(wanted - set(share.shared_with)):
-        call(
-            "POST",
-            f"{API}/calendars/{calendar}/acl",
-            owner,
-            params={"sendNotifications": "false"},
-            json={"role": "reader", "scope": {"type": "user", "value": email}},
-        )
         try:
-            call("POST", f"{API}/users/me/calendarList", email, json={"id": share.calendar_id})
+            _share_with(share.calendar_id, email)
         except ProviderError as error:
-            if error.status != 409:  # already in the list
+            # Something about this one address. Anything else stops the round.
+            if error.retryable or error.status not in {400, 403, 404}:
                 raise
+            refused += 1
+            continue
         share.shared_with = sorted(set(share.shared_with) | {email})
         share.save(update_fields=["shared_with"])
     if not fresh:
         call("PATCH", f"{API}/calendars/{calendar}", owner, json={"summary": name})
+    if refused:
+        students = "1 student" if refused == 1 else f"{refused} students"
+        raise ProviderError(
+            f"{name}: Google refused the address of {students}. The others have the calendar."
+        )
     share.status = "synced"
+
+
+def _share_with(calendar_id, email):
+    """Let one student read a class calendar and put it in their list, or neither."""
+    owner, access = settings.GOOGLE_CALENDAR_OWNER, f"{API}/calendars/{quote(calendar_id, safe='')}/acl"
+    call(
+        "POST",
+        access,
+        owner,
+        params={"sendNotifications": "false"},
+        json={"role": "reader", "scope": {"type": "user", "value": email}},
+    )
+    try:
+        call("POST", f"{API}/users/me/calendarList", email, json={"id": calendar_id})
+    except ProviderError as error:
+        if error.status == 409:  # already in the list
+            return
+        if not error.retryable:
+            _stop_sharing(calendar_id, email)
+        raise
+
+
+def _stop_sharing(calendar_id, email):
+    owner, rule = settings.GOOGLE_CALENDAR_OWNER, quote("user:" + email, safe="")
+    try:
+        call("DELETE", f"{API}/calendars/{quote(calendar_id, safe='')}/acl/{rule}", owner)
+    except ProviderError as error:
+        if error.status not in {404, 410}:
+            raise
 
 
 def _claim(model):

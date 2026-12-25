@@ -10,6 +10,7 @@ from django.db.models import Count
 from django.utils import timezone
 from . import audiences
 from .access import audit, lock_portal, require
+from .forms import repeated
 from .models import AnonymousAnswer, IdentifiedAnswer, Participation, Poll
 
 
@@ -25,9 +26,9 @@ def clean(title, options, mode):
         or not isinstance(options, list)
         or not 2 <= len(options) <= 20
         or any(not isinstance(o, str) or not o.strip() or len(o) > 200 for o in options)
-        or len({o.strip() for o in options}) != len(options)
+        or repeated(options)
     ):
-        raise ValidationError("Choose a mode and 2–20 unique options.")
+        raise ValidationError("Choose a mode and 2–20 different options.")
     return {"title": title, "options": [o.strip() for o in options], "mode": mode}
 
 

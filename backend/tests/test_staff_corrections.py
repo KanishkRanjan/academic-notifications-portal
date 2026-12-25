@@ -128,10 +128,19 @@ class MeetingTests(CorrectionData, TestCase):
             400,
         )
 
-    def test_a_past_or_repeated_meeting_sends_nothing(self):
+    def test_a_meeting_that_starts_now_is_announced_and_a_past_one_refused(self):
+        for before in (timedelta(minutes=11), DAY, 365 * DAY):
+            with self.assertRaisesRegex(AssertionError, "in the future"):
+                self.create(starts=(timezone.now() - before).isoformat())
+        self.assertFalse(Meeting.objects.exists())
+        # The time field has no seconds, so "now" is always a moment ago.
+        meeting = self.create(starts=timezone.now().replace(second=0, microsecond=0).isoformat())
+        told = Recipient.objects.filter(revision__item=meeting.notice)
+        self.assertEqual(told.count(), meeting.audience.filter(is_active=True).count())
+        self.assertTrue(told.exists())
+
+    def test_a_repeated_request_sends_nothing(self):
         operation = str(uuid.uuid4())
-        self.create(starts=(self.now - DAY).isoformat())
-        self.assertFalse(Outbox.objects.exists())
         self.create(operation=operation)
         count = Outbox.objects.count()
         self.create(operation=operation)
@@ -215,7 +224,9 @@ class MeetingTests(CorrectionData, TestCase):
 
     def test_wrong_times_links_and_meetings_that_are_over_are_refused(self):
         meeting = self.create()
-        self.assertIn("future", json.dumps(self.change(meeting, starts=self.now.isoformat(), status=400)))
+        self.assertIn(
+            "future", json.dumps(self.change(meeting, starts=(self.now - DAY).isoformat(), status=400))
+        )
         self.change(meeting, join_uri="https://example.com/abc", status=400)
         self.cancel(meeting, reason="  ", status=400)
         Meeting.objects.filter(pk=meeting.pk).update(space="spaces/one")

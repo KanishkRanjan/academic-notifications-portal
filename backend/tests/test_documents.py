@@ -495,12 +495,16 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(documents.my_seats(users[0])[0]["position"], expected[1]["position"])
         self.assertEqual(len(documents.my_seats(users[0])), 1)  # the replaced plan no longer shows
 
-    def replace(self, document, title="End-semester exam", date="2027-01-20"):
-        """Publish the same sheet again as a new version of this plan."""
+    def replacement(self, document, title="End-semester exam", date="2027-01-20"):
+        """The same sheet again as a new version of this plan, not published yet."""
         document.refresh_from_db()
         newer = self.upload("seating", [("plan.pdf", seating_sheet()[0].pdf())], title, document)
         documents.set_context(self.owner, newer, {"date": date, "starts": "09:30", "ends": "12:30"})
         newer.refresh_from_db()
+        return newer
+
+    def replace(self, document, **changes):
+        newer = self.replacement(document, **changes)
         documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
         return newer
 
@@ -531,6 +535,67 @@ class DocumentFlowTests(TestCase):
         # Somebody who really lost the seat is told so by the old notice too.
         Seat.objects.filter(document=wider, student__user=users[0]).delete()
         self.assertEqual(seat(), ["You do not have a seat in the current version of this plan."])
+
+    def test_a_cancelled_exam_can_be_taken_down(self):
+        document, _, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        newer = self.replace(document, date="2027-01-25")
+        importer = User.objects.create_user(username="only.imports", email="only@example.invalid")
+        role = Role.objects.create(name="Imports", capabilities=["documents.import"])
+        college = Scope.objects.get(pk=1)
+        Assignment.objects.create(user=importer, role=role, scope=college, assigned_by=self.owner, reason="T")
+        with self.assertRaises(PermissionDenied):
+            documents.withdraw(importer, newer, "Cancelled")
+        with self.assertRaisesRegex(ValidationError, "newer version"):
+            documents.withdraw(self.owner, document, "Cancelled")
+        with self.assertRaises(ValidationError):
+            documents.withdraw(self.owner, newer, " ")
+        item = document.revisions.get().item
+        staff = Client()
+        staff.force_login(self.owner)
+        answer = staff.post(
+            f"/api/documents/{newer.pk}/withdraw",
+            json.dumps({"reason": "The exam moves to February."}),
+            content_type="application/json",
+        )
+        self.assertEqual((answer.status_code, answer.json()["status"]), (200, "withdrawn"), answer.content)
+        # The version before it does not come back, and the notice says why the seats are gone.
+        self.assertEqual({documents.my_seats(user) == [] for user in users}, {True})
+        told = publishing.operative(item)
+        self.assertIn("The exam moves to February.", told.body)
+        self.assertEqual(set(told.recipients.values_list("user", flat=True)), {u.pk for u in users})
+        client = Client()
+        client.force_login(users[0])
+        [row] = [r for r in client.get("/api/inbox").json() if r["id"] == item.pk]
+        self.assertEqual((row["title"][:23], row["personal"]), ("Seating plan taken down", []))
+        self.assertNotIn("Room", emails.post(told.recipients.get(user=users[0]))[1])
+        # The notice is an ordinary post now.
+        publishing.take_down(self.owner, item, "Old news")
+        self.assertFalse(CalendarEvent.objects.filter(seat__document=newer, deleted=False).exists())
+
+    def test_taking_down_an_exam_that_is_over_tells_nobody(self):
+        document, _, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        item, count = document.revisions.get().item, Recipient.objects.count()
+        with patch(
+            "django.utils.timezone.now", return_value=documents.at(datetime.date(2027, 1, 21), "09:00")
+        ):
+            documents.withdraw(self.owner, document, "Wrong plan")
+            with self.assertRaisesRegex(ValidationError, "Upload the plan again"):
+                publishing.put_back(self.owner, item)
+        item.refresh_from_db()
+        self.assertTrue(item.withdrawn)
+        self.assertEqual(Recipient.objects.count(), count)
+
+    def test_a_draft_that_follows_a_plan_taken_down_tells_everybody(self):
+        document, _, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        draft = self.replacement(document)
+        documents.withdraw(self.owner, document, "Too early")
+        self.assertEqual(documents.plan(draft)["notify"], len(users))
+        documents.publish(self.owner, draft, self.settle(draft)["fingerprint"])
+        self.assertEqual(draft.revisions.get().recipients.count(), len(users))
+        self.assertEqual(len(documents.my_seats(users[0])), 1)
 
     def test_a_version_that_moves_nobody_does_not_leave_the_old_notice_behind(self):
         document, _, users = self.seating_ready()
@@ -1121,6 +1186,48 @@ class CalendarSyncTests(DocumentFlowTests):
         spent = {"status": "failed", "attempts": google_calendar.MAX_ATTEMPTS}
         CalendarShare.objects.filter(calendar_id=new).update(shared_with=["x@example.edu"], **spent)
         self.assertEqual(google_calendar.queue_members(), 0)
+
+    def test_a_refused_address_does_not_keep_the_calendar_from_the_others(self):
+        import httpx
+
+        names = ("Ada", "Bela", "Cora", "Dora")
+        ada, bela, cora, dora = (
+            self.student(f"E25B07010{n}", f"{name} Student", "Gauss", "Prime")
+            for n, name in enumerate(names, 1)
+        )
+        for user, name in zip((ada, bela, cora, dora), names):
+            user.email = f"{name.lower()}@example.edu"
+            user.save()
+        no = httpx.Response(400, json={"error": {"errors": [{"reason": "invalidSharingRequest"}]}})
+        # Bela cannot be given access. Cora can, but the calendar cannot be put in her list.
+        refused = {("acl", bela.email), ("calendarList", cora.email)}
+
+        def google(request):
+            who = request.headers.get("Authorization", "").removeprefix("Bearer as:")
+            part = request.url.path.rsplit("/", 1)[-1]
+            named = json.loads(request.content)["scope"]["value"] if part == "acl" else who
+            return no if request.method == "POST" and (part, named) in refused else self.google(request)
+
+        google_calendar.transport = httpx.MockTransport(google)
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        self.drain()
+        share = CalendarShare.objects.get(lab_group__name="Prime")
+        self.assertEqual(share.shared_with, [ada.email, dora.email])
+        self.assertEqual(share.status, "failed")
+        self.assertIn("refused the address of 2 students", share.error)
+        self.assertNotIn("@", share.error)
+        # Cora is not left with access that nobody would take away later.
+        self.assertNotIn((share.calendar_id, cora.email), self.google.acl)
+        self.assertEqual(google_calendar.queue_members(), 0)
+        # A day later it is tried again by itself.
+        refused.clear()
+        CalendarShare.objects.update(next_attempt=timezone.now() - datetime.timedelta(days=2))
+        self.assertEqual(google_calendar.queue_members(), 1)
+        self.drain()
+        share.refresh_from_db()
+        self.assertEqual((share.status, len(share.shared_with)), ("synced", 4))
 
     def published_timetable(self):
         self.student("E25B070101", "Prime Student", "Gauss", "Prime")

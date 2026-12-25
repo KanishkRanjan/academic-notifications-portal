@@ -137,9 +137,12 @@ class StudentSignInTests(TestCase):
         self.assertEqual(mail.outbox[0].to, [request["email"]])
         self.assertEqual(AccountMail.objects.get(user=self.student, purpose="recovery").status, "sent")
         token = mail.outbox[0].body.split("#student_recovery=", 1)[1].splitlines()[0]
-        self.assertEqual(
-            self.google(Client(), request["email"], "7802", recovery_token=token), "/?google-signin=success"
-        )
+        with patch("portal.meetings.address_changed") as told:
+            self.assertEqual(
+                self.google(Client(), request["email"], "7802", recovery_token=token),
+                "/?google-signin=success",
+            )
+        told.assert_called_once_with(self.student)
         self.student.refresh_from_db()
         self.assertEqual(self.student.email, request["email"])
         self.assertEqual(GoogleIdentity.objects.get(user=self.student).subject, "7802")

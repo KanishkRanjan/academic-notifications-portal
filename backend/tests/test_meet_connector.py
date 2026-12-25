@@ -710,6 +710,62 @@ class MeetConnectorTests(TestCase):
         path = "/v2/spaces/space1?updateMask=config.accessType"
         self.assertEqual(self.sent("PATCH", path), [{"config": {"accessType": "OPEN"}}])
 
+    def test_a_refused_change_of_who_gets_in_is_said_and_can_be_tried_again(self):
+        self.connect()
+        meeting = self.made()
+        invited = {"title": meeting.title, "starts": meeting.starts.isoformat(), "entry": "invited"}
+        path = "/v2/spaces/space1?updateMask=config.accessType"
+
+        def row():
+            return self.client.get("/api/meetings").json()[0]
+
+        self.assertEqual(row()["entry"], {"wanted": "open", "state": "set"})
+        self.server.patch = 403
+        self.post(f"meetings/{meeting.pk}/change", invited)
+        self.assertEqual(row()["entry"], {"wanted": "invited", "state": "waiting"})
+        self.later()
+        self.assertEqual(row()["entry"], {"wanted": "invited", "state": "failed"})
+        self.assertIsNone(self.as_student().get("/api/meetings").json()[0]["entry"])
+        # Saving the same choice asks Google again, and so does the button.
+        self.post(f"meetings/{meeting.pk}/change", invited)
+        self.later()
+        self.assertEqual(len(self.sent("PATCH", path)), 2)
+        self.server.patch = 200
+        again = {"operation": str(uuid.uuid4()), "kind": "entry"}
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", again, self.as_student()).status_code, 403)
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", again).status_code, 200)
+        self.later()
+        self.assertEqual(self.sent("PATCH", path)[-1], {"config": {"accessType": "RESTRICTED"}})
+        self.assertEqual(row()["entry"], {"wanted": "invited", "state": "set"})
+        self.assertEqual(row()["guests"]["waiting"], 0)
+        # Now that Google did it, saving again asks for nothing.
+        self.post(f"meetings/{meeting.pk}/change", invited)
+        self.later()
+        self.assertEqual(len(self.sent("PATCH", path)), 3)
+
+    def test_somebody_with_a_new_address_is_invited_again(self):
+        self.connect()
+        coming, cancelled = self.made(entry="invited"), self.made(entry="invited")
+        past, anyone = self.made(entry="invited"), self.made()
+        for _ in range(4):
+            self.later()
+        Meeting.objects.filter(pk=past.pk).update(starts=timezone.now() - timedelta(days=2))
+        Meeting.objects.filter(pk=cancelled.pk).update(cancelled_at=timezone.now())
+        before = len(self.server.requests)
+        self.student.email = "new.address@example.invalid"
+        self.student.save()
+        meetings.address_changed(self.student)
+        for _ in range(2):
+            self.later()
+        asked = [(r[1], json.loads(r[2])) for r in self.server.requests[before:] if r[0] == "POST"]
+        coming.refresh_from_db()
+        members = f"/v2/{coming.space}/members"
+        self.assertEqual(
+            [r for r in asked if r[0].endswith("/members")], [(members, {"email": self.student.email})]
+        )
+        self.assertEqual(coming.guests.get(user=self.student).status, "added")
+        self.assertFalse(anyone.guests.exists())
+
     def many(self, count):
         """More students in the batch of the demo student."""
         membership = Membership.objects.filter(student__user=self.student, ends=None).first()

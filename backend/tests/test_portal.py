@@ -981,13 +981,55 @@ class PortalTests(TestCase):
             route = f"/api/forms/{version.pk}/publish"
             return self.client_for(self.owner).post(route, {}, content_type="application/json")
 
+        late = FormVersion.objects.create(**same, number=4)
         self.assertEqual(publish(new).status_code, 200)
+        # The older draft could never be published any more, so it went. The later one stays.
+        self.assertFalse(FormVersion.objects.filter(pk=old.pk).exists())
+        self.assertTrue(FormVersion.objects.filter(pk=late.pk).exists())
+        self.assertEqual(publish(old).status_code, 404)
+        # One from before this rule.
+        old = FormVersion.objects.create(**same, number=2)
         refused = publish(old)
         self.assertEqual(refused.status_code, 400)
         self.assertIn("newer version of this form", refused.json()["detail"][0])
-        old.refresh_from_db()
-        self.assertFalse(old.published)
         self.assertEqual(publish(first).status_code, 200)  # published before: this changes nothing
+
+    def test_a_form_draft_can_be_deleted_but_never_what_was_published(self):
+        from portal.models import Form, FormVersion
+
+        first = FormVersion.objects.first()
+        same = {"schema": first.schema, "deadline": first.deadline}
+        draft = FormVersion.objects.create(form=first.form, number=2, **same)
+        alone = Form.objects.create(title="Alone", area=first.form.area, author=self.owner)
+        only = FormVersion.objects.create(form=alone, number=1, title="Alone", **same)
+
+        def delete(version, user=self.owner):
+            route = f"/api/forms/{version.pk}/delete"
+            return self.client_for(user).post(route, {}, content_type="application/json").status_code
+
+        self.assertEqual(delete(draft, self.student), 403)
+        self.assertEqual((delete(draft), delete(only), delete(first)), (200, 200, 400))
+        self.assertEqual(list(first.form.versions.all()), [first])
+        self.assertFalse(Form.objects.filter(pk=alone.pk).exists())
+        self.assertEqual(Audit.objects.filter(action="form.delete", actor=self.owner).count(), 2)
+
+    def test_the_same_choice_or_question_twice_is_refused(self):
+        def field(number, label, options=None):
+            kind = {"type": "radio", "options": options} if options else {"type": "text"}
+            return {"id": f"q{number}", "label": label, **kind}
+
+        for fields in (
+            [field(1, "Coming?", ["Yes", "Yes "])],
+            [field(1, "Coming?", ["Not  sure", "not sure"])],
+            [field(1, "Your name"), field(2, "your name ")],
+        ):
+            with self.assertRaises(ValidationError):
+                forms.validate_schema({"fields": fields})
+        forms.validate_schema({"fields": [field(1, "Coming?", ["Yes", "No"]), field(2, "Why?")]})
+        for options in (["Yes", "yes"], ["Yes", "YES ", "No"]):
+            with self.assertRaises(ValidationError):
+                polls.clean("Coming?", options, "identified")
+        self.assertEqual(polls.clean("Coming?", ["Yes ", "No"], "identified")["options"], ["Yes", "No"])
 
     def test_form_list_marks_the_forms_a_person_is_asked_to_fill_in(self):
         version = FormVersion.objects.first()

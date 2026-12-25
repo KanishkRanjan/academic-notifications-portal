@@ -234,6 +234,18 @@ class DividedMeetingTests(TestCase):
         self.create(minutes=15, gap=5, times=times)
         self.assertEqual(self.calls()[-1].starts, self.starts + timedelta(hours=3))
 
+    def test_calls_that_overlap_are_marked_and_none_starts_in_the_past(self):
+        rows = self.plan(minutes=30, gap=0)["calls"]
+        self.assertEqual([r["overlaps"] for r in rows], [False, False, False])
+        times = [(self.starts + timedelta(minutes=m)).isoformat() for m in (30, 0, 45)]
+        rows = self.plan(minutes=30, times=times)["calls"]
+        self.assertEqual([r["overlaps"] for r in rows], [False, False, True])
+        # At the same time is a choice of its own.
+        self.assertEqual([r["overlaps"] for r in self.plan()["calls"]], [False, False, False])
+        old = [(self.starts - timedelta(days=30)).isoformat(), *times[1:]]
+        self.assertIn("future", json.dumps(self.create(minutes=None, times=[old[0]] * 3, status=400)))
+        self.assertFalse(self.calls())
+
     def test_a_second_try_makes_nothing_twice_and_a_failure_leaves_nothing(self):
         body = {"operation": str(uuid.uuid4()), "minutes": 15}
         first = self.create(**body)

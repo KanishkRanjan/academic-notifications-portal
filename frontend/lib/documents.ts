@@ -108,6 +108,7 @@ const reviewShape = {
     z.object({
       id: z.string(),
       filename: z.string(),
+      can_retry: z.boolean(),
       scan: z.string(),
       detail: z.string(),
     }),

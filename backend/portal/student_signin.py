@@ -18,7 +18,7 @@ from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError
 from rest_framework import serializers
 
-from . import access, account_domains, google_meet, newcomers
+from . import access, account_domains, google_meet, meetings, newcomers
 from .academic_api import StrictInput
 from .models import (
     AccountMail,
@@ -288,6 +288,7 @@ def bind(info, recovery_id=None):
         user.email = email
         user.set_unusable_password()
         user.save(update_fields=["email", "password"])
+        meetings.address_changed(user)
         # Whoever had the old account may still hold a phone or a browser that is signed in.
         access.sign_out_everywhere(user)
         grant.closed_at = timezone.now()

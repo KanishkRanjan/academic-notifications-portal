@@ -30,6 +30,8 @@ export const meetingPlanSchema = z.object({
       audience: z.string(),
       students: z.number(),
       starts: z.string(),
+      /** It starts before the one before it is over. */
+      overlaps: z.boolean(),
     }),
   ),
 });
@@ -59,6 +61,13 @@ export const meetingsSchema = z.array(
       })
       .nullable(),
     /** How far the guest list at Google is, when only invited students get in without asking. */
+    /** Who gets in at the link that Google made, and whether Google did it. */
+    entry: z
+      .object({
+        wanted: z.enum(["open", "invited"]),
+        state: z.enum(["set", "waiting", "failed"]),
+      })
+      .nullable(),
     guests: z
       .object({ added: z.number(), refused: z.number(), waiting: z.number() })
       .nullable(),

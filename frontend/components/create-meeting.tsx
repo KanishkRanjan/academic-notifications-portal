@@ -65,12 +65,15 @@ function Calls({
   plan,
   minutes,
   timed,
+  ready,
   move,
 }: {
   plan: MeetingPlan;
   minutes: number | null;
   /** Whether the start is known, so that the times mean something. */
   timed: boolean;
+  /** Not while the times still belong to an earlier start: moving one keeps all others as shown. */
+  ready: boolean;
   move: (index: number, starts: string) => void;
 }) {
   const [editing, setEditing] = useState<number | null>(null);
@@ -107,6 +110,7 @@ function Calls({
               <button
                 type="button"
                 className="text-button"
+                disabled={!ready}
                 aria-label={`${clock}, change the start of call ${index + 1}`}
                 onClick={() => setEditing(index)}
               >
@@ -115,9 +119,16 @@ function Calls({
               </button>
             )}
             <span>{shortAudience(call.audience)}</span>
-            <span className={call.students > plan.limit ? "is-over" : "muted"}>
+            <span
+              className={
+                call.overlaps || call.students > plan.limit
+                  ? "is-over"
+                  : "muted"
+              }
+            >
               {students(call.students)}
               {call.students > plan.limit && ", too many"}
+              {call.overlaps && ", overlaps"}
             </span>
           </li>
         );
@@ -170,6 +181,7 @@ export function CreateMeeting({
     divide,
     minutes: together ? null : minutes,
     gap,
+    times,
   });
   const wanted = !own && audience.length > 0;
   useEffect(() => {
@@ -378,6 +390,7 @@ export function CreateMeeting({
                 plan={plan}
                 minutes={length}
                 timed={!!moment}
+                ready={settled || times !== null}
                 move={(index, value) => {
                   const next = plan.calls.map((call) => call.starts);
                   next[index] = value;
@@ -386,7 +399,11 @@ export function CreateMeeting({
                 }}
               />
               {moment && (
-                <p className="muted small">Press a time to change it.</p>
+                <p className="muted small" role="status">
+                  {plan.calls.some((call) => call.overlaps)
+                    ? "A call that overlaps starts before another one is over, so nobody can be in both."
+                    : "Press a time to change it."}
+                </p>
               )}
             </>
           )}

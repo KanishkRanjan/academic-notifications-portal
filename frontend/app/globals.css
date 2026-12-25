@@ -1463,6 +1463,9 @@ main {
   margin: 16px 0;
   overflow-wrap: anywhere;
 }
+.scan-again {
+  margin-top: 12px;
+}
 .success {
   display: flex;
   gap: 12px;

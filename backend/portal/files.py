@@ -10,7 +10,7 @@ from PIL import Image
 from django.utils import timezone
 from . import account_recovery, publishing, upload_storage
 from .access import require, content_allowed, lock_portal, audit
-from .models import Audit, Upload, AccountSecurity, Revision, FormVersion
+from .models import Audit, DocumentFile, Upload, AccountSecurity, Revision, FormVersion
 
 MAX_SIZE = 10 * 1024 * 1024
 MAX_ENTRIES = 1000  # parts of one Office document
@@ -176,6 +176,8 @@ def retry_allowed(user, upload):
     if upload.removed_at or upload.scan not in {"quarantined", "error"}:
         return False
     if user.pk == upload.owner_id:
+        if DocumentFile.objects.filter(upload=upload, document__status="scanning").exists():
+            return True
         if upload.form_version_id and not upload.submission_id:
             return True
         if (
@@ -198,6 +200,15 @@ def retry_allowed(user, upload):
     return False
 
 
+def can_retry(user, upload):
+    """Whether a scan that did not work can be started again now."""
+    return (
+        bool(settings.UPLOAD_SCAN_COMMAND)
+        and (upload.scan == "error" or upload.scan_attempts > 0)
+        and retry_allowed(user, upload)
+    )
+
+
 def status(user, upload):
     inspect_allowed(user, upload)
     return {
@@ -212,9 +223,7 @@ def status(user, upload):
         ),
         "attempts": upload.scan_attempts,
         "scanned_at": upload.scanned_at.isoformat() if upload.scanned_at else None,
-        "can_retry": bool(settings.UPLOAD_SCAN_COMMAND)
-        and retry_allowed(user, upload)
-        and (upload.scan == "error" or upload.scan_attempts > 0),
+        "can_retry": can_retry(user, upload),
         "removed": bool(upload.removed_at),
     }
 

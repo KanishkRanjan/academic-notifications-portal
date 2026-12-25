@@ -43,6 +43,7 @@ import {
 } from "./interaction";
 import { addTimetablePath, Timetables } from "./timetables";
 import {
+  DeleteDialog,
   OpenedPost,
   scanResult,
   workspaceHref,
@@ -166,6 +167,7 @@ export function Workspace({
   );
   const [topicError, setTopicError] = useState("");
   const [addingTopic, setAddingTopic] = useState(false);
+  const [deleting, setDeleting] = useState<PortalForm | null>(null);
   useEffect(
     () => setAvailableTopics(session.announcement_topics),
     [session.announcement_topics],
@@ -438,6 +440,21 @@ export function Workspace({
             changed();
           }}
           close={closeTopicManager}
+        />
+      )}
+      {deleting && (
+        <DeleteDialog
+          title={deleting.title}
+          stays={deleting.number > 1 ? "Other versions of this form stay." : ""}
+          close={() => setDeleting(null)}
+          remove={async () => {
+            await api(`forms/${deleting.version_id}/delete`, okSchema, {});
+            setDeleting(null);
+            await refresh();
+            changed();
+            say("Draft deleted.");
+            setActionError("");
+          }}
         />
       )}
       {missing && (
@@ -928,6 +945,14 @@ export function Workspace({
                             }}
                           >
                             Publish
+                          </button>
+                        )}
+                        {!f.published && (
+                          <button
+                            className="button"
+                            onClick={() => setDeleting(f)}
+                          >
+                            Delete draft
                           </button>
                         )}
                         {f.published && (

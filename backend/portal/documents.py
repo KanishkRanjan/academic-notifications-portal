@@ -29,6 +29,7 @@ from .models import (
     Area,
     Batch,
     ClassSession,
+    ContentItem,
     DocumentFile,
     DocumentImport,
     Holiday,
@@ -1214,12 +1215,10 @@ def plan(document, state=None):
     if document.kind == "timetable":
         return _timetable_plan(document, active, state["mapping"])
     seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
-    previous = {}
-    if document.replaces_id:
-        previous = {
-            s.student_id: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
-            for s in document.replaces.seats.all()
-        }
+    previous = {
+        pk: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
+        for pk, s in _seats_before(document).items()
+    }
     times = _exam_times(document)
     changed = [
         sid
@@ -1235,6 +1234,13 @@ def plan(document, state=None):
         "removed": len(removed),
         "not_in_portal": sum(1 for r in active if not r.get("student")),
     }
+
+
+def _seats_before(document):
+    """The seats that students see until this version is published, by student."""
+    if not document.replaces_id or document.replaces.status == "withdrawn":
+        return {}
+    return {s.student_id: s for s in document.replaces.seats.all()}
 
 
 def _exam_times(document):
@@ -1436,15 +1442,19 @@ def _earlier(document):
     return found
 
 
+def _notice_of(versions):
+    """The post that told students about the newest of these versions of a seating plan."""
+    last = Revision.objects.filter(documents__in=versions).order_by("-pk").first()
+    return last and last.item
+
+
 def _publish_seating(actor, document, active):
     starts, ends = _exam_times(document)
     seated = {}
     for row in active:
         if row.get("student") and row["student"]["active"]:
             seated[row["student"]["id"]] = row
-    previous = {}
-    if document.replaces_id:
-        previous = {s.student_id: s for s in document.replaces.seats.all()}
+    previous = _seats_before(document)
     for student_id, row in seated.items():
         Seat.objects.create(
             document=document,
@@ -1471,9 +1481,8 @@ def _publish_seating(actor, document, active):
     item = None
     if document.replaces_id:
         # A version in which nobody's seat changed has no notice, so look further back.
-        last = Revision.objects.filter(documents__in=_earlier(document)).order_by("-pk").first()
-        item = last and last.item
-        if item and sorted(item.audience_keys) != sorted(filed.keys):
+        item = _notice_of(_earlier(document))
+        if item and (item.withdrawn or sorted(item.audience_keys) != sorted(filed.keys)):
             item = None
     local = starts.astimezone(zone())
     when = f"{local:%A %d %B %Y}, {local:%H:%M}–{ends.astimezone(zone()):%H:%M}"
@@ -1692,11 +1701,17 @@ def copy(actor, document):
 
 @transaction.atomic
 def withdraw(actor, document, reason):
-    """Take a timetable down. Any earlier one for the same batches and dates shows again."""
+    """Take a timetable or a seating plan down.
+
+    Any earlier timetable for the same batches and dates shows again. An exam has no earlier plan to
+    go back to, so all versions of its plan go.
+    """
     access.lock_portal()
     document = DocumentImport.objects.select_for_update().get(pk=document.pk)
-    if document.kind != "timetable" or document.status != "published":
-        raise ValidationError("Only a published timetable can be taken down.")
+    if document.status != "published":
+        raise ValidationError("Only what is published can be taken down.")
+    if document.kind == "seating":
+        return _withdraw_seating(actor, document, access.clean_reason(reason))
     rights = TimetableRights(actor)
     if not rights.all("publish", batch_ids(document)):
         raise PermissionDenied("You can take down only a timetable whose batches you all publish to.")
@@ -1708,6 +1723,46 @@ def withdraw(actor, document, reason):
         if publishing.operative(revision.item) == revision:
             revision.item.withdrawn = True
             revision.item.save(update_fields=["withdrawn"])
+    access.audit(actor, "document.withdraw", document.pk, reason)
+    from . import google_calendar
+
+    google_calendar.queue_document(document)
+    return document
+
+
+def _withdraw_seating(actor, document, reason):
+    """Take the seats of an exam away, and tell the students why unless the exam is over."""
+    access.require_global(actor, "documents.import")
+    if document.replacements.filter(status="published").exists():
+        raise ValidationError("A newer version took the place of this plan. Take that one down.")
+    now, seats = timezone.now(), list(document.seats.select_related("student__user"))
+    versions = [document.pk, *_earlier(document)]
+    if seats:
+        # Only somebody who may publish exam notices to all these students.
+        _exam_audience(actor, {s.student_id for s in seats}, now)
+    item = _notice_of(versions)
+    told = item if item and not item.withdrawn and any(s.ends > now for s in seats) else None
+    if told:
+        batches = current_batches([s.student_id for s in seats], now)
+        revision = publishing.write_revision(
+            actor,
+            {
+                "area": item.area,
+                "kind": "exam",
+                "title": f"Seating plan taken down: {document.title}"[:200],
+                "body": f"{reason}\n\nYour seat in this plan does not count any more.",
+                "summary": "This seating plan does not count any more.",
+            },
+            item,
+        )
+        targets = {s.student.user_id: batches.get(s.student_id) for s in seats if s.student.user.is_active}
+        publishing.transition(actor, revision, "publish", targets=targets)
+    # A notice that nobody replaces would still promise a seat.
+    ContentItem.objects.filter(revisions__documents__in=versions).exclude(pk=told and told.pk).update(
+        withdrawn=True
+    )
+    DocumentImport.objects.filter(pk__in=versions).update(status="withdrawn")
+    document.status = "withdrawn"
     access.audit(actor, "document.withdraw", document.pk, reason)
     from . import google_calendar
 
@@ -1902,6 +1957,8 @@ def seat_in(revision, user):
     plan = DocumentImport.objects.filter(revisions__item=revision.item, kind="seating").first()
     while plan and (newer := plan.replacements.filter(status="published").first()):
         plan = newer
+    if plan and plan.status == "withdrawn":
+        return None
     return Seat.objects.filter(document=plan, student__user=user).first()
 
 

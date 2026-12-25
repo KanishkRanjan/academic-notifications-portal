@@ -18,6 +18,7 @@ from django.db.models import BooleanField, Case, Exists, F, Min, OuterRef, Q, Va
 from django.utils import timezone
 
 from . import access
+from .forms import repeated
 from .models import (
     ContentItem,
     Form,
@@ -117,7 +118,7 @@ def clean(actor, data, keys, has_link, kept=None):
     if (
         not isinstance(options, list)
         or any(not isinstance(o, str) or not o.strip() or len(o.strip()) > OPTION_LENGTH for o in options)
-        or len({o.strip().lower() for o in options}) != len(options)
+        or repeated(options)
         or (options and not 2 <= len(options) <= MAX_OPTIONS)
     ):
         raise ValidationError(

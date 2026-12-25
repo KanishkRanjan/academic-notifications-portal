@@ -3,7 +3,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Min, Q
 from django.utils import timezone
-from .access import lock_portal
+from . import audiences
+from .access import audit, lock_portal, require
 from .account_recovery import allowed
 from .dates import BORN, sensible
 from .models import Submission, SubmissionRevision, Upload, FormVersion
@@ -11,6 +12,17 @@ from .models import Submission, SubmissionRevision, Upload, FormVersion
 LARGEST = 1e15  # beyond this a number loses digits, and a report cannot add it up
 CHANGES = 30  # times that one person may change the answers to one form in a day, after the first send
 FIELD_TYPES = {"text", "textarea", "number", "date", "select", "radio", "checkbox", "multi", "upload"}
+
+
+def repeated(words):
+    """The first of these that says the same as an earlier one, whatever its spaces and capitals."""
+    seen = set()
+    for text in words:
+        plain = " ".join(text.split()).casefold()
+        if plain in seen:
+            return text.strip()
+        seen.add(plain)
+    return ""
 
 
 def validate_schema(schema):
@@ -44,10 +56,57 @@ def validate_schema(schema):
                 not isinstance(options, list)
                 or not 2 <= len(options) <= 30
                 or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in options)
-                or len(set(options)) != len(options)
+                or repeated(options)
             ):
-                raise ValidationError("Choice fields need 2–30 unique options.")
+                raise ValidationError(f"“{field['label'].strip()}” needs 2 to 30 different options.")
+    if again := repeated(field["label"] for field in schema["fields"]):
+        raise ValidationError(f"Two questions are called “{again}”. Give each one its own name.")
     return schema
+
+
+@transaction.atomic
+def publish(user, version):
+    """Send a version to its students. Older drafts go, because nobody could publish them any more."""
+    lock_portal()
+    version = FormVersion.objects.select_for_update().select_related("form__area").get(pk=version.pk)
+    require(user, "form.manage", version.form.area)
+    if version.published:
+        return
+    if version.form.versions.filter(published=True, number__gt=version.number).exists():
+        raise ValidationError(
+            "A newer version of this form is already published, so students would not see this one. "
+            "Delete this draft."
+        )
+    if version.deadline <= timezone.now():
+        raise ValidationError("Choose a future deadline.")
+    audiences.check_current(version.form.audience_keys)
+    version.audience.set(audiences.recipients(version.form.audience_keys).keys())
+    version.published = True
+    version.save()
+    audit(user, "form.publish", version.pk)
+    for draft in version.form.versions.filter(published=False, number__lt=version.number):
+        _delete(user, draft)
+
+
+@transaction.atomic
+def delete_draft(user, version):
+    """Delete a version that was never published, and the form itself if it has no other version."""
+    lock_portal()
+    version = FormVersion.objects.select_for_update().select_related("form__area").get(pk=version.pk)
+    require(user, "form.manage", version.form.area)
+    if version.published:
+        raise ValidationError("This form is published, so it cannot be deleted.")
+    form = version.form
+    _delete(user, version)
+    if not form.versions.exists():
+        form.delete()
+
+
+def _delete(user, version):
+    details = {"form": version.form_id, "number": version.number, "title": version.title}
+    target = version.pk
+    version.delete()
+    audit(user, "form.delete", target, "", details)
 
 
 def is_empty(field, value):

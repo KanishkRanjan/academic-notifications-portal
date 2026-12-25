@@ -25,7 +25,8 @@ from .models import (
 
 SHOWN = 5
 AHEAD = 14  # days to look for classes and meetings
-SETTLED = ("clean", "infected", "rejected")  # scan results after which an import can be opened
+# Scan results after which an import needs its author. After an error it waits until they try again.
+SETTLED = ("clean", "infected", "rejected", "error")
 
 
 def read(user):
@@ -302,22 +303,30 @@ def imports_waiting(user, rights, college):
         for kind, allowed in (("timetable", rights.any("write")), ("seating", "documents.import" in college))
         if allowed
     ]
-    scanning = Upload.objects.filter(document_file__document=OuterRef("pk")).exclude(scan__in=SETTLED)
+    files_ = Upload.objects.filter(document_file__document=OuterRef("pk"))
+    scanning = files_.exclude(scan__in=SETTLED)
     documents_ = (
         DocumentImport.objects.filter(
             kind__in=kinds, author=user, status__in=["scanning", "review", "failed"]
         )
         .exclude(Exists(scanning))
+        .annotate(unscanned=Exists(files_.filter(scan="error")))
         .order_by("-created")
     )
+
+    def detail(document):
+        if document.status == "scanning" and document.unscanned:
+            return "The virus scan of a file did not work. Try it again."
+        return document.error if document.status == "failed" else ""
+
     return [
         {
             "type": d.kind,
             "id": str(d.pk),
             "title": d.title,
             "kind": d.kind,
-            "step": "fix" if d.status == "failed" else "check",
-            "detail": d.error if d.status == "failed" else "",
+            "step": "fix" if detail(d) else "check",
+            "detail": detail(d),
             "count": 1,
         }
         for d in documents_

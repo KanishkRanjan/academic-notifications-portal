@@ -725,7 +725,7 @@ function StaffTools({
   const [shown, setShown] = useState<number | null>(null);
   const pending = working(meeting);
   const ask = (
-    kind: "create" | "guests" | "discover" | "import",
+    kind: "create" | "entry" | "guests" | "discover" | "import",
     more: { conference_id?: number } = {},
   ) =>
     act(async () => {
@@ -739,10 +739,10 @@ function StaffTools({
   const calls = [...meeting.conferences].sort(
     (a, b) => Date.parse(b.starts ?? "") - Date.parse(a.starts ?? ""),
   );
-  const { guests, change } = meeting;
+  const { guests, change, entry } = meeting;
   // With several calls on the page, say which one this is about.
   const ofCall = meeting.group && ` of the ${clockLabel(meeting.starts)} call`;
-  const again = (kind: "create" | "guests") =>
+  const again = (kind: "create" | "entry" | "guests") =>
     change &&
     !pending && (
       <button
@@ -772,7 +772,26 @@ function StaffTools({
               {meeting.status === "failed" && again("create")}
             </div>
           )}
-          {guests && (
+          {entry && entry.state !== "set" && (
+            <div className="meeting-call">
+              <p>
+                {entry.state === "waiting" ? (
+                  <>Google is changing who can join.</>
+                ) : (
+                  <strong className="meeting-trouble">
+                    Google did not change who can join.
+                  </strong>
+                )}
+                <small>
+                  {entry.wanted === "invited"
+                    ? "Until then, everyone with the link gets in."
+                    : "Until then, only invited students get in without asking."}
+                </small>
+              </p>
+              {entry.state === "failed" && again("entry")}
+            </div>
+          )}
+          {guests && entry?.state === "set" && (
             <div className="meeting-call">
               <p>
                 {guests.waiting

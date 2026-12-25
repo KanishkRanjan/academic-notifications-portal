@@ -237,12 +237,18 @@ function PublishDialog({
   );
 }
 
-function DeleteDialog({
-  post,
+export function DeleteDialog({
+  title,
+  files = false,
+  stays = "",
   remove,
   close,
 }: {
-  post: WorkspacePost;
+  title: string;
+  /** Whether files go with it. */
+  files?: boolean;
+  /** What is not deleted. */
+  stays?: string;
   remove: () => Promise<void>;
   close: () => void;
 }) {
@@ -253,9 +259,8 @@ function DeleteDialog({
     <Dialog heading={heading} onDismiss={close}>
       <h2 id={heading}>Delete this draft</h2>
       <p className="muted">
-        “{post.title}” {post.attachments.length ? "and its files are" : "is"}{" "}
-        deleted. This cannot be undone.
-        {post.correction && " The published post stays as it is."}
+        “{title}” {files ? "and its files are" : "is"} deleted. This cannot be
+        undone. {stays}
       </p>
       {error && (
         <p className="error" role="alert">
@@ -627,7 +632,9 @@ export function OpenedPost({
       )}
       {asking === "delete" && (
         <DeleteDialog
-          post={post}
+          title={post.title}
+          files={post.attachments.length > 0}
+          stays={post.correction ? "The published post stays as it is." : ""}
           close={() => setAsking("")}
           remove={async () => {
             await api(`revisions/${post.revision_id}/delete`, okSchema, {});
@@ -644,8 +651,8 @@ export function OpenedPost({
             <h2 id="seating-notice-heading">This notice has a seating plan</h2>
             <p className="muted">
               Students would still see their seats, so it cannot be taken down
-              here. Replace the plan under Academic administration, Seating
-              plans.
+              here. Take down or replace the plan under Academic administration,
+              Seating plans.
             </p>
             <div className="dialog-actions">
               <button

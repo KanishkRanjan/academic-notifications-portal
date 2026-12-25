@@ -505,9 +505,9 @@ def delete_draft(actor, revision):
 
 
 def from_document(items):
-    """The posts among these that a seating plan or timetable wrote."""
+    """The posts among these that a seating plan or timetable wrote which still counts."""
     return set(
-        ContentItem.objects.filter(pk__in=items, revisions__documents__isnull=False).values_list(
+        ContentItem.objects.filter(pk__in=items, revisions__documents__status="published").values_list(
             "pk", flat=True
         )
     )
@@ -530,7 +530,7 @@ def take_down(actor, item, reason):
     item = _published_item(actor, item)
     if from_document([item.pk]):
         raise ValidationError(
-            "This notice belongs to a seating plan, and its seats would stay. Replace the plan instead."
+            "This notice belongs to a seating plan, and its seats would stay. Take down the plan instead."
         )
     if item.withdrawn:
         raise ValidationError("This post is already taken down.")
@@ -546,6 +546,9 @@ def put_back(actor, item):
     item = _published_item(actor, item)
     if not item.withdrawn:
         raise ValidationError("This post is not taken down.")
+    current = operative(item)
+    if current and current.documents.filter(status="withdrawn").exists():
+        raise ValidationError("The seating plan of this notice is taken down. Upload the plan again instead.")
     item.withdrawn = False
     item.save(update_fields=["withdrawn"])
     audit(actor, "post.put_back", item.pk)

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
 import type { z } from "zod";
-import { api } from "../lib/api";
+import { api, okSchema } from "../lib/api";
 import type { Issue, Source } from "../lib/documents";
 import { Dialog } from "./interaction";
 import { PdfPreview } from "./pdf-preview";
@@ -60,6 +60,7 @@ export type Asking = {
   body: string;
   required: boolean;
   confirm?: string;
+  label?: string;
   run: (reason: string) => Promise<unknown>;
 };
 
@@ -77,7 +78,56 @@ export function settling(
   };
 }
 
-export function ScanState({ doc }: { doc: { status: string; error: string } }) {
+export function ScanState({
+  doc,
+  reload,
+}: {
+  doc: {
+    status: string;
+    error: string;
+    files: { id: string; filename: string; scan: string; can_retry: boolean }[];
+  };
+  reload: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const stuck = doc.files.filter(({ scan }) => scan === "error");
+  const again = stuck.filter(({ can_retry }) => can_retry);
+  if (doc.status === "scanning" && stuck.length > 0)
+    return (
+      <div className="notice" role="alert">
+        <p>
+          The virus scan of{" "}
+          {stuck.map(({ filename }) => filename).join(" and ")} did not work, so
+          the file cannot be read yet.
+          {!again.length &&
+            " Whoever uploaded it can try again. You can also discard it and upload it once more."}
+        </p>
+        {problem && <p>{problem}</p>}
+        {again.length > 0 && (
+          <button
+            type="button"
+            className="button scan-again"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setProblem("");
+              try {
+                for (const { id } of again)
+                  await api(`files/${id}/retry`, okSchema, {});
+                await reload();
+              } catch (err) {
+                setProblem(message(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Scan again
+          </button>
+        )}
+      </div>
+    );
   if (doc.status === "scanning")
     return (
       <p className="notice" role="status">
@@ -231,6 +281,7 @@ export function ReasonDialog({
   body,
   required,
   confirm = "Confirm",
+  label = required ? "Reason (kept in the activity log)" : "Note (optional)",
   run,
   close,
 }: {
@@ -238,6 +289,7 @@ export function ReasonDialog({
   body: string;
   required: boolean;
   confirm?: string;
+  label?: string;
   run: (reason: string) => Promise<unknown>;
   close: () => void;
 }) {
@@ -262,7 +314,7 @@ export function ReasonDialog({
         }}
       >
         <label className="field">
-          {required ? "Reason (kept in the activity log)" : "Note (optional)"}
+          {label}
           <textarea
             data-initial-focus
             required={required}

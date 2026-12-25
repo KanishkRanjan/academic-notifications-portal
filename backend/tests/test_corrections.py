@@ -469,11 +469,13 @@ class CorrectionTests(ReportData, TestCase):
         from portal.models import DocumentImport
 
         notice = self.publish("Seating plan", kind="exam", ack=False)
-        plan = DocumentImport.objects.create(kind="seating", title="Plan", author=self.publisher)
+        plan = DocumentImport.objects.create(
+            kind="seating", title="Plan", author=self.publisher, status="published"
+        )
         plan.revisions.add(notice)
         self.assertTrue(self.row(self.publisher, notice, "published")["seating_plan"])
         answer = self.send(self.publisher, f"posts/{notice.item_id}/take-down", {"reason": "No"}, status=400)
-        self.assertIn("Replace the plan", json.dumps(answer))
+        self.assertIn("Take down the plan", json.dumps(answer))
 
     # What was replaced
 

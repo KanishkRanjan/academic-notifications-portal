@@ -355,6 +355,20 @@ class StaffOverviewTests(OverviewData, TestCase):
         self.assertEqual(self.waiting(seating), [])
         Upload.objects.filter(pk=file.pk).update(scan="clean")
         self.assertEqual(self.waiting(seating), [("seating", "Midterm", "check")])
+        # A scan that did not work starts again only when its author says so.
+        Upload.objects.filter(pk=file.pk).update(scan="error", scan_attempts=3)
+        self.assertEqual(self.waiting(seating), [("seating", "Midterm", "fix")])
+        other = self.staff("other", ["documents.import"])
+        route = f"/api/files/{file.pk}/retry"
+        with override_settings(UPLOAD_SCAN_COMMAND=["true"]):
+            page = f"/api/documents/{document.pk}"
+            self.assertTrue(self.client_for(seating).get(page).json()["files"][0]["can_retry"])
+            self.assertFalse(self.client_for(other).get(page).json()["files"][0]["can_retry"])
+            self.assertEqual(self.client_for(other).post(route).status_code, 403)
+            self.assertEqual(self.client_for(seating).post(route).status_code, 200)
+        file.refresh_from_db()
+        self.assertEqual((file.scan, file.scan_attempts), ("quarantined", 0))
+        self.assertEqual(self.waiting(seating), [])
 
     def test_failed_emails_are_one_line_and_follow_the_retry_rules(self):
         form = self.make_form()
