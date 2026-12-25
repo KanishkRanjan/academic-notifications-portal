@@ -88,6 +88,7 @@ export function PdfPreview({
     let active = true;
     let render: RenderTask | null = null;
     setLoading(true);
+    setError("");
     setText("");
     const target = canvas.current;
     void pdf

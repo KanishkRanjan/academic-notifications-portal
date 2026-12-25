@@ -450,6 +450,42 @@ export default function Portal() {
       .then(setInbox)
       .catch(() => {});
   }, [view, userId, postId, loading]);
+  // Staff may have published, replaced or closed one since the portal opened.
+  const pollId = view === "polls" ? routeId(params, "poll") : null;
+  const answering =
+    userId && !loading && (view === "forms" || view === "polls")
+      ? `${userId}/${view}/${formVersion ?? pollId ?? ""}`
+      : "";
+  // What the list said about it when that page was opened.
+  const [looked, setLooked] = useState({ key: "", gone: false });
+  const search =
+    looked.key !== answering ? "looking" : looked.gone ? "gone" : "failed";
+  const justRead = useRef(true);
+  useEffect(() => {
+    if (loading) return;
+    const first = justRead.current;
+    justRead.current = false;
+    if (!answering) return;
+    let active = true;
+    const done = (gone: boolean) =>
+      active && setLooked({ key: answering, gone });
+    if (first) {
+      // The portal read both a moment ago, when it opened.
+      done(true);
+      return;
+    }
+    (view === "forms"
+      ? api("forms", z.array(formSchema)).then((f) => active && setForms(f))
+      : api("polls", z.array(pollSchema)).then((p) => active && setPolls(p))
+    ).then(
+      // A copy on this device may be older than what is looked for.
+      () => done(!isOffline()),
+      () => done(false),
+    );
+    return () => {
+      active = false;
+    };
+  }, [answering, view, loading]);
   useEffect(() => {
     postRequest.current++;
     setReading(null);
@@ -1192,11 +1228,15 @@ export default function Portal() {
                     )}
                     changed={refresh}
                   />
+                ) : formVersion && search === "looking" ? (
+                  <p role="status">Loading form…</p>
                 ) : (
                   <>
-                    {formVersion && (
+                    {formVersion && personal === "ready" && (
                       <p className="notice">
-                        This form version is no longer available to you.
+                        {search === "gone"
+                          ? "You can no longer open this version of the form. If there is a newer one, it is in the list."
+                          : "This form could not be loaded. Load the page again."}
                       </p>
                     )}
                     <FormsPage
@@ -1216,8 +1256,9 @@ export default function Portal() {
               {view === "polls" && (
                 <Polls
                   polls={polls}
-                  chosen={routeId(params, "poll")}
+                  chosen={pollId}
                   ready={personal === "ready"}
+                  search={search}
                   failed={personalFailed}
                   offline={offline}
                   manage={can("poll.manage")}

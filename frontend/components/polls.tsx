@@ -20,7 +20,7 @@ import {
 } from "../lib/documents";
 import { openItem, returnToPortalList } from "../lib/portal-location";
 import { plural } from "../lib/reports";
-import { dayName, Due } from "./announcements";
+import { dayInText, dayName, Due } from "./announcements";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
 import { FormDialog, PageHeading, usePage } from "./interaction";
@@ -33,11 +33,8 @@ const waiting = (poll: Poll) => poll.eligible && !poll.voted && !closed(poll);
 const byDeadline = (a: Poll, b: Poll) =>
   Date.parse(a.deadline) - Date.parse(b.deadline);
 
-/** A day inside a sentence: "5 Dec", or "yesterday". */
-const day = (value: string) =>
-  dayName(value, "date").replace(/^[TY]/, (letter) => letter.toLowerCase());
 const closing = (poll: Poll) =>
-  `${closed(poll) ? "Closed" : "Closes"} ${day(poll.deadline)}`;
+  `${closed(poll) ? "Closed" : "Closes"} ${dayInText(poll.deadline)}`;
 /** How the answers are kept, for whoever votes and for staff. */
 const kept = (poll: Poll) =>
   poll.mode === "anonymous"
@@ -63,9 +60,11 @@ function outcome(poll: Poll) {
   const { results } = poll;
   if (!results) return about(poll);
   if (results.suppressed)
-    return closed(poll)
+    return poll.closed
       ? `No results, because fewer than ${poll.threshold} people voted`
-      : "Results appear when the poll closes";
+      : closed(poll)
+        ? "Open this poll again to see the result"
+        : "Results appear when the poll closes";
   if (!results.total) return closed(poll) ? "Nobody voted" : "No votes yet";
   const most = Math.max(...results.counts);
   const top = poll.options.filter((_, i) => results.counts[i] === most);
@@ -329,7 +328,7 @@ function AnswerPrivacy({
  * the bottom of the screen.
  */
 function PollPage({
-  poll,
+  poll: given,
   next,
   offline,
   changed,
@@ -340,6 +339,9 @@ function PollPage({
   offline: boolean;
   changed: () => Promise<void>;
 }) {
+  // A vote from this page counts at once, also when the portal cannot be read again after it.
+  const [voted, setVoted] = useState(false);
+  const poll = voted ? { ...given, voted } : given;
   const form = useId();
   const heading = useId();
   const [choice, setChoice] = useState<number | null>(null);
@@ -366,6 +368,12 @@ function PollPage({
   const open = waiting(poll);
   const privacy = `${poll.mode === "anonymous" ? "Staff can see that you voted, not what you chose." : "Staff can see your name and what you chose."} You cannot change your vote.`;
 
+  const reload = () =>
+    changed().then(
+      () => setError(""),
+      () => setError("This was saved. Load the page again to see it."),
+    );
+
   async function vote(event: FormEvent) {
     event.preventDefault();
     if (choice === null || busy || offline) return;
@@ -376,8 +384,9 @@ function PollPage({
         choice,
         version: poll.version,
       });
-      await changed();
+      setVoted(true);
       setSaved(true);
+      await reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Your vote was not saved.");
     } finally {
@@ -536,11 +545,7 @@ function PollPage({
         </aside>
       </div>
       {poll.change && shown === "change" && (
-        <ChangePoll
-          poll={poll}
-          changed={changed}
-          close={() => setShown(null)}
-        />
+        <ChangePoll poll={poll} changed={reload} close={() => setShown(null)} />
       )}
       {poll.change && shown === "close" && (
         <FormDialog
@@ -549,13 +554,16 @@ function PollPage({
           danger
           save={async () => {
             await api(`polls/${poll.id}/close`, okSchema, {});
-            await changed();
+            await reload();
           }}
           close={() => setShown(null)}
         >
           <p className="muted">
-            {voters(poll)}. Nobody can vote after this, and students see the
-            result. This cannot be undone.
+            {voters(poll)}. Nobody can vote after this.{" "}
+            {poll.mode === "anonymous"
+              ? `Students see the result only if at least ${poll.threshold} people voted.`
+              : "Students see the result."}{" "}
+            This cannot be undone.
           </p>
         </FormDialog>
       )}
@@ -563,7 +571,7 @@ function PollPage({
   );
 }
 
-function PollCreator({ created }: { created: () => void }) {
+function PollCreator({ created }: { created: () => Promise<void> }) {
   const [title, setTitle] = useState("");
   const [options, setOptions] = useState("");
   const [mode, setMode] = useState("identified");
@@ -596,7 +604,11 @@ function PollCreator({ created }: { created: () => void }) {
             ...poll,
             operation: attempt.current.id,
           });
-          created();
+          await created().catch(() => {
+            throw new Error(
+              "The poll is open. Load the page again to see it in the list.",
+            );
+          });
         } catch (e) {
           setMessage(e instanceof Error ? e.message : "Create failed.");
           setBusy(false);
@@ -607,6 +619,7 @@ function PollCreator({ created }: { created: () => void }) {
         Question
         <input
           value={title}
+          maxLength={200}
           onChange={(e) => setTitle(e.target.value)}
           required
         />
@@ -652,6 +665,7 @@ export function Polls({
   polls,
   chosen,
   ready,
+  search,
   failed,
   offline,
   manage,
@@ -661,6 +675,8 @@ export function Polls({
   /** The poll in the address. */
   chosen: number | null;
   ready: boolean;
+  /** What came of looking for the poll in the address, when it is not among these. */
+  search: "looking" | "gone" | "failed";
   /** Shown when the polls could not be loaded. */
   failed: ReactNode;
   offline: boolean;
@@ -682,10 +698,15 @@ export function Polls({
         changed={changed}
       />
     );
+  if (chosen && search === "looking") return <p role="status">Loading poll…</p>;
   return (
     <>
       {chosen && ready && (
-        <p className="notice">This poll is no longer available to you.</p>
+        <p className="notice">
+          {search === "gone"
+            ? "This poll is no longer available to you."
+            : "This poll could not be loaded. Load the page again."}
+        </p>
       )}
       <PageHeading
         title="Polls"
@@ -704,9 +725,9 @@ export function Polls({
       />
       {creating && (
         <PollCreator
-          created={() => {
+          created={async () => {
+            await changed();
             setCreating(false);
-            void changed();
           }}
         />
       )}

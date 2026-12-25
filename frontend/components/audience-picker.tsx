@@ -107,8 +107,9 @@ export function AudiencePicker({
           </p>
         </div>
         <p className="field-note">
-          A post keeps its audience. Create a new post to reach different
-          students.
+          {kind === "form"
+            ? "A form keeps its audience. Create a new form to reach different students."
+            : "A post keeps its audience. Create a new post to reach different students."}
         </p>
       </div>
     );

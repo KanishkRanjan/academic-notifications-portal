@@ -667,16 +667,35 @@ class UploadLimitTests(Seeded):
         old, fresh, sent = add(), add(), add()
         Upload.objects.update(scan="clean")
         forms.submit(self.student, self.version, {"proof": str(sent.pk)})
+        rejected = add()
+        Upload.objects.filter(pk=rejected.pk).update(scan="rejected")
         draft = Revision.objects.filter(state="published").first()
         kept = Upload.objects.create(owner=self.owner, filename="a.pdf", size=1, revision=draft)
         long_ago = timezone.now() - timedelta(days=16)
-        Upload.objects.filter(pk__in=[old.pk, sent.pk, kept.pk]).update(next_scan=long_ago)
+        Upload.objects.exclude(pk=fresh.pk).update(next_scan=long_ago)
+        # While the form is open its page can still send the file, but never one that was rejected.
+        call_command("prune_uploads", verbosity=0)
+        self.assertFalse(Upload.objects.filter(pk=rejected.pk).exists())
+        self.assertTrue(Upload.objects.filter(pk=old.pk).exists())
+        # A newer version takes the place of this one, so nobody can send it any more.
+        newer = FormVersion.objects.create(
+            form=self.version.form, number=99, schema=self.version.schema, deadline=self.version.deadline
+        )
+        call_command("prune_uploads", verbosity=0)
+        self.assertTrue(Upload.objects.filter(pk=old.pk).exists())
+        FormVersion.objects.filter(pk=newer.pk).update(published=True)
         with patch("portal.upload_storage.delete", return_value=False):
             call_command("prune_uploads", verbosity=0)
         self.assertTrue(Upload.objects.filter(pk=old.pk).exists())
         call_command("prune_uploads", verbosity=0)
         self.assertFalse(Upload.objects.filter(pk=old.pk).exists())
         self.assertEqual(Upload.objects.filter(pk__in=[fresh.pk, sent.pk, kept.pk]).count(), 3)
+        FormVersion.objects.filter(pk=newer.pk).update(published=False)
+        FormVersion.objects.filter(pk=self.version.pk).update(deadline=timezone.now())
+        Upload.objects.update(next_scan=long_ago)
+        call_command("prune_uploads", verbosity=0)
+        self.assertFalse(Upload.objects.filter(pk=fresh.pk).exists())
+        self.assertTrue(Upload.objects.filter(pk=sent.pk).exists())
 
 
 class SmallerTests(Seeded):

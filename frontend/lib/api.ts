@@ -256,6 +256,8 @@ export const pollSchema = z.object({
   mode: z.enum(["identified", "anonymous"]),
   deadline: z.string(),
   opened: z.boolean(),
+  /** Whether it was over when it was read. A copy on a device from before may not say. */
+  closed: z.boolean().default(false),
   threshold: z.number(),
   /** Names what a voter reads, so that nobody votes in a poll that was corrected meanwhile. */
   version: z.string(),
@@ -420,6 +422,8 @@ export async function upload(path: string, file: File, reason?: string) {
     credentials: "same-origin",
     headers: { "X-CSRFToken": csrf },
     body,
+  }).catch(() => {
+    throw new Error(UNREACHABLE);
   });
   const result: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(result, "The file could not be uploaded.");

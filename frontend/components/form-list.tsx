@@ -11,7 +11,7 @@ import {
 import { plural } from "../lib/reports";
 import {
   DayList,
-  dayName,
+  dayInText,
   Due,
   KindButtons,
   ListRow,
@@ -95,7 +95,7 @@ function Row({ form, showDate }: { form: PortalForm; showDate: boolean }) {
         ) : now === "open" ? (
           <Due at={form.deadline} closes={!form.eligible} />
         ) : (
-          `Closed ${dayName(form.deadline, "date")}`
+          `Closed ${dayInText(form.deadline)}`
         )
       }
     />

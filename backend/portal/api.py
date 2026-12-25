@@ -405,6 +405,8 @@ def _poll_row(poll, resolver, eligible, voted, tally):
         "mode": poll.mode,
         "deadline": poll.deadline.isoformat(),
         "opened": poll.opened,
+        # Whether it was over when this was read, because a page can stay open for longer.
+        "closed": not open_,
         "threshold": poll.threshold,
         "eligible": eligible,
         "voted": voted,
@@ -999,7 +1001,9 @@ def handle(request, route):
         return Response(form_rows(allowed_forms(request), request.user))
     if route == "forms" and method == "POST":
         schema = forms.validate_schema(data.get("schema"))
-        about = text(data, "description", 500) if data.get("description") else ""
+        about = data.get("description") or ""
+        if not isinstance(about, str) or len(about.strip()) > 500:
+            raise ValidationError("Say what the form is for in 500 characters at most.")
         icon = data.get("icon") or Revision.Icon.FORM
         if icon not in Revision.Icon.values:
             raise ValidationError({"icon": "Choose an icon from the list."})
@@ -1025,7 +1029,7 @@ def handle(request, route):
             version = FormVersion.objects.create(
                 form=form,
                 title=text(data, "title"),
-                description=about,
+                description=about.strip(),
                 icon=icon,
                 number=previous.number + 1 if previous else 1,
                 schema=schema,
