@@ -3,7 +3,7 @@
 import random
 import uuid
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -37,7 +37,8 @@ from .models import (
 class BatchSetup(StrictInput):
     name = serializers.CharField(max_length=40)
     labs = serializers.ListField(child=serializers.CharField(max_length=40), max_length=12)
-    capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True, default=None)
+    # Null takes the limit away. A batch that exists keeps its limit when this is left out.
+    capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True, required=False)
 
 
 class PreviewInput(StrictInput):
@@ -97,11 +98,10 @@ def require(actor, capability):
 
 
 def instant(day):
-    zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
-    now = timezone.now()
-    if not day or day == now.astimezone(zone).date():
-        return now
-    return datetime.combine(day, time.min, tzinfo=zone)
+    """When a placement of this day begins: at once for today or no day, else at its midnight."""
+    if not day or day == academic.today():
+        return timezone.now()
+    return datetime.combine(day, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
 
 
 def rows_from_input(data):
@@ -147,15 +147,19 @@ def minor_values(name, group):
     return minor, matched
 
 
-def later_minor(student, at):
-    return MinorPlacement.objects.filter(student=student, starts__gt=at).exists()
+def refuse_later_minor(student, at):
+    later = MinorPlacement.objects.filter(student=student, starts__gt=at).select_related("minor").first()
+    if later:
+        day = timezone.localdate(later.starts, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+        raise ValidationError(
+            f"{roster.person(student)} already has a minor from {academic.spoken(day)}: {later.minor.name}."
+        )
 
 
 def save_minor(student, minor, group, at):
     if group and group.minor_id != minor.pk:
         raise ValidationError("Choose a group belonging to the selected minor.")
-    if later_minor(student, at):
-        raise ValidationError("This student already has a later minor assignment.")
+    refuse_later_minor(student, at)
     prior = minor_at(student, at)
     if prior and (prior.minor_id, prior.group_id) == (minor.pk, group.pk if group else None):
         return
@@ -206,9 +210,7 @@ def group_catalogue(data, period, study_year):
             "name": batch.name if batch else spec["name"],
             "id": batch.pk if batch else None,
             "previous_capacity": batch.capacity if batch else None,
-            "capacity": spec["capacity"]
-            if spec["capacity"] is not None
-            else (batch.capacity if batch else None),
+            "capacity": spec.get("capacity", batch.capacity if batch else None),
             "labs": [
                 {
                     "key": name.casefold(),
@@ -229,10 +231,12 @@ def resolve_candidate(values, student, cohort, data, at, groups, backdated):
         raise ValidationError("The selected admission year differs from this student's record.")
     if old and (old.batch.period_id != data["period"] or old.batch.year.number != data["year"]):
         raise ValidationError(
-            "Use Transfers & promotions to move a student to another academic or study year."
+            "This student is in a batch of another academic or study year. Move them on the Batches page."
         )
     if old and old.status not in {"active", "repeat"}:
-        raise ValidationError("Review this student's existing roster status before assigning a batch.")
+        raise ValidationError(
+            "This student is on leave, deferred, withdrawn or graduated. Change that on the Batches page first."
+        )
 
     if old and old.starts >= at and (data["change_placements"] or not old.lab_group_id):
         raise ValidationError("This student's placement begins only then. Change it on the Batches page.")
@@ -260,17 +264,32 @@ def resolve_candidate(values, student, cohort, data, at, groups, backdated):
                 "The student already has a different lab. Select permission to change placements."
             )
         requested_lab = fixed_lab
+    elif (
+        data["strategy"] == "file"
+        and not requested_lab
+        and old
+        and old.lab_group_id
+        and batch == old.batch.name.casefold()
+        and old.lab_group.name.casefold() in {row["key"] for row in groups[batch]["labs"]}
+    ):
+        # The file does not say, so whoever stays in a batch stays in their lab too.
+        requested_lab = old.lab_group.name.casefold()
     if requested_lab and (not batch or requested_lab not in {row["key"] for row in groups[batch]["labs"]}):
         raise ValidationError("Choose a lab group inside the selected batch.")
     minor, minor_group = minor_values(values["minor"], values["minor_group"])
     if minor and data["year"] < 2:
         raise ValidationError("Minor assignments begin in Year 2.")
-    if minor and student and later_minor(student, at):
-        raise ValidationError("This student already has a later minor assignment.")
+    if minor and student:
+        refuse_later_minor(student, at)
     prior_minor = minor_at(student, at) if student and minor else None
+    if prior_minor and prior_minor.minor_id == minor.pk and not minor_group:
+        minor_group = prior_minor.group
+    name = roster.person(student) if student else values["name"]
     return {
         "line": values.get("line"),
-        "name": values["name"],
+        "name": name,
+        # A name is corrected in Students & accounts, so another one in the file is only pointed out.
+        "file_name": values["name"] if name.casefold() != values["name"].casefold() else None,
         "email": values["email"].casefold(),
         "registration": values["registration"],
         "student": student.pk if student else None,
@@ -348,8 +367,7 @@ def allocate(candidates, groups, at, seed):
             lab["count"] = labs[key, lab["key"]]
 
 
-def build(actor, data, state, seed):
-    at = datetime.fromisoformat(data["at"])
+def build(actor, data, at, state, seed):
     period = AcademicPeriod.objects.get(pk=data["period"])
     study_year = StudyYear.objects.get(number=data["year"])
     cohort = cohort_for(data)
@@ -360,7 +378,10 @@ def build(actor, data, state, seed):
     backdated = start_date < max(period.starts, timezone.localdate(timezone=zone))
     groups = group_catalogue(data, period, study_year)
     if any(
-        batch["id"] is None or any(lab["id"] is None for lab in batch["labs"]) for batch in groups.values()
+        batch["id"] is None
+        or batch["capacity"] != batch["previous_capacity"]
+        or any(lab["id"] is None for lab in batch["labs"])
+        for batch in groups.values()
     ):
         require(actor, "academic.manage")
     if data["change_placements"]:
@@ -398,7 +419,10 @@ def build(actor, data, state, seed):
             student = row_student(email, registration)
             rows.append(resolve_candidate(item, student, cohort, data, at, groups, backdated))
         except ValidationError as error:
-            errors.append({"line": entry.get("line"), "message": " ".join(error.messages)})
+            message = " ".join(error.messages)
+            if "line" not in entry:  # Ticked in the list, so only the name says who it is.
+                message = f"{entry['name']}: {message}"
+            errors.append({"line": entry.get("line"), "message": message})
     if not errors:
         allocate(rows, groups, at, seed)
         if any(row["student"] and row["placement_changed"] for row in rows):
@@ -417,17 +441,25 @@ def preview(actor, data):
     state = access.lock_portal()
     if bool(data.get("cohort")) == bool(data.get("admission_year")):
         raise ValidationError("Select an existing admission year or enter one new year.")
-    at = instant(data.get("starts"))
+    starts = data.get("starts")
+    if starts == academic.today():
+        starts = None
+    at = instant(starts)
     inputs = {key: value for key, value in data.items() if key not in {"starts", "file", "file_type"}}
     inputs["rows"] = rows_from_input(data)
     if len(inputs["rows"]) + len(inputs["students"]) > 2000:
         raise ValidationError("Select or upload at most 2,000 students at once.")
-    inputs["at"] = at.isoformat()
+    # Without a day, the placements begin when staff confirm them.
+    inputs["starts"] = starts and starts.isoformat()
     identifier = uuid.uuid4()
-    result = build(actor, inputs, state, identifier.hex)
+    result = build(actor, inputs, at, state, identifier.hex)
     if not result["errors"]:
         GroupSetupPreview.objects.create(id=identifier, actor=actor, inputs=inputs, result=result)
-    return {**result, "id": str(identifier) if not result["errors"] else None, "at": inputs["at"]}
+    return {
+        **result,
+        "id": str(identifier) if not result["errors"] else None,
+        "at": starts and at.isoformat(),
+    }
 
 
 def create_groups(actor, result, period, year):
@@ -441,13 +473,11 @@ def create_groups(actor, result, period, year):
             )
         )
         if batch.capacity != item["capacity"]:
-            require(actor, "academic.manage")
             batch.capacity = item["capacity"]
             batch.save(update_fields=["capacity"])
         batches[item["key"]] = batch
         for lab in item["labs"]:
             if lab["id"] is None:
-                require(actor, "academic.manage")
                 group = LabGroup.objects.create(batch=batch, name=lab["name"])
             else:
                 group = LabGroup.objects.get(pk=lab["id"])
@@ -467,16 +497,16 @@ def confirm(actor, operation_id, reason):
     data, result = operation.inputs, operation.result
     if operation.confirmed:
         return {"count": len(result["rows"]), "confirmed": True}
-    at = datetime.fromisoformat(data["at"])
     now = timezone.now()
     if operation.created < now - timedelta(minutes=30):
         raise ValidationError("This preview expired. Preview the group setup again.")
-    if build(actor, data, state, operation.id.hex) != result:
+    at = instant(data["starts"] and date.fromisoformat(data["starts"]))
+    if build(actor, data, at, state, operation.id.hex) != result:
         raise ValidationError("The roster or group setup changed. Preview the plan again.")
     cohort = cohort_for(data)
     if cohort is None:
         year = data["admission_year"]
-        cohort = AdmissionCohort.objects.create(admission_year=year, name=f"{year}–{year + 4}")
+        cohort = AdmissionCohort.objects.create(admission_year=year, name=academic.cohort_name(year))
     batches, labs = create_groups(
         actor,
         result,
@@ -492,7 +522,11 @@ def confirm(actor, operation_id, reason):
         if row["student"]:
             student = Student.objects.get(pk=row["student"])
             old = roster.current_membership(student, at)
-            if old is None or (old.batch_id, old.lab_group_id) != (batch.pk, lab and lab.pk):
+            if old is None and at < now:
+                # From an earlier day: their first placement, as for a new student.
+                membership = Membership.objects.create(student=student, batch=batch, lab_group=lab, starts=at)
+                academic.sync_enrolments(membership)
+            elif old is None or (old.batch_id, old.lab_group_id) != (batch.pk, lab and lab.pk):
                 moves.append(
                     {
                         "student_id": student.pk,
@@ -531,7 +565,25 @@ def confirm(actor, operation_id, reason):
         save_minor(student, minor, group, at)
     operation.confirmed = True
     operation.save(update_fields=["confirmed"])
-    access.audit(actor, "onboarding.groups.confirm", operation.pk, reason)
+    details = {
+        "new_students": sum(not row["student"] for row in result["rows"]),
+        "moved_students": sum(bool(row["student"]) and row["placement_changed"] for row in result["rows"]),
+        "minors": len(minor_assignments),
+        "batches": {batch["name"]: batch["count"] for batch in result["batches"]},
+        "new_batches": [batch["name"] for batch in result["batches"] if batch["id"] is None],
+        "new_labs": [
+            f"{batch['name']} · {lab['name']}"
+            for batch in result["batches"]
+            for lab in batch["labs"]
+            if lab["id"] is None
+        ],
+        "capacity": {
+            batch["name"]: [batch["previous_capacity"], batch["capacity"]]
+            for batch in result["batches"]
+            if batch["id"] is not None and batch["capacity"] != batch["previous_capacity"]
+        },
+    }
+    access.audit(actor, "onboarding.groups.confirm", operation.pk, reason, details)
     return {"count": len(result["rows"]), "confirmed": True}
 
 
@@ -549,13 +601,27 @@ def directory(actor):
         .filter(Q(ends__isnull=True) | Q(ends__gt=now))
         .select_related("minor", "group")
     }
+    planned_minors = {
+        item.student_id: item
+        for item in MinorPlacement.objects.filter(starts__gt=now).select_related("minor").order_by("-starts")
+    }
+    # Whoever is on leave, withdrawn or graduated is placed again on the Batches page.
+    away = (
+        Membership.objects.filter(starts__lte=now, cancelled_at=None)
+        .filter(Q(ends=None) | Q(ends__gt=now))
+        .exclude(status__in=roster.STUDYING)
+    )
     students = []
     for student in (
-        Student.objects.filter(user__is_active=True).select_related("user").order_by("registration")
+        Student.objects.filter(user__is_active=True)
+        .exclude(pk__in=away.values("student"))
+        .select_related("user")
+        .order_by("registration")
     ):
         placement = memberships.get(student.pk)
         year = placement.batch.year.number if placement else None
         minor = assignments.get(student.pk) if year and year >= 2 else None
+        planned = planned_minors.get(student.pk)
         students.append(
             {
                 "id": student.pk,
@@ -563,12 +629,14 @@ def directory(actor):
                 "registration": student.registration,
                 "cohort": student.admission_cohort_id,
                 "year": year,
+                "period": placement.batch.period_id if placement else None,
                 "batch": placement.batch.name if placement else None,
                 "lab": placement.lab_group.name if placement and placement.lab_group_id else None,
                 "minor_id": minor.minor_id if minor else None,
                 "minor_group_id": minor.group_id if minor else None,
                 "minor": minor.minor.name if minor else None,
                 "minor_group": minor.group.name if minor and minor.group_id else None,
+                "minor_planned": {"name": planned.minor.name, "starts": planned.starts} if planned else None,
                 "minor_group_pending": bool(minor and not minor.group_id and minor.minor_id in split_minors),
             }
         )
