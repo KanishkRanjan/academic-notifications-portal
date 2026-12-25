@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import {
   audienceCountSchema,
   audienceNodeSchema,
+  offered,
   students,
   type AudienceKind,
   type AudienceNode,
@@ -59,16 +60,24 @@ export function AudiencePicker({
   label?: string;
 }) {
   const id = useId();
-  const [tree, setTree] = useState<{ kind: string; nodes: PickerNode[] }>();
+  const [tree, setTree] = useState<{ kind: string; nodes: AudienceNode[] }>();
   const [loadError, setLoadError] = useState("");
-  const [reach, setReach] = useState<{ key: string; count: number }>();
+  // How many students a selection reaches, or why it cannot be used.
+  const [reach, setReach] = useState<{
+    key: string;
+    count: number;
+    problem: string;
+  }>();
+  // What is left of a selection that named audiences this person cannot choose.
+  const [reduced, setReduced] = useState<string>();
   const selection = value.join("|");
 
   useEffect(() => {
     if (fixed !== undefined) return;
     let current = true;
+    setLoadError("");
     loadAudiences(kind)
-      .then((nodes) => current && setTree({ kind, nodes: pickerNodes(nodes) }))
+      .then((nodes) => current && setTree({ kind, nodes }))
       .catch(
         (e) =>
           current &&
@@ -81,15 +90,35 @@ export function AudiencePicker({
     };
   }, [kind, fixed]);
 
+  const nodes = tree?.kind === kind ? pickerNodes(tree.nodes) : [];
+  // A key that is not in the tree has no row to untick, so it would block saving for good.
+  useEffect(() => {
+    if (fixed !== undefined || tree?.kind !== kind || !selection) return;
+    const kept = offered(tree.nodes, value);
+    if (kept.length === value.length) return;
+    setReduced(kept.join("|"));
+    onChange(kept);
+  }, [tree, kind, selection, fixed]);
+
   useEffect(() => {
     if (fixed !== undefined || !selection) return;
     let current = true;
     const timer = setTimeout(() => {
       countAudience(kind, selection.split("|"))
         .then(
-          ({ count }) => current && setReach({ key: kind + selection, count }),
+          ({ count }) =>
+            current && setReach({ key: kind + selection, count, problem: "" }),
         )
-        .catch(() => current && setReach(undefined));
+        .catch(
+          (e) =>
+            current &&
+            setReach({
+              key: kind + selection,
+              count: 0,
+              problem:
+                e instanceof Error ? e.message : "Unable to count students.",
+            }),
+        );
     }, 200);
     return () => {
       current = false;
@@ -113,10 +142,11 @@ export function AudiencePicker({
       </div>
     );
   }
-  const nodes = tree?.kind === kind ? tree.nodes : [];
+  const counted = reach?.key === kind + selection ? reach : undefined;
   const message =
     error ||
     loadError ||
+    (value.length > 0 && counted?.problem) ||
     (tree?.kind === kind && !nodes.length
       ? "You cannot publish this to any audience."
       : "");
@@ -146,9 +176,15 @@ export function AudiencePicker({
         <p id={noteId} className="field-note" aria-live="polite">
           {!value.length
             ? "Nothing is selected yet."
-            : reach?.key === kind + selection
-              ? `Reaches ${students(reach.count)} today.`
+            : counted
+              ? `Reaches ${students(counted.count)} today.`
               : "Counting students…"}
+        </p>
+      )}
+      {reduced === selection && (
+        <p className="field-note" role="status">
+          Some of the students this was for cannot be chosen, for example a
+          batch of an earlier year. They were left out. Check who it is for.
         </p>
       )}
     </div>

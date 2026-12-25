@@ -317,6 +317,45 @@ class AudienceTests(TestCase):
         self.assertIn(self.student2.pk, told)
         self.assertNotIn(self.student.pk, told)
 
+    def test_a_draft_for_last_years_batch_goes_out_once_that_batch_is_left_out(self):
+        first, second = (f"batch:{batch.pk}" for batch in (self.batch_a, self.batch_b))
+        values = {"kind": "general", "title": "Two", "body": "Text", "summary": "Short"}
+        draft = self.post(self.owner, "posts", {**values, "audience": [first, second]}).json()["revision_id"]
+        self.batch_a.archived_at = timezone.now()
+        self.batch_a.save()
+        client = Client()
+        client.force_login(self.owner)
+        offered = keys(client.get("/api/audiences?kind=general").json())
+        self.assertNotIn(first, offered)
+        self.assertIn(second, offered)
+        refused = client.get("/api/audiences/count", {"kind": "general", "key": [first, second]})
+        self.assertEqual(refused.status_code, 400)
+        saved = self.post(self.owner, "posts", {**values, "audience": [second], "revision_id": draft})
+        self.assertLess(saved.status_code, 300, saved.content)
+        self.assertEqual(self.post(self.owner, f"revisions/{draft}/publish", {}).status_code, 200)
+        self.assertEqual(Revision.objects.get(pk=draft).item.audience_keys, [second])
+
+    def test_a_selection_that_cannot_be_combined_says_why_instead_of_a_count(self):
+        user = User.objects.create_user("two-batches", email="two@example.invalid")
+        role = Role.objects.create(name="Two batches", capabilities=["content.write"])
+        for batch in (self.batch_a, self.batch_b):
+            Assignment.objects.create(
+                user=user,
+                role=role,
+                scope=Scope.objects.get(batch=batch),
+                assigned_by=self.owner,
+                reason="Test",
+            )
+        chosen = [f"batch:{batch.pk}" for batch in (self.batch_a, self.batch_b)]
+        client = Client()
+        client.force_login(user)
+        for key in chosen:
+            one = client.get("/api/audiences/count", {"kind": "general", "key": key})
+            self.assertEqual(one.status_code, 200, one.content)
+        both = client.get("/api/audiences/count", {"kind": "general", "key": chosen})
+        self.assertEqual(both.status_code, 403)
+        self.assertIn("You can combine only audiences within one area", str(both.json()))
+
     def test_forms_polls_and_meetings_choose_who_only(self):
         lab_key = f"offering:{self.lab_offering.pk}/lab:{self.lambda_lab.pk}"
         form = self.post(
