@@ -94,6 +94,10 @@ class EmailTests(RequestData, TestCase):
         again = self.policy(item=first.item, summary="Labs are included")
         self.assertTrue(self.body(again).startswith("What changed: Labs are included\n\n"))
 
+    def test_the_start_of_a_message_has_no_marks(self):
+        body = "# Trip\n* First\n- Second\nSee [Set](https://example.com/Set_(maths)) and [b](https://b.example)."
+        self.assertEqual(emails.opening(body), "First Second See Set and b.")
+
     def test_a_reminder_says_what_is_missing_or_the_note(self):
         due = emails.when(self.now + timedelta(days=3))
         post = self.ask(question="Stay?", deadline=3)

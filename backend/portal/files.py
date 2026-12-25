@@ -272,7 +272,7 @@ def detach(user, upload):
 
 def kept_files(source, leave_out=()):
     """The files of a published version that its correction starts with."""
-    kept = source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS).order_by("pk")
+    kept = source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS)
     return [upload for upload in kept if str(upload.pk) not in leave_out]
 
 

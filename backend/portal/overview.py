@@ -251,7 +251,7 @@ def next_step(viewer, revision, contributors):
 def posts_waiting(viewer):
     unfinished = Upload.objects.filter(revision=OuterRef("pk")).exclude(scan="clean")
     revisions = (
-        Revision.objects.exclude(state="published")
+        Revision.objects.filter(state__in=publishing.UNPUBLISHED)
         .exclude(item__kind="timetable")
         .filter(item__withdrawn=False)
         .annotate(scanned=~Exists(unfinished))
