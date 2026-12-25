@@ -958,7 +958,7 @@ class DocumentFlowTests(TestCase):
         self.assertTrue(all(answered()))
         seat(expected[1]["roll"], {"room": "77", "position": "Bench 1"})
         seat(expected[2]["roll"], expected[0])
-        self.assertIn(False, answered())
+        self.assertEqual(answered(), [False, False])
 
     def test_students_in_no_batch_are_pointed_out_and_need_the_whole_college(self):
         document, expected, users = self.seating_ready()
