@@ -700,39 +700,41 @@ function Rows({
                     <span className="fine-print">Not in the portal</span>
                   )}
                 </td>
-                <td className="document-row-actions">
-                  {r.source && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => show(r)}
-                    >
-                      Source
-                    </button>
-                  )}
-                  {editable && (
-                    <>
+                <td>
+                  <div className="document-row-actions">
+                    {r.source && (
                       <button
                         type="button"
                         className="button"
-                        onClick={() => edit(r)}
+                        onClick={() => show(r)}
                       >
-                        Correct
+                        Source
                       </button>
-                      <button
-                        type="button"
-                        className="button"
-                        onClick={() => exclude(r)}
-                      >
-                        {r.excluded ? "Include" : "Leave out"}
-                      </button>
-                    </>
-                  )}
-                  {r.excluded && (
-                    <span className="fine-print">
-                      Left out: {r.excluded.reason}
-                    </span>
-                  )}
+                    )}
+                    {editable && (
+                      <>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => edit(r)}
+                        >
+                          Correct
+                        </button>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => exclude(r)}
+                        >
+                          {r.excluded ? "Include" : "Leave out"}
+                        </button>
+                      </>
+                    )}
+                    {r.excluded && (
+                      <span className="fine-print">
+                        Left out: {r.excluded.reason}
+                      </span>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

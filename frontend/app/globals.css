@@ -213,10 +213,12 @@ p {
   bottom: 0;
   background: var(--neutral-0);
   border-right: 1px solid var(--line);
-  padding: 24px 16px 0;
+  padding: 24px 12px 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  /* The longest names still fit where a scroll bar takes up room. */
+  scrollbar-width: thin;
   z-index: 30;
 }
 .brand {
@@ -5885,8 +5887,8 @@ input.switch:focus-visible {
   display: block;
   overflow-wrap: anywhere;
 }
-.timetable-day li.row-excluded > :not(.document-row-actions) {
-  opacity: 0.6;
+.timetable-day li.row-excluded :is(.my-time, strong, .timetable-where) {
+  color: var(--muted);
   text-decoration: line-through;
 }
 .timetable-when {
@@ -6456,13 +6458,9 @@ dialog .document-editor-grid + .field {
 .document-rows tr.row-flagged td {
   background: var(--warning-0);
 }
-.document-rows tr.row-excluded td {
-  opacity: 0.55;
+.document-rows tr.row-excluded td:not(:has(> .document-row-actions)) {
+  color: var(--muted);
   text-decoration: line-through;
-}
-.document-rows tr.row-excluded td.document-row-actions {
-  text-decoration: none;
-  opacity: 1;
 }
 .document-rows tr.row-focused td {
   background: var(--warning-0);
