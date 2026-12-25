@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from datetime import timedelta
 from urllib.parse import urlencode, urlsplit
 import httpx
@@ -23,6 +24,7 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API_URL = "https://meet.googleapis.com/v2/"
 # Calls that Campus made: their links, guest lists and attendance. Nothing else in the account.
 MEET_SCOPES = {"https://www.googleapis.com/auth/meetings.space.created"}
+PATIENCE = 20  # seconds for one answer from Google
 
 
 class ProviderError(Exception):
@@ -86,7 +88,7 @@ def permission_ended(response):
         return False
 
 
-def http_request(method, url, timeout=20, **kwargs):
+def http_request(method, url, timeout=PATIENCE, **kwargs):
     try:
         response = httpx.request(method, url, timeout=timeout, follow_redirects=False, **kwargs)
     except httpx.TransportError:
@@ -236,10 +238,11 @@ def _connect_host(user, subject, email, token):
     access.audit(user, "google.connected", account.pk, "Google account for meetings")
 
 
-def request_provider_token(values):
+def request_provider_token(values, timeout=PATIENCE):
     token = http_request(
         "POST",
         TOKEN_URL,
+        timeout=timeout,
         data={"client_id": settings.MEET_CLIENT_ID, "client_secret": settings.MEET_CLIENT_SECRET, **values},
     )
     if not isinstance(token.get("access_token"), str) or not token["access_token"]:
@@ -254,34 +257,54 @@ def request_provider_token(values):
 NOT_CONNECTED = "The Google account of this meeting is not connected."
 
 
-def access_token(account_id):
+def _stored_token(account_id):
+    account = MeetAccount.objects.filter(pk=account_id).first()
+    if not account or not account.token_ciphertext:
+        raise ProviderError(NOT_CONNECTED)
+    return account.token_ciphertext, unseal(account.token_ciphertext)
+
+
+def _works(token, rejected):
+    soon = (timezone.now() + timedelta(seconds=60)).timestamp()
+    return token["expires_at"] > soon and token["access_token"] != rejected
+
+
+def access_token(account_id, timeout=PATIENCE, rejected=None):
+    """A token for the Meet API, renewed when it is about to run out or when Google rejected it.
+
+    Nothing is locked while Google answers. Whoever saves a meeting would wait for the account, and
+    everybody else for them.
+    """
     require_configuration()
+    stored, token = _stored_token(account_id)
+    if _works(token, rejected):
+        return token["access_token"]
+    try:
+        new = request_provider_token(
+            {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]}, timeout
+        )
+    except ProviderError as error:
+        if not error.refused:
+            raise
+        new = None
     with transaction.atomic():
-        account = MeetAccount.objects.select_for_update().filter(pk=account_id).first()
-        if not account or not account.token_ciphertext:
-            raise ProviderError(NOT_CONNECTED)
-        token = unseal(account.token_ciphertext)
-        if token["expires_at"] > (timezone.now() + timedelta(seconds=60)).timestamp():
-            return token["access_token"]
-        try:
-            new = request_provider_token(
-                {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]}
-            )
-        except ProviderError as error:
-            if not error.refused:
-                raise
-            # The stored permission is worth nothing now. Without it the page says so and offers to connect.
-            account.token_ciphertext = ""
-            account.save(update_fields=["token_ciphertext"])
-            access.audit(None, "google.ended", account.pk)
-        else:
-            token.update(new)
-            account.token_ciphertext = seal(token)
-            account.save(update_fields=["token_ciphertext"])
-            return token["access_token"]
-    raise ProviderError(
-        "Google ended the permission of the account for meetings. It must be connected again."
-    )
+        # A permission that ended is worth nothing. Without it the page says so and offers to connect.
+        saved = MeetAccount.objects.filter(pk=account_id, token_ciphertext=stored).update(
+            token_ciphertext=seal({**token, **new}) if new else ""
+        )
+        if saved and not new:
+            access.audit(None, "google.ended", account_id)
+    if saved and new:
+        return new["access_token"]
+    if saved:
+        raise ProviderError(
+            "Google ended the permission of the account for meetings. It must be connected again."
+        )
+    # Somebody else renewed it, connected it again or removed it meanwhile.
+    _, token = _stored_token(account_id)
+    if _works(token, rejected):
+        return token["access_token"]
+    raise ProviderError("The Google account was changed just now. Try again.", retryable=True)
 
 
 def usable(account):
@@ -340,13 +363,25 @@ def set_capacity(user, account_id, capacity):
     access.audit(user, "google.capacity", account.pk, details={"before": before, "after": capacity})
 
 
-def api(account_id, method, resource, **kwargs):
-    return http_request(
-        method,
-        API_URL + resource,
-        headers={"Authorization": "Bearer " + access_token(account_id)},
-        **kwargs,
-    )
+def api(account_id, method, resource, timeout=PATIENCE, **kwargs):
+    """Ask Google Meet. The time limit counts for the token too, if that has to be renewed first."""
+    until = time.monotonic() + timeout
+
+    def left():
+        return max(0.1, until - time.monotonic())
+
+    def ask(token):
+        headers = {"Authorization": "Bearer " + token}
+        return http_request(method, API_URL + resource, timeout=left(), headers=headers, **kwargs)
+
+    token = access_token(account_id, timeout)
+    try:
+        return ask(token)
+    except ProviderError as error:
+        if error.status != 401:
+            raise
+    # Google no longer takes this token. Renewing it shows whether the permission itself has ended.
+    return ask(access_token(account_id, left(), rejected=token))
 
 
 def pages(account_id, resource, key, params=None):
@@ -390,7 +425,8 @@ def disconnect(user, account_id):
             raise ProviderError("Google could not be reached, so the account is still connected.") from None
         if response.status_code not in {200, 400}:
             raise ProviderError("Google refused to end the permission. Try again.")
-    MeetAccount.objects.filter(pk=account.pk, token_ciphertext=account.token_ciphertext).update(
+    # Not when somebody connected it again meanwhile. A token that was only renewed goes as well.
+    MeetAccount.objects.filter(pk=account.pk, connected_at=account.connected_at).update(
         token_ciphertext="", current=False
     )
     access.audit(user, "google.disconnected", account.pk, "Google account for meetings")

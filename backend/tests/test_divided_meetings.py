@@ -11,12 +11,13 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
-from portal import audiences, google_meet as google, meetings
+from portal import audiences, google_meet as google, meetings, reports
 from portal.models import (
     AcademicPeriod,
     AdmissionCohort,
     Assignment,
     Batch,
+    Category,
     Enrolment,
     LabGroup,
     MeetAccount,
@@ -25,6 +26,7 @@ from portal.models import (
     Membership,
     Offering,
     Outbox,
+    Overwrite,
     Recipient,
     Role,
     Scope,
@@ -292,6 +294,96 @@ class DividedMeetingTests(TestCase):
             {c.pk: c.cancel_reason for c in self.calls()},
             {first.pk: "The guest is ill", third.pk: "The guest is ill", second.pk: "Exam that day"},
         )
+
+    def at(self, **later):
+        """Go to a time after the start of the first call."""
+        return patch("django.utils.timezone.now", return_value=self.starts + timedelta(**later))
+
+    def test_all_calls_leaves_out_the_ones_that_took_place(self):
+        self.create(minutes=15, gap=5)
+        first, second, third = self.calls()
+        by = timedelta(minutes=30)
+        with self.at(minutes=17):
+            body = {"starts": (first.starts + by).isoformat(), "all_calls": True}
+            self.send(f"meetings/{first.pk}/change", body)
+        now = {call.pk: call for call in self.calls()}
+        self.assertEqual([now[c.pk].starts - c.starts for c in (first, second, third)], [timedelta(), by, by])
+        self.assertEqual(first.notice.revisions.count(), 1)
+        with self.at(minutes=66):  # the second goes on until 11:05
+            self.send(f"meetings/{third.pk}/cancel", {"reason": "Fire drill", "all_calls": True})
+            self.assertEqual([c.pk for c in self.calls() if c.cancelled_at], [third.pk])
+            # The one that took place can still be corrected alone, but not as all of them.
+            self.send(f"meetings/{first.pk}/change", {"title": "Talk"})
+            error = self.send(f"meetings/{first.pk}/cancel", {"reason": "x", "all_calls": True}, status=400)
+            self.assertIn("over", json.dumps(error))
+
+    def test_only_what_somebody_changed_is_changed(self):
+        self.create(minutes=15, gap=5)
+        first, second, third = self.calls()
+        moved = first.starts + timedelta(hours=2)
+        self.send(f"meetings/{first.pk}/change", {"starts": moved.isoformat()})
+        self.send(f"meetings/{first.pk}/change", {"title": "Talk"})
+        self.send(f"meetings/{first.pk}/change", {"entry": "invited", "all_calls": True})
+        for call, title, starts in ((first, "Talk", moved), (second, "Mentor meeting", second.starts)):
+            call.refresh_from_db()
+            self.assertEqual((call.title, call.starts, call.entry), (title, starts, "invited"))
+        self.assertEqual(first.notice.revisions.count(), 2)
+
+    def test_all_calls_means_the_ones_that_somebody_may_change(self):
+        self.create(minutes=15, gap=5)
+        user = User.objects.create_user(username="part", email="part@example.org")
+        role = Role.objects.create(name="Part", capabilities=["meeting.manage"])
+        for batch in (self.curie, self.darwin):
+            scope = Scope.objects.get(batch=batch)
+            Assignment.objects.create(user=user, role=role, scope=scope, assigned_by=self.owner, reason="T")
+        first, second, third = self.calls()
+        self.send(f"meetings/{second.pk}/change", {"title": "Talk", "all_calls": True}, user)
+        self.assertEqual([c.title for c in self.calls()], ["Mentor meeting", "Talk", "Talk"])
+        self.send(f"meetings/{first.pk}/change", {"title": "Talk", "all_calls": True}, user, 403)
+        self.send(f"meetings/{third.pk}/cancel", {"reason": "Ill", "all_calls": True}, user)
+        self.assertEqual([bool(c.cancelled_at) for c in self.calls()], [False, True, True])
+
+    def test_calls_move_together_but_not_past_midnight(self):
+        self.create(minutes=60)
+        first, second, third = self.calls()
+
+        def move(status=200, **by):
+            first.refresh_from_db()
+            body = {"starts": (first.starts + timedelta(**by)).isoformat(), "all_calls": True}
+            return self.send(f"meetings/{first.pk}/change", body, status=status)
+
+        self.assertIn("midnight", json.dumps(move(400, hours=11)))  # the last one would end at 24:00
+        move(hours=10)
+        # Once a call was moved to another day, the others can still move with it.
+        tomorrow = (third.starts + timedelta(days=1)).isoformat()
+        self.send(f"meetings/{third.pk}/change", {"starts": tomorrow})
+        move(hours=-1)
+        self.assertEqual([reports.local_day(c.starts).day for c in self.calls()].count(self.starts.day), 2)
+        self.assertIn("midnight", json.dumps(move(400, hours=3)))
+
+    def test_the_window_shows_only_calls_that_can_be_created(self):
+        user = User.objects.create_user(username="yr", email="yr@example.org")
+        role = Role.objects.create(name="Yr", capabilities=["meeting.create"])
+        year = Scope.objects.get(year=self.year)
+        Assignment.objects.create(user=user, role=role, scope=year, assigned_by=self.owner, reason="T")
+        self.assertEqual(len(self.plan(user)["calls"]), 3)
+        Overwrite.objects.create(
+            category=Category.objects.get(name="General"),
+            member=user,
+            scope=Scope.objects.get(batch=self.curie),
+            denies=["meeting.create"],
+        )
+        for refused in (self.plan(user, 403), self.create(user, 403)):
+            self.assertIn("Batch Curie", json.dumps(refused))
+        # Times that belong to other calls are dropped, so that the window can go on.
+        times = [(self.starts + timedelta(hours=h)).isoformat() for h in (3, 5)]
+        rows = self.plan(times=times, minutes=15, gap=5)["calls"]
+        self.assertEqual(
+            [r["starts"] for r in rows], [r["starts"] for r in self.plan(minutes=15, gap=5)["calls"]]
+        )
+        # A time has the same limits as the start.
+        for route in (self.plan, self.create):
+            self.assertIn("2099", json.dumps(route(times=["9999-12-31T23:59:59Z"], status=400)))
 
     def test_many_links_are_made_a_few_each_minute(self):
         MeetAccount.objects.update(capacity=2)
