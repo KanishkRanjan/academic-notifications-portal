@@ -172,6 +172,7 @@ class Command(BaseCommand):
                 {"acknowledgement": True, "form_id": form.pk},
             ),
         ]:
+            due = now + deadline * day if deadline else None
             revision = publishing.write_revision(
                 users["publisher"],
                 {
@@ -182,11 +183,13 @@ class Command(BaseCommand):
                     "summary": summary,
                     "icon": icon,
                     "effective_at": now - sent * day,
-                    "deadline": now + deadline * day if deadline else None,
+                    "deadline": due if due and due > now else None,
                     **asks,
                 },
             )
             publishing.transition(users["publisher"], revision, "publish")
+            # A deadline that is over was still to come when the post went out.
+            Revision.objects.filter(pk=revision.pk).update(deadline=due)
         # Everything above was published a moment ago. Give it the past its readers need.
         Revision.objects.filter(state="published", effective_at__lt=now).update(
             published_at=F("effective_at")

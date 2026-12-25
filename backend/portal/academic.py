@@ -99,6 +99,10 @@ def create_period(actor, data):
     period = save_record(AcademicPeriod(**data))
     scope = Scope.objects.create(name=period.name, period=period)
     publishing_areas(scope)
+    # A year change that is open for these dates goes on with this year instead of clashing with it.
+    YearChange.objects.filter(
+        state="draft", target=None, starts__lte=period.ends, ends__gte=period.starts
+    ).update(target=period, name=period.name, starts=period.starts, ends=period.ends)
     access.audit(actor, "academic.period.create", period.pk)
     return period
 
@@ -354,6 +358,13 @@ def sync_enrolments(membership):
             Enrolment.objects.create(student=student, offering_id=offering_id, starts=at)
 
 
+def reduced_audience(years, batches, labs):
+    """A whole year or batch already includes its descendants."""
+    batches = {batch for batch in batches if batch.year not in years}
+    labs = {lab for lab in labs if lab.batch not in batches and lab.batch.year not in years}
+    return set(years), batches, labs
+
+
 @transaction.atomic
 def create_offering(actor, data):
     require(actor)
@@ -370,10 +381,7 @@ def create_offering(actor, data):
     ):
         raise ValidationError("Choose distinct batches and labs from the offering’s academic period.")
 
-    # A whole year or batch already includes its descendants.
-    batches = {batch for batch in batches if batch.year not in years}
-    labs = {lab for lab in labs if lab.batch not in batches and lab.batch.year not in years}
-    years = set(years)
+    years, batches, labs = reduced_audience(years, batches, labs)
     for existing in Offering.objects.filter(subject=data["subject"], period=period).prefetch_related(
         "batches", "years", "labs"
     ):
@@ -469,6 +477,8 @@ def edit_student(actor, data):
 
 @transaction.atomic
 def set_student_active(actor, data):
+    from . import roster
+
     require(actor, "accounts.provision")
     access.lock_portal()
     student = data["student"]
@@ -481,8 +491,12 @@ def set_student_active(actor, data):
         raise PermissionDenied(
             "A college-wide administrator must manage an account with delegated responsibilities."
         )
+    returns = data["active"] and not student.user.is_active
     student.user.is_active = data["active"]
     student.user.save(update_fields=["is_active"])
+    if returns:
+        # Subjects that were added meanwhile left this student out.
+        roster.rebuild_enrolments([student.pk], timezone.now())
     if not data["active"]:
         access.sign_out_everywhere(student.user)
     access.audit(

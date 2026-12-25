@@ -260,6 +260,8 @@ def _subject_copies(draft):
             "labs": labs,
         }
         problem = f"Next year has no {', '.join(missing)}. Add this subject by hand." if missing else ""
+        if not (problem or batches or labs or targets["years"]):
+            problem = "Everyone it was taught to was in a batch or lab group that is gone. Add it by hand."
         result.append((offering.pk, targets, problem))
     return result
 
@@ -506,13 +508,8 @@ def _create_year(actor, draft):
     period = draft.target
     if period is None:
         period = academic.create_period(actor, values)
-    elif not dates_locked(draft):
-        clash = AcademicPeriod.objects.filter(starts__lte=draft.ends, ends__gte=draft.starts)
-        if clash.exclude(pk=period.pk).exists():
-            raise ValidationError("The dates overlap another academic period.")
-        for field, value in values.items():
-            setattr(period, field, value)
-        academic.save_record(period)
+    elif not dates_locked(draft) and any(getattr(period, key) != value for key, value in values.items()):
+        period = academic.change_period(actor, {"period": period, **values})
     years = {year.number: year for year in StudyYear.objects.all()}
     existing = {
         (b.year.number, b.name.strip().casefold()): b
@@ -544,20 +541,22 @@ def _create_year(actor, draft):
     taught = set(
         Offering.objects.filter(period=period).values_list("subject_id", flat=True)
     )  # A subject staff already added for next year is left as they set it up.
+    copied = []
     for pk, targets, problem in _subject_copies(draft):
         subject = targets["offering"].subject
         if pk not in draft.subjects or problem or subject.pk in taught:
             continue
-        academic.create_offering(
-            actor,
-            {
-                "subject": subject,
-                "period": period,
-                "years": targets["years"],
-                "batches": [batches[key] for key in targets["batches"]],
-                "labs": [labs[target] for target in targets["labs"]],
-            },
-        )
+        audience = {
+            "years": targets["years"],
+            "batches": [batches[key] for key in targets["batches"]],
+            "labs": [labs[target] for target in targets["labs"]],
+        }
+        # Two entries of a subject can come down to the same students once a removed batch is left out.
+        mark = (subject.pk, academic.reduced_audience(**audience))
+        if mark in copied:
+            continue
+        copied.append(mark)
+        academic.create_offering(actor, {"subject": subject, "period": period, **audience})
     return period, batches, labs
 
 

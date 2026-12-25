@@ -8,6 +8,7 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from openpyxl import Workbook
+from openpyxl.styles import PatternFill
 
 from portal.models import (
     AcademicPeriod,
@@ -18,6 +19,7 @@ from portal.models import (
     MinorGroup,
     MinorPlacement,
     Student,
+    StudyYear,
 )
 from portal.roster import current_membership
 
@@ -267,3 +269,80 @@ class StudentGroupTests(TestCase):
             placement = Membership.objects.get(student=student)
             self.assertIsNone(current_membership(student, placement.starts - timedelta(seconds=1)))
             self.assertEqual(current_membership(student, placement.starts), placement)
+
+    def test_a_batch_may_have_any_number_of_labs(self):
+        study_year = StudyYear.objects.get(number=2)
+        for name, labs in (("Three", ["L1", "L2", "L3"]), ("One", ["Only"]), ("None", [])):
+            with self.subTest(name):
+                batch = Batch.objects.create(name=name, period=self.period, year=study_year)
+                for lab in labs:
+                    LabGroup.objects.create(batch=batch, name=lab)
+                rows = "".join(f"New {i},{name}{i}@example.invalid,{name}-{i}\n" for i in range(3))
+                draft = self.post(
+                    "student-groups/preview",
+                    self.group(file="Name,Email,Roll No.\n" + rows, batches=[{"name": name, "labs": labs}]),
+                ).json()
+                self.assertEqual(draft["errors"], [])
+                done = self.post("student-groups/confirm", {"operation_id": draft["id"], "reason": "New"})
+                self.assertEqual(done.status_code, 200, done.content)
+                placed = Membership.objects.filter(batch=batch)
+                self.assertEqual(placed.count(), 3)
+                self.assertEqual({m.lab_group and m.lab_group.name for m in placed}, set(labs) or {None})
+        same = self.post("student-groups/preview", self.group(batches=[{"name": "Four", "labs": ["A", "a"]}]))
+        self.assertEqual(same.status_code, 400)
+
+    def test_a_planned_move_stays_planned(self):
+        at = timezone.now() + timedelta(days=200)
+        old = current_membership(self.student, timezone.now())
+        old.ends = at
+        old.save()
+        later = Membership.objects.create(
+            student=self.student, batch=Batch.objects.get(year__number=3, name="A"), starts=at
+        )
+        draft = self.post(
+            "student-groups/preview", self.group(students=[self.student.pk], change_placements=True)
+        ).json()
+        self.assertEqual(draft["errors"], [])
+        done = self.post("student-groups/confirm", {"operation_id": draft["id"], "reason": "New batch"})
+        self.assertEqual(done.status_code, 200, done.content)
+        now = current_membership(self.student, timezone.now())
+        self.assertEqual((now.batch.name, now.ends), (draft["rows"][0]["batch"], at))
+        self.assertEqual(current_membership(self.student, at), later)
+
+    def excel(self, change):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["Name", "Email", "Roll No."])
+        sheet.append(["Example", "xl@example.invalid", "XL-1"])
+        change(sheet)
+        file = io.BytesIO()
+        book.save(file)
+        return self.post(
+            "student-groups/preview",
+            self.group(file_type="xlsx", file=base64.b64encode(file.getvalue()).decode()),
+        )
+
+    def test_colours_outside_the_table_are_looked_past_but_text_is_not(self):
+        def colour(cell):
+            return lambda sheet: setattr(sheet[cell], "fill", PatternFill("solid", fgColor="FFFF00"))
+
+        for cell in ("H1", "Z2", "A2500"):
+            with self.subTest(cell):
+                self.assertEqual(self.excel(colour(cell)).status_code, 200)
+        for cell in ("H1", "K2"):
+            with self.subTest(cell):
+                result = self.excel(lambda sheet: sheet.__setitem__(cell, "note"))
+                self.assertEqual(result.status_code, 400)
+        self.assertIn("far below", str(self.excel(colour("A60000")).json()))
+        rows = "".join(f"S{i},s{i}@example.invalid,S-{i}\n\n" for i in range(2001))
+        self.assertIn(
+            "2,000",
+            str(self.post("student-groups/preview", self.group(file="Name,Email,Roll No.\n" + rows)).json()),
+        )
+
+    def test_letters_that_the_browser_could_not_read_are_refused(self):
+        text = "Name,Email,Roll No.\nJosé,jose@example.invalid,J-1\n".encode("cp1252")
+        result = self.post("student-groups/preview", self.group(file=text.decode(errors="replace")))
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("Row 2", str(result.json()))
+        self.assertIn("CSV UTF-8", str(result.json()))

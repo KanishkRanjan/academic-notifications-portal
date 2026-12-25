@@ -65,3 +65,23 @@ class JobTests(SimpleTestCase):
             call_command("run_jobs", "--watch", "--interval", "1")
         self.assertEqual(self.ran, DAILY + OFTEN + OFTEN)
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_daily_job_that_failed_is_tried_again_until_it_worked(self):
+        away = [True, True]
+
+        def job(name):
+            self.ran.append(name)
+            if name == "queue_reminders" and away:
+                away.pop()
+                raise ConnectionError
+            if self.ran.count("process_meet_jobs") == 4:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        self.job = job
+        with (
+            patch("portal.management.commands.run_jobs.time.sleep"),
+            self.assertLogs("portal.management.commands.run_jobs"),
+        ):
+            call_command("run_jobs", "--watch", "--interval", "1")
+        self.assertEqual(self.ran.count("queue_reminders"), 3)
+        self.assertEqual(self.ran.count("clearsessions"), 1)

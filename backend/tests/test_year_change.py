@@ -12,7 +12,7 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from portal import academic, audiences, roster, year_change
+from portal import academic, audiences, batches, roster, year_change
 from portal.models import (
     AcademicPeriod,
     AdmissionCohort,
@@ -23,6 +23,7 @@ from portal.models import (
     Membership,
     Offering,
     Recipient,
+    Scope,
     Student,
     StudyYear,
     Subject,
@@ -167,6 +168,43 @@ class YearChangeTests(TestCase):
             set(Offering.objects.exclude(period=self.period).values_list("subject__code", flat=True)),
             {"YEAR2", "YEAR3"},
         )
+
+    def test_a_subject_of_a_removed_batch_is_named_and_holds_nothing_up(self):
+        gone = self.batches[3, "B"]
+        self.offer("GONE", batches=[gone])
+        self.offer("TWICE", batches=[self.batches[3, "A"]])
+        academic.create_offering(
+            self.owner,
+            {
+                "subject": Subject.objects.get(code="TWICE"),
+                "period": self.period,
+                "batches": [self.batches[3, "A"], gone],
+            },
+        )
+        batches.remove(self.owner, gone, "Joined with A")
+        draft = self.draft()
+        row = next(s for s in year_change.detail(self.owner)["subjects"] if s["label"].startswith("GONE"))
+        self.assertFalse(row["copy"])
+        self.assertIn("gone", row["problem"])
+        self.confirm(draft)
+        copied = Offering.objects.filter(period=AcademicPeriod.objects.get(name="2027–28"))
+        self.assertFalse(copied.filter(subject__code="GONE").exists())
+        self.assertEqual(copied.filter(subject__code="TWICE").count(), 1)
+
+    def test_a_year_added_by_hand_is_taken_over_by_the_open_draft(self):
+        draft = self.draft()
+        self.choose(self.two, status="repeat")
+        period = academic.create_period(
+            self.owner, {"name": "Next year", "starts": date(2027, 7, 5), "ends": date(2028, 6, 20)}
+        )
+        draft.refresh_from_db()
+        self.assertEqual((draft.target, draft.name, draft.starts), (period, "Next year", date(2027, 7, 5)))
+        draft.name = "Third year of the college"
+        draft.save()
+        self.confirm(draft)
+        self.assertEqual(self.place(self.two, timezone.now() + timedelta(days=700))[4], "repeat")
+        self.assertEqual(AcademicPeriod.objects.count(), 2)
+        self.assertEqual(Scope.objects.get(period=period).name, "Third year of the college")
 
     def test_existing_period_batches_and_labs_are_reused(self):
         target = academic.create_period(

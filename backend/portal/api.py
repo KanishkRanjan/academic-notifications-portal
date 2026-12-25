@@ -49,7 +49,6 @@ from .dates import sensible
 from .models import (
     AnnouncementTopic,
     GoogleIdentity,
-    Organizer,
     Conference,
     Area,
     AccountSecurity,
@@ -1230,7 +1229,7 @@ def handle(request, route):
             {
                 "configured": google_meet.configured(),
                 "identity_connected": GoogleIdentity.objects.filter(user=request.user).exists(),
-                "organizer_connected": Organizer.objects.filter(user=request.user).exists(),
+                "organizer_connected": google_meet.connected(request.user),
                 "can_organize": google_meet.organizer_allowed(request.user),
                 "connection_error": request.session.get("google_connection_error", ""),
             }

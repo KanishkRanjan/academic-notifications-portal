@@ -21,6 +21,7 @@ class NewcomerTests(RequestData, TestCase):
         Revision.objects.filter(acknowledgement=True).update(acknowledgement=False)
 
     def policy(self, title="Hostel rules", days=5, deadline=None, item=None, **extra):
+        due = self.now + timedelta(days=deadline) if deadline is not None else None
         revision = publishing.write_revision(
             self.publisher,
             {
@@ -31,7 +32,7 @@ class NewcomerTests(RequestData, TestCase):
                 "summary": "Synthetic",
                 "acknowledgement": extra.pop("ack", True),
                 "effective_at": self.now - timedelta(days=days),
-                "deadline": self.now + timedelta(days=deadline) if deadline is not None else None,
+                "deadline": due if due and due > self.now else None,
                 **extra,
             },
             item,
@@ -39,7 +40,8 @@ class NewcomerTests(RequestData, TestCase):
         publishing.transition(self.publisher, revision, "review")
         publishing.transition(self.owner, revision, "approve")
         publishing.transition(self.publisher, revision, "publish")
-        Revision.objects.filter(pk=revision.pk).update(published_at=revision.effective_at)
+        # A deadline that is over was still to come when the policy went out.
+        Revision.objects.filter(pk=revision.pk).update(published_at=revision.effective_at, deadline=due)
         revision.refresh_from_db()
         return revision
 

@@ -79,6 +79,8 @@ class ReportData:
     def publish(
         self, title="Notice", days=5, deadline=None, ack=True, kind="general", audience=None, **extra
     ):
+        due = self.now + timedelta(days=deadline) if deadline is not None else None
+        over = due is not None and due <= self.now
         revision = publishing.write_revision(
             self.publisher,
             {
@@ -89,14 +91,16 @@ class ReportData:
                 "summary": "Synthetic",
                 "acknowledgement": ack,
                 "effective_at": self.now - timedelta(days=days),
-                "deadline": self.now + timedelta(days=deadline) if deadline is not None else None,
+                "deadline": None if over else due,
                 **extra,
             },
         )
         publishing.transition(self.publisher, revision, "publish")
         revision.refresh_from_db()
         revision.published_at = revision.effective_at
-        revision.save(update_fields=["published_at"])
+        if over:  # It was still to come when the post went out.
+            revision.deadline = due
+        revision.save(update_fields=["published_at", "deadline"])
         return revision
 
     def set(self, revision, name, **values):

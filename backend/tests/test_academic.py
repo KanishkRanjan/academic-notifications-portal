@@ -8,7 +8,7 @@ from django.contrib.auth.models import User
 from django.core.management import call_command, CommandError
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
-from portal import access, publishing, roster
+from portal import academic, access, publishing, roster
 from portal.models import (
     AccountSecurity,
     AcademicPeriod,
@@ -374,6 +374,16 @@ class AcademicAdministrationTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(self.student.pk, publishing.audience(Scope.objects.get(pk=1)))
+        # A subject that starts while the account is off includes the student once it is on again.
+        batch = roster.current_membership(self.student.student, timezone.now()).batch
+        offering = academic.create_offering(
+            self.owner,
+            {
+                "subject": Subject.objects.create(code="MEANWHILE", name="Meanwhile"),
+                "period": batch.period,
+                "batches": [batch],
+            },
+        )
         self.assertEqual(Membership.objects.filter(student__user=self.student).count(), memberships)
         self.assertEqual(Recipient.objects.filter(user=self.student).count(), recipients)
         self.assertEqual(
@@ -383,6 +393,7 @@ class AcademicAdministrationTests(TestCase):
             200,
         )
         self.assertIn(self.student.pk, publishing.audience(Scope.objects.get(pk=1)))
+        self.assertIn(self.student.pk, publishing.audience(Scope.objects.get(offering=offering)))
 
     def test_provisioning_permission_does_not_grant_academic_or_role_management(self):
         staff = User.objects.create_user(username="roster-provisioner")

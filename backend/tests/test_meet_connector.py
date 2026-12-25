@@ -16,6 +16,7 @@ from portal import google_meet as google, meetings
 from portal.models import (
     Area,
     AttendanceSession,
+    Audit,
     Conference,
     GoogleIdentity,
     Meeting,
@@ -260,7 +261,11 @@ class MeetConnectorTests(TestCase):
         self.assertTrue(any("grant_type=refresh_token" in r[2] for r in self.server.requests))
         # Keep both keys while the refreshed ciphertext uses the new primary key.
         organizer.refresh_from_db()
-        self.assertEqual(self.client.get("/api/google/status").json()["organizer_connected"], True)
+        with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode()):
+            self.assertFalse(self.client.get("/api/google/status").json()["organizer_connected"])
+        organizer.token_ciphertext = google.seal(value)
+        organizer.save()
+        self.assertTrue(self.client.get("/api/google/status").json()["organizer_connected"])
         self.assertNotIn("token", self.client.get("/api/google/status").content.decode())
         with override_settings(MEET_TOKEN_KEY="invalid"):
             self.assertFalse(google.configured())
@@ -270,6 +275,30 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(self.post("google/disconnect").status_code, 200)
         self.assertFalse(Organizer.objects.exists())
         self.assertTrue(GoogleIdentity.objects.filter(user=self.owner).exists())
+
+    def test_a_permission_that_google_ended_is_said_and_can_be_connected_again(self):
+        self.ready()
+        organizer = Organizer.objects.get(user=self.owner)
+        value = google.unseal(organizer.token_ciphertext)
+        organizer.token_ciphertext = google.seal({**value, "expires_at": 0})
+        organizer.save()
+        self.server.fail_token = True
+        meeting = Meeting.objects.get(pk=self.create().json()["id"])
+        meetings.process_one()
+        meeting.refresh_from_db()
+        self.assertEqual(meeting.status, "failed")
+        self.assertIn("must connect again", meeting.error)
+        self.assertFalse(self.client.get("/api/google/status").json()["organizer_connected"])
+        self.assertEqual(Audit.objects.get(action="google.ended").target, str(self.owner.pk))
+        self.server.fail_token = False
+        self.connect()
+        self.assertTrue(self.client.get("/api/google/status").json()["organizer_connected"])
+
+    def test_an_organizer_whose_key_was_replaced_can_disconnect(self):
+        self.ready()
+        with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode()):
+            self.assertEqual(self.post("google/disconnect").status_code, 200)
+        self.assertFalse(Organizer.objects.exists())
 
     def test_oauth_session_binding_one_time_expiry_cancellation_and_identity_validation(self):
         result = self.post("google/connect", {"purpose": "organizer"}).json()

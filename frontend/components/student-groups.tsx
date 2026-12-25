@@ -73,7 +73,7 @@ const previewSchema = z.object({
       name: z.string(),
       registration: z.string(),
       batch: z.string().optional(),
-      lab: z.string().optional(),
+      lab: z.string().nullable().optional(),
       before_batch: z.string().nullable(),
       before_lab: z.string().nullable(),
       minor_name: z.string().nullable(),
@@ -88,8 +88,7 @@ type Directory = z.infer<typeof groupsSchema>;
 type BatchDraft = {
   key: number;
   name: string;
-  labOne: string;
-  labTwo: string;
+  labs: string;
   capacity: string;
 };
 
@@ -347,25 +346,13 @@ export function StudentGroupSetup({
     ) ?? [];
 
   function appendBatch(batch?: Directory["batches"][number]) {
-    const labs = [...(batch?.labs ?? [])];
-    if (batch) {
-      for (const name of ["Lab 1", "Lab 2"]) {
-        if (
-          labs.length < 2 &&
-          !labs.some((lab) => lab.toLowerCase() === name.toLowerCase())
-        ) {
-          labs.push(name);
-        }
-      }
-    }
     update();
     setDrafts((items) => [
       ...items,
       {
         key: Math.max(0, ...items.map((item) => item.key)) + 1,
         name: batch?.name ?? "",
-        labOne: labs[0] ?? "",
-        labTwo: labs[1] ?? "",
+        labs: batch?.labs.join(", ") ?? "",
         capacity: batch?.capacity?.toString() ?? "",
       },
     ]);
@@ -390,7 +377,10 @@ export function StudentGroupSetup({
           students: selected,
           batches: drafts.map((draft) => ({
             name: draft.name,
-            labs: [draft.labOne, draft.labTwo],
+            labs: draft.labs
+              .split(",")
+              .map((lab) => lab.trim())
+              .filter(Boolean),
             capacity: draft.capacity ? Number(draft.capacity) : null,
           })),
           file_type: excel ? "xlsx" : "csv",
@@ -454,8 +444,8 @@ export function StudentGroupSetup({
     <section>
       <h2>Set up student groups</h2>
       <p className="muted small">
-        Academic period {currentPeriod.name}. Set up batches and two named labs
-        per batch. Preview placements before applying them.
+        Academic period {currentPeriod.name}. Set up batches and their lab
+        groups. Preview placements before applying them.
       </p>
       <form onSubmit={(event) => void prepare(event)} className="editor">
         <fieldset className="group-setup-fields" disabled={busy}>
@@ -585,18 +575,16 @@ export function StudentGroupSetup({
             {available.length > 0 && (
               <div className="group-batch-reuse">
                 <p className="muted small">
-                  Reuse an existing batch and its saved details. You can rename
-                  suggested labs before confirming.
+                  Reuse an existing batch with its size and lab groups. You can
+                  add lab groups, but keep the ones it has.
                 </p>
                 <Picker
                   label="Reuse a batch"
                   nodes={groupedOptions(
-                    available
-                      .filter(
-                        (batch) =>
-                          directory.can_setup || batch.labs.length >= 2,
-                      )
-                      .map((batch) => ({ id: batch.id, label: batch.name })),
+                    available.map((batch) => ({
+                      id: batch.id,
+                      label: batch.name,
+                    })),
                   )}
                   selected={[]}
                   disabled={drafts.length >= 4}
@@ -635,8 +623,11 @@ export function StudentGroupSetup({
                       [
                         ["name", "Batch name", "text"],
                         ["capacity", "Classroom capacity (optional)", "number"],
-                        ["labOne", "First lab group", "text"],
-                        ["labTwo", "Second lab group", "text"],
+                        [
+                          "labs",
+                          "Lab groups, separated by commas (optional)",
+                          "text",
+                        ],
                       ] as const
                     ).map(([field, label, type]) => (
                       <label className="field" key={field}>
@@ -644,7 +635,9 @@ export function StudentGroupSetup({
                         <input
                           {...(type === "number"
                             ? { type, min: 1, max: 2000 }
-                            : { type, required: true, maxLength: 40 })}
+                            : field === "name"
+                              ? { type, required: true, maxLength: 40 }
+                              : { type })}
                           value={draft[field]}
                           onChange={(event) => {
                             const value = event.target.value;
@@ -826,10 +819,11 @@ export function StudentGroupSetup({
               <ul>
                 {preview.batches.map((batch) => (
                   <li key={batch.key}>
-                    {batch.name} · {batch.count} students ·{" "}
-                    {batch.labs
-                      .map((lab) => `${lab.name}: ${lab.count}`)
-                      .join(" · ")}
+                    {[
+                      batch.name,
+                      `${batch.count} ${batch.count === 1 ? "student" : "students"}`,
+                      ...batch.labs.map((lab) => `${lab.name}: ${lab.count}`),
+                    ].join(" · ")}
                   </li>
                 ))}
               </ul>
@@ -861,7 +855,7 @@ export function StudentGroupSetup({
                               .join(" · ") || "Unassigned"}
                           </td>
                           <td data-label="Proposed placement">
-                            {row.batch} · {row.lab}
+                            {[row.batch, row.lab].filter(Boolean).join(" · ")}
                           </td>
                           <td data-label="Minor from file">
                             {[row.minor_name, row.minor_group_name]

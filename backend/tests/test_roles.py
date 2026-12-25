@@ -296,6 +296,44 @@ class RoleTests(TestCase):
         own.refresh_from_db()
         self.assertEqual(own.rank, 20)
 
+    def test_moving_among_equal_ranks_takes_one_step(self):
+        Role.objects.exclude(assignment__isnull=False).delete()
+        Role.objects.filter(name="Publishing team").update(rank=1)
+        for name, rank in (("Zoe", 50), ("Aide", 49), ("Dean", 49), ("Editor", 49)):
+            Role.objects.create(name=name, rank=rank, capabilities=["content.write"])
+
+        def order():
+            kept = Role.objects.filter(archived_at=None).exclude(name="Publishing team")
+            return [r.name for r in kept.order_by("-rank", "name", "pk")]
+
+        def move(name, direction, user=self.owner, status=200):
+            role = Role.objects.get(name=name)
+            result = self.post(user, f"roles/{role.pk}/move", {"direction": direction, "reason": "Order"})
+            self.assertEqual(result.status_code, status, result.content)
+            return order()
+
+        self.assertEqual(move("Editor", "up"), ["Zoe", "Aide", "Editor", "Dean"])
+        self.assertEqual(move("Aide", "up"), ["Aide", "Zoe", "Editor", "Dean"])
+        self.assertEqual(move("Zoe", "down"), ["Aide", "Editor", "Zoe", "Dean"])
+        # The lowest ranks have nothing below them, so the ones above go up.
+        Role.objects.filter(name__in=["Editor", "Zoe", "Dean"]).update(rank=1)
+        Role.objects.filter(name="Publishing team").update(archived_at=timezone.now())
+        self.assertEqual(order(), ["Aide", "Dean", "Editor", "Zoe"])
+        move("Zoe", "up")
+        self.assertEqual(order(), ["Aide", "Dean", "Zoe", "Editor"])
+        self.assertGreaterEqual(min(Role.objects.values_list("rank", flat=True)), 1)
+
+    def test_a_role_as_high_as_the_managers_own_does_not_move(self):
+        manager, own = self.person("z.manager", ["roles.manage", "content.write"], rank=20)
+        equal = Role.objects.create(name="A equal", rank=20, capabilities=["content.write"])
+        below = Role.objects.create(name="Below", rank=20, capabilities=["content.write"])
+        for role, direction in ((equal, "down"), (below, "up")):
+            result = self.post(manager, f"roles/{role.pk}/move", {"direction": direction, "reason": "x"})
+            self.assertEqual(result.status_code, 403)
+        self.assertEqual(
+            set(Role.objects.filter(pk__in=[own.pk, equal.pk, below.pk]).values_list("rank", flat=True)), {20}
+        )
+
     def test_impact_preview_and_audit_record_before_and_after(self):
         role = Role.objects.get(name="Publishing team")
         preview = self.post(

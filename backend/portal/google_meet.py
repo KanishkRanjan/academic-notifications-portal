@@ -28,7 +28,8 @@ MEET_SCOPES = {
 
 
 class ProviderError(Exception):
-    def __init__(self, message, retryable=False, uncertain=False):
+    def __init__(self, message, retryable=False, uncertain=False, refused=False):
+        self.refused = refused  # Google ended the permission itself, so trying again cannot help.
         self.retryable = retryable
         self.uncertain = uncertain
         super().__init__(message)
@@ -79,6 +80,14 @@ def unseal(value):
         raise ProviderError("Google credentials cannot be decrypted. Check the key or reconnect.") from None
 
 
+def permission_ended(response):
+    """Whether Google says that the stored permission was withdrawn or ran out."""
+    try:
+        return response.status_code == 400 and response.json()["error"] == "invalid_grant"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def http_request(method, url, **kwargs):
     try:
         response = httpx.request(method, url, timeout=20, follow_redirects=False, **kwargs)
@@ -93,6 +102,7 @@ def http_request(method, url, **kwargs):
             "Google rejected the request or is temporarily unavailable.",
             retryable=response.status_code == 429 or response.status_code >= 500,
             uncertain=method == "POST" and response.status_code >= 500,
+            refused=url == TOKEN_URL and permission_ended(response),
         )
     try:
         data = response.json()
@@ -234,19 +244,40 @@ def request_provider_token(values):
     return {k: token[k] for k in ("access_token", "refresh_token", "expires_at", "scope") if k in token}
 
 
-@transaction.atomic
 def access_token(user_id):
     require_configuration()
-    organizer = Organizer.objects.select_for_update().filter(user_id=user_id).first()
-    if not organizer:
-        raise ProviderError("The organizer must connect their Google account.")
-    token = unseal(organizer.token_ciphertext)
-    if token["expires_at"] <= (timezone.now() + timedelta(seconds=60)).timestamp():
-        new = request_provider_token({"grant_type": "refresh_token", "refresh_token": token["refresh_token"]})
-        token.update(new)
-        organizer.token_ciphertext = seal(token)
-        organizer.save(update_fields=["token_ciphertext"])
-    return token["access_token"]
+    with transaction.atomic():
+        organizer = Organizer.objects.select_for_update().filter(user_id=user_id).first()
+        if not organizer:
+            raise ProviderError("The organizer must connect their Google account.")
+        token = unseal(organizer.token_ciphertext)
+        if token["expires_at"] > (timezone.now() + timedelta(seconds=60)).timestamp():
+            return token["access_token"]
+        try:
+            new = request_provider_token(
+                {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]}
+            )
+        except ProviderError as error:
+            if not error.refused:
+                raise
+            # The stored permission is worth nothing now. Without it the page says so and offers to connect.
+            organizer.delete()
+            access.audit(None, "google.ended", user_id)
+        else:
+            token.update(new)
+            organizer.token_ciphertext = seal(token)
+            organizer.save(update_fields=["token_ciphertext"])
+            return token["access_token"]
+    raise ProviderError("Google ended the organizer's permission. The organizer must connect again.")
+
+
+def connected(user):
+    """Whether the portal holds a permission from this organizer that it can still read."""
+    organizer = Organizer.objects.filter(user=user).first()
+    try:
+        return bool(organizer and unseal(organizer.token_ciphertext))
+    except (ProviderError, ValidationError):
+        return False
 
 
 def api(user_id, method, resource, **kwargs):
@@ -279,7 +310,13 @@ def disconnect(user):
     organizer = Organizer.objects.filter(user=user).first()
     if not organizer:
         return
-    token = unseal(organizer.token_ciphertext)
+    try:
+        token = unseal(organizer.token_ciphertext)
+    except ProviderError:
+        # The key was replaced, so nobody can use this permission or ask Google to end it.
+        organizer.delete()
+        access.audit(user, "google.disconnected", "organizer", "Unreadable organizer authorization removed")
+        return
     # Revoke first; if Google is unreachable, retain credentials and show an honest failure.
     try:
         response = httpx.post(
