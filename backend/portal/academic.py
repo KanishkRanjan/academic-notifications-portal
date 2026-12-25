@@ -358,6 +358,19 @@ def sync_enrolments(membership):
             Enrolment.objects.create(student=student, offering_id=offering_id, starts=at)
 
 
+def still_open(chosen):
+    """These batches or lab groups as they are under the lock. Somebody may have removed one meanwhile."""
+    if not chosen:
+        return []
+    model = type(chosen[0])
+    related = ("year", "period") if model is Batch else ("batch__year", "batch__period")
+    found = model.objects.open().select_related(*related).in_bulk([row.pk for row in chosen])
+    if any(row.pk not in found for row in chosen):
+        what = "batch" if model is Batch else "lab group"
+        raise ValidationError(f"Somebody removed this {what} a moment ago. Load the page again.")
+    return [found[row.pk] for row in chosen]
+
+
 def reduced_audience(years, batches, labs):
     """A whole year or batch already includes its descendants."""
     batches = {batch for batch in batches if batch.year not in years}

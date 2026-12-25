@@ -143,6 +143,10 @@ class MoveInput(MoveCheckInput):
     operation_id = serializers.UUIDField()
     reason = serializers.CharField(max_length=500)
     acknowledged = serializers.BooleanField(default=False)
+    # What the person was asked to confirm. Something else may have become serious since.
+    warnings = serializers.ListField(
+        child=serializers.CharField(max_length=300), max_length=20, allow_null=True, default=None
+    )
 
 
 class UndoInput(StrictInput):
@@ -164,7 +168,9 @@ class YearSetupInput(StrictInput):
     starts = serializers.DateField()
     ends = serializers.DateField()
     batches = YearBatchInput(many=True, allow_empty=False, max_length=60)
-    subjects = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=500)
+    skipped = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=500)
+    # The set-up this was edited from, so that two people never overwrite each other.
+    reviewed = serializers.CharField(max_length=64)
 
 
 class YearStudentsInput(StrictInput):

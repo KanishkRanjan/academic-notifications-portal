@@ -156,7 +156,8 @@ class YearChangeTests(TestCase):
                 "starts": "2027-07-05",
                 "ends": "2028-06-30",
                 "batches": batches,
-                "subjects": [s["id"] for s in body["subjects"]],
+                "skipped": [],
+                "reviewed": body["reviewed"]["setup"],
             },
         )
         self.assertEqual(response.status_code, 200, response.content)
@@ -225,7 +226,14 @@ class YearChangeTests(TestCase):
         self.draft()
         body = year_change.detail(self.owner)
         rows = [{k: b[k] for k in ("key", "year", "name", "labs")} for b in body["batches"]]
-        good = {"name": "Next", "starts": "2027-07-01", "ends": "2028-06-30", "batches": rows, "subjects": []}
+        good = {
+            "name": "Next",
+            "starts": "2027-07-01",
+            "ends": "2028-06-30",
+            "batches": rows,
+            "skipped": [],
+            "reviewed": body["reviewed"]["setup"],
+        }
         twice = [*rows, {"key": "new", "year": 2, "name": " a ", "labs": []}]
         moved = [{**rows[0], "year": 4}, *rows[1:]]
         for changes in (
@@ -239,6 +247,79 @@ class YearChangeTests(TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(self.post("setup", {**good, **changes}).status_code, 400)
         self.assertEqual(self.post("setup", good).status_code, 200)
+
+    def setup_data(self, **changes):
+        body = year_change.detail(self.owner)
+        return {
+            **{k: body[k] for k in ("name", "starts", "ends")},
+            "batches": [
+                {k: b[k] for k in ("key", "year", "name", "labs", "capacity")} for b in body["batches"]
+            ],
+            "skipped": [],
+            "reviewed": body["reviewed"]["setup"],
+            **changes,
+        }
+
+    def test_two_people_never_overwrite_each_others_setup(self):
+        self.draft()
+        first, second = self.setup_data(name="Mine"), self.setup_data(name="Theirs")
+        self.assertEqual(self.post("setup", first).status_code, 200)
+        refused = self.post("setup", second)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("The set-up changed since you opened it", refused.content.decode())
+        self.assertEqual(YearChange.objects.get().name, "Mine")
+        # The same request again, after a lost reply, is not somebody else's change.
+        self.assertEqual(self.post("setup", first).status_code, 200)
+
+    def test_batches_and_subjects_added_after_the_draft_come_along(self):
+        draft = self.draft()
+        skipped = [Offering.objects.get(subject__code="YEAR3").pk]
+        self.assertEqual(self.post("setup", self.setup_data(skipped=skipped)).status_code, 200)
+        second = StudyYear.objects.get(number=2)
+        self.offer("LATE", years=[second])
+        late = academic.create_batch(self.owner, {"name": "D", "year": second, "period": self.period})
+        Membership.objects.filter(student=self.other).update(batch=late, lab_group=None)
+
+        def group():
+            return next(g for g in year_change.detail(self.owner)["groups"] if g["batch"] == late.pk)
+
+        copied = {s["label"].split(" ")[0]: s["copy"] for s in year_change.detail(self.owner)["subjects"]}
+        self.assertEqual((copied["LATE"], copied["YEAR2"], copied["YEAR3"]), (True, True, False))
+        self.assertEqual((group()["to"], group()["problems"]), (None, 1))
+        with self.assertRaisesMessage(ValidationError, "1 student still needs a decision"):
+            self.confirm(draft)
+        data = self.setup_data(skipped=skipped)
+        data["batches"].append({"key": "new", "year": 3, "name": "d", "labs": [], "capacity": None})
+        self.assertEqual(self.post("setup", data).status_code, 200)
+        self.assertEqual((group()["to"], group()["problems"]), ("Year 3 · Batch d", 0))
+        done = self.confirm(draft)
+        at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+        self.assertEqual(self.place(self.other, at)[:3], ("2027–28", 3, "d"))
+
+    def test_what_next_year_already_has_is_named_and_stays(self):
+        target = academic.create_period(
+            self.owner, {"name": "Planned", "starts": date(2027, 7, 1), "ends": date(2028, 6, 30)}
+        )
+        third = StudyYear.objects.get(number=3)
+        ready = academic.create_batch(self.owner, {"name": "A", "year": third, "period": target})
+        LabGroup.objects.create(batch=ready, name="Prepared")
+        academic.create_batch(self.owner, {"name": "Z", "year": third, "period": target})
+        academic.create_offering(
+            self.owner,
+            {"subject": Subject.objects.get(code="YEAR3"), "period": target, "batches": [ready]},
+        )
+        draft = self.draft()
+        self.assertEqual(year_change.detail(self.owner)["kept"], [])
+        data = self.setup_data()
+        data["batches"] = [b for b in data["batches"] if b["name"] != "Z"]
+        next(b for b in data["batches"] if (b["year"], b["name"]) == (3, "A"))["labs"].remove("Prepared")
+        body = self.post("setup", data).json()["draft"]
+        self.assertEqual(body["kept"], ["Year 3 · Batch A · Prepared", "Year 3 · Batch Z"])
+        row = next(s for s in body["subjects"] if s["label"].startswith("YEAR3"))
+        self.assertEqual((row["ready"], row["copy"]), (True, False))
+        self.confirm(draft)
+        self.assertEqual(Offering.objects.filter(period=target, subject__code="YEAR3").count(), 1)
+        self.assertTrue(Batch.objects.open().filter(period=target, name="Z").exists())
 
     # Reviewing -----------------------------------------------------------------------------------
 
@@ -370,6 +451,8 @@ class YearChangeTests(TestCase):
             user=mover, role=role, scope=Scope.objects.get(pk=1), assigned_by=self.owner, reason="Synthetic"
         )
         draft = year_change.start(mover)
+        self.assertFalse(year_change.detail(mover)["can_confirm"])
+        self.assertTrue(year_change.detail(self.owner)["can_confirm"])
         with self.assertRaises(PermissionDenied):
             year_change.confirm(mover, draft.pk, year_change.Plan(draft).fingerprints(), "Go")
 
@@ -382,7 +465,72 @@ class YearChangeTests(TestCase):
             self.confirm(self.draft())
             self.assertEqual(self.place(self.two, late)[:3], ("2027–28", 3, "A"))
 
+    def test_a_year_added_by_hand_that_has_begun_is_still_the_one_to_move_into(self):
+        target = academic.create_period(
+            self.owner, {"name": "By hand", "starts": date(2027, 7, 1), "ends": date(2028, 6, 30)}
+        )
+        moved = academic.create_batch(
+            self.owner, {"name": "A", "year": StudyYear.objects.get(number=3), "period": target}
+        )
+        late = timezone.make_aware(timezone.datetime(2027, 7, 20, 9), year_change.zone())
+        with patch("django.utils.timezone.now", return_value=late):
+            Membership.objects.filter(student=self.other).update(ends=late)
+            Membership.objects.create(student=self.other, batch=moved, starts=late)
+            draft = self.draft()
+            self.assertEqual((draft.source, draft.target), (self.period, target))
+            self.confirm(draft)
+            self.assertEqual(self.place(self.two, late)[:4], ("By hand", 3, "A", "Lambda"))
+            self.assertEqual(self.place(self.other, late)[:3], ("By hand", 3, "A"))
+            self.assertEqual(self.subjects(self.two, late), {"YEAR3"})
+
     # After confirming ----------------------------------------------------------------------------
+
+    def test_a_confirmed_year_is_not_prepared_twice(self):
+        done = self.confirm(self.draft())
+        with self.assertRaisesMessage(ValidationError, "2027–28 is already confirmed"):
+            self.draft()
+        self.assertEqual(self.post("start").status_code, 400)
+        roster.undo(self.owner, uuid.uuid4(), done.operation_id, "Wrong dates")
+        self.assertEqual(self.draft().target, done.target)
+
+    def test_a_student_can_leave_after_the_year_change_and_undo_brings_the_plan_back(self):
+        done = self.confirm(self.draft())
+        at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+        data = {"students": [self.two.pk], "status": "withdraw", "reason": "Left", "acknowledged": True}
+        warnings = roster.check_move(self.owner, data)["changes"][0]["warnings"]
+        self.assertIn("The planned move to Year 3 · Batch A · Lambda is cancelled too.", warnings)
+        left = roster.move(self.owner, uuid.uuid4(), data)
+        for when in (timezone.now(), at):
+            self.assertEqual(self.place(self.two, when)[1:], (2, "A", "Lambda", "withdraw"))
+            self.assertEqual(self.subjects(self.two, when), set())
+        roster.undo(self.owner, uuid.uuid4(), left.pk, "Stays after all")
+        self.assertEqual(self.place(self.two, timezone.now())[4], "active")
+        self.assertEqual(self.place(self.two, at), ("2027–28", 3, "A", "Lambda", "active"))
+        self.assertEqual(self.subjects(self.two, at), {"YEAR3"})
+        result = roster.undo(self.owner, uuid.uuid4(), done.operation_id, "No")
+        self.assertEqual(result.payload["skipped"], [])
+        self.assertEqual(self.place(self.two, at)[:3], ("2026–27", 2, "A"))
+        self.assertEqual(self.subjects(self.two, at), {"YEAR2", "LAB2"})
+
+    def test_a_change_for_next_year_never_touches_an_earlier_plan(self):
+        done = self.confirm(self.draft())
+        at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+        swap = {"students": [self.two.pk], "status": "active", "reason": "Swap"}
+        soon = timezone.now() + timedelta(days=5)
+        roster.move(self.owner, uuid.uuid4(), {**swap, "batch": self.batches[2, "C"], "starts": soon})
+        third = Batch.objects.get(period=done.target, year__number=3, name="C")
+        roster.move(self.owner, uuid.uuid4(), {**swap, "batch": third, "planned": True})
+        self.assertEqual(self.place(self.two, soon + timedelta(days=1))[:3], ("2026–27", 2, "C"))
+        self.assertEqual(self.place(self.two, at)[:3], ("2027–28", 3, "C"))
+
+    def test_moves_still_work_after_the_year_change_is_undone(self):
+        done = self.confirm(self.draft())
+        roster.undo(self.owner, uuid.uuid4(), done.operation_id, "Not yet")
+        lab = self.batches[2, "A"].lab_groups.get(name="Lambda")
+        data = {"students": [self.other.pk], "status": "active", "reason": "Swap"}
+        roster.move(self.owner, uuid.uuid4(), {**data, "batch": self.batches[2, "A"], "lab": lab})
+        for when in (timezone.now(), timezone.now() + timedelta(days=700)):
+            self.assertEqual(self.subjects(self.other, when), {"YEAR2", "LAB2"})
 
     def test_banner_and_undo_before_the_start(self):
         done = self.confirm(self.draft())
@@ -413,7 +561,8 @@ class YearChangeTests(TestCase):
             "starts": "2027-08-02",
             "ends": "2028-06-30",
             "batches": batches,
-            "subjects": [],
+            "skipped": [],
+            "reviewed": body["reviewed"]["setup"],
         }
         self.assertEqual(self.post("setup", setup).status_code, 200)
         fixed = self.confirm(again)

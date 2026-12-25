@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from . import academic, academic_api, access, audiences, documents, google_calendar, roster, year_change
 from .models import (
+    AcademicPeriod,
     Area,
     Assignment,
     Batch,
@@ -43,7 +44,7 @@ def _open(actor, batch):
     """Lock the portal and return the batch, if this person may still change it."""
     academic.require(actor)
     access.lock_portal()
-    batch = Batch.objects.open().select_related("year", "period").get(pk=batch.pk)
+    [batch] = academic.still_open([batch])
     if batch.period.ends < timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE)):
         raise ValidationError("Batches of a past academic year cannot be changed.")
     return batch
@@ -60,14 +61,15 @@ def _lab_names(names):
 def add(actor, data):
     academic.require(actor)
     access.lock_portal()
-    if data["period"].ends < timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE)):
+    period = AcademicPeriod.objects.get(pk=data["period"].pk)  # as it is under the lock
+    if period.ends < timezone.localdate(timezone=ZoneInfo(settings.ACADEMIC_TIME_ZONE)):
         raise ValidationError("Batches of a past academic year cannot be changed.")
     year = StudyYear.objects.filter(number=data["year"]).first()
     if year is None:
         raise ValidationError(f"Add Year {data['year']} in Years, batches & subjects first.")
     batch = academic.create_batch(
         actor,
-        {"name": data["name"], "year": year, "period": data["period"], "capacity": data["capacity"]},
+        {"name": data["name"], "year": year, "period": period, "capacity": data["capacity"]},
     )
     for name in _lab_names(data["labs"]):
         LabGroup.objects.create(batch=batch, name=name)

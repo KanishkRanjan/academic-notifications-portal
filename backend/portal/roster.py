@@ -284,17 +284,12 @@ def _warnings(old, batch, status, plan=None):
 
 
 def _open_now(data):
-    """The chosen batch and lab as they are now. Somebody may have removed them since the page was read."""
-    batch, lab = data.get("batch"), data.get("lab")
-    if batch:
-        batch = Batch.objects.open().select_related("year", "period").filter(pk=batch.pk).first()
-        if batch is None:
-            raise ValidationError("This batch was removed. Refresh the page.")
-    if lab:
-        lab = LabGroup.objects.open().filter(pk=lab.pk).first()
-        if lab is None:
-            raise ValidationError("This lab group was removed. Refresh the page.")
-    return batch, lab
+    """The chosen batch and lab as they are under the lock."""
+    from .academic import still_open
+
+    return [
+        next(iter(still_open([row] if row else [])), None) for row in (data.get("batch"), data.get("lab"))
+    ]
 
 
 def _next_year_plan(known, now):

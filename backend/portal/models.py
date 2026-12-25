@@ -359,7 +359,8 @@ class YearChange(models.Model):
     starts = models.DateField()
     ends = models.DateField()
     batches = models.JSONField(default=list)
-    subjects = models.JSONField(default=list)
+    # Subjects of this year that staff chose not to copy. One added later is copied unless they say so.
+    skipped = models.JSONField(default=list)
     exceptions = models.JSONField(default=dict)
     operation = models.OneToOneField(RosterOperation, null=True, on_delete=models.PROTECT)
     created = models.DateTimeField(default=timezone.now)
