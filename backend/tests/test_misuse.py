@@ -3,6 +3,7 @@
 import io
 import json
 import time
+import uuid
 import zipfile
 from datetime import timedelta
 from unittest.mock import patch
@@ -469,6 +470,7 @@ class DateTests(Misuse):
             "audience": ["college"],
         }
         poll = {"title": "Poll", "options": ["1", "2"], "mode": "anonymous", "audience": ["college"]}
+        poll["operation"] = str(uuid.uuid4())
         meeting = {
             "operation": "6f0c2a52-0d0c-4d7e-9a3c-0a1b2c3d4e5f",
             "title": "Meeting",

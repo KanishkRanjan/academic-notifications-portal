@@ -248,6 +248,7 @@ class EveryAddressTests(Seeded):
                 "POST",
                 "polls",
                 {
+                    "operation": str(uuid.uuid4()),
                     "title": "Mine",
                     "options": ["1", "2"],
                     "mode": "anonymous",

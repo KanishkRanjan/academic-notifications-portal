@@ -701,6 +701,7 @@ class Poll(models.Model):
     deadline = models.DateTimeField()
     threshold = models.PositiveSmallIntegerField(default=5)
     audience = models.ManyToManyField(USER, related_name="eligible_polls")
+    operation = models.UUIDField(null=True, unique=True)
 
 
 class Participation(models.Model):

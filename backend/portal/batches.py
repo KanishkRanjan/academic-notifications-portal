@@ -15,7 +15,7 @@ from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
-from . import academic, academic_api, access, audiences, roster, year_change
+from . import academic, academic_api, access, audiences, documents, roster, year_change
 from .models import (
     Area,
     Assignment,
@@ -232,6 +232,7 @@ class LabPlan:
             "without": without,
             "moving": len(self.moving),
             "subjects": sorted(set(taught)),
+            "classes": documents.classes_only_for(self.batch, self.removed),
             "reviewed": self.reviewed(),
         }
 

@@ -13,13 +13,14 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from document_samples import timetable_sheet
-from portal import academic, documents, emails
+from portal import academic, documents, emails, publishing
 from portal.models import (
     AccountSecurity,
     Assignment,
     Audit,
     Batch,
     ClassSession,
+    ContentItem,
     DocumentImport,
     LabelAlias,
     LabGroup,
@@ -502,6 +503,69 @@ class TypedTimetableTests(TestCase):
         own = self.call(self.tutor, "post", f"documents/{copy['id']}/copy")
         self.assertEqual(own["batches"], ["Year 2 · Batch Gauss"])
         self.assertEqual({g["batch_id"] for r in own["rows"] for g in r["groups"]}, {self.gauss.pk})
+
+    def test_a_batch_keeps_one_notice_when_a_version_between_did_not_change_it(self):
+        term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")
+        self.type(self.publisher, term, "Algebra")
+        noether = [{"batch_id": self.noether.pk, "lab_id": None}]
+        self.type(self.publisher, term, "Rings", groups=noether, rooms=["602"])
+        self.publish(self.publisher, term)
+        with patch("portal.documents.today", return_value=datetime.date(2026, 11, 18)):
+            for subject, start in (("Algebra", "11:00"), ("Rings", "14:00")):  # one batch at a time
+                term = self.call(self.publisher, "post", f"documents/{term['id']}/copy")
+                key = next(r["key"] for r in term["rows"] if r["subject"] == subject)
+                change = {"key": key, "values": {"start": start, "end": f"{int(start[:2]) + 1}:00"}}
+                self.call(self.publisher, "post", f"documents/{term['id']}/rows", change)
+                self.publish(self.publisher, term)
+        for batch, start in ((self.gauss, "11:00"), (self.noether, "14:00")):
+            with self.subTest(batch.name):
+                notice = ContentItem.objects.get(kind="timetable", area__scope__batch=batch)
+                self.assertIn(start, publishing.operative(notice).body)
+
+    def test_classes_of_a_removed_lab_are_named_and_come_along_in_a_copy(self):
+        term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")
+        prime, square = ({"batch_id": self.gauss.pk, "lab_id": lab.pk} for lab in (self.prime, self.square))
+        for subject, groups in (
+            ("Chemistry", [prime]),
+            ("Drawing", [prime, square]),
+            ("Physics", [prime, {"batch_id": self.noether.pk, "lab_id": None}]),
+            ("Algebra", None),
+        ):
+            day = len(self.call(self.publisher, "get", f"documents/{term['id']}")["rows"])
+            self.type(self.publisher, term, subject, day=day, groups=groups)
+        self.publish(self.publisher, term)
+        plan = {
+            "batch": self.gauss.pk,
+            "labs": [{"id": self.square.pk, "name": "Square"}],
+            "removed": [{"id": self.prime.pk, "to": "Square"}],
+            "split": "none",
+        }
+        with patch("portal.documents.today", return_value=datetime.date(2026, 11, 18)):
+            check = self.call(self.owner, "post", "roster/batch/labs-check", plan)
+            # The other lab still has Drawing, and the whole batch has Algebra.
+            lost = ["Chemistry Lecture, Mon 09:00–10:00", "Physics Lecture, Wed 09:00–10:00"]
+            self.assertEqual(check["classes"], lost)
+            keep = {**plan, "labs": [{"id": x.pk, "name": x.name} for x in (self.prime, self.square)]}
+            kept = self.call(self.owner, "post", "roster/batch/labs-check", {**keep, "removed": []})
+            self.assertEqual(kept["classes"], [])
+            self.call(self.owner, "post", "roster/batch/labs", {**plan, "reviewed": check["reviewed"]})
+            copy = self.call(self.publisher, "post", f"documents/{term['id']}/copy")
+            subjects = {r["key"]: r["subject"] for r in copy["rows"]}
+            self.assertEqual(list(subjects.values()), ["Chemistry", "Drawing", "Physics", "Algebra"])
+            gone = [i for i in copy["issues"] if i["code"] == "class_gone"]
+            self.assertEqual([subjects[i["row"]] for i in gone], ["Chemistry", "Physics"])
+            self.assertTrue(all(i["must_fix"] for i in gone))
+            self.publish(self.publisher, copy, 400)
+            noether = {"batch_id": self.noether.pk, "lab_id": None}
+            for issue, groups in zip(gone, ([square], [square, noether])):
+                change = {"key": issue["row"], "values": {"groups": groups}}
+                self.call(self.publisher, "post", f"documents/{copy['id']}/rows", change)
+            self.publish(self.publisher, copy)
+            self.assertEqual(
+                self.seen(self.student, "2026-11-23"), ["Chemistry", "Drawing", "Physics", "Algebra"]
+            )
+        with patch("portal.documents.today", return_value=datetime.date(2027, 7, 1)):
+            self.assertEqual(documents.classes_only_for(self.gauss, [self.prime.pk]), [])
 
     def test_two_people_publishing_the_same_draft_publish_it_once(self):
         found = self.ready(self.publisher, [self.gauss], "Algebra")

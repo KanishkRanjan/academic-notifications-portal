@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Max, Prefetch, Q
 from django.db.models.functions import Upper
 from django.utils import timezone
 
@@ -27,7 +27,6 @@ from .dates import sensible
 from .document_import import PARSER_VERSION, apart, seating, timetable
 from .models import (
     Area,
-    ContentItem,
     Batch,
     ClassSession,
     DocumentFile,
@@ -36,6 +35,7 @@ from .models import (
     LabelAlias,
     LabGroup,
     Membership,
+    Revision,
     Seat,
     Student,
     Subject,
@@ -494,7 +494,8 @@ def resolve_labels(document):
     return mapping
 
 
-def issue(code, level, message, row=None):
+def issue(code, level, message, row=None, about=""):
+    """A problem found again on every look. `about` tells apart two that read the same."""
     return {
         "id": f"d:{code}:{row or ''}",
         "level": level,
@@ -503,19 +504,32 @@ def issue(code, level, message, row=None):
         "source": None,
         "row": row,
         "detail": "",
+        "about": about,
     }
 
 
+def _digest(values):
+    return hashlib.sha256(json.dumps(sorted(values)).encode()).hexdigest()[:16]
+
+
+def _wording(item):
+    """What somebody accepts: the problem as it reads now, so that a later one is asked about again."""
+    return " ".join(filter(None, [item["message"], item.get("about")]))
+
+
 # These must be put right: a reason cannot take their place, because publishing needs the answer.
-MUST_FIX = (
-    "missing_dates",
-    "outside_year",
-    "unmapped_batch",
-    "unmapped_group",
-    "no_permission",
-    "bad_time",
-    "class_gone",
-)
+MUST_FIX = {
+    "timetable": (
+        "missing_dates",
+        "outside_year",
+        "unmapped_batch",
+        "unmapped_group",
+        "no_permission",
+        "bad_time",
+        "class_gone",
+    ),
+    "seating": ("missing_date", "missing_starts", "missing_ends", "bad_times", "duplicate_roll"),
+}
 RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash", "colour_mismatch"}
 
 
@@ -541,8 +555,13 @@ def review(document, rights=None):
         mapping = resolve_labels(document)
         issues += timetable_checks(document, active, mapping, rights)
     for item in issues:
-        item["must_fix"] = document.kind == "timetable" and item["code"].startswith(MUST_FIX)
-        item["resolution"] = None if item["must_fix"] else document.resolved.get(item["id"])
+        item["must_fix"] = item["code"].startswith(MUST_FIX[document.kind])
+        answer = document.resolved.get(item["id"])
+        # What was accepted before publishing stays accepted, whatever the problem reads like now.
+        stands = answer and (
+            document.status != "review" or (not item["must_fix"] and answer.get("about") == _wording(item))
+        )
+        item["resolution"] = {k: v for k, v in answer.items() if k != "about"} if stands else None
     open_blocking = [i for i in issues if i["level"] == "blocking" and not i["resolution"]]
     open_warnings = [i for i in issues if i["level"] == "warning" and not i["resolution"]]
     state = {
@@ -583,7 +602,12 @@ def seating_checks(document, active):
         if len(group) > 1:
             for row in group:
                 found.append(
-                    issue("duplicate_roll", "blocking", f"{roll} is seated {len(group)} times.", row["key"])
+                    issue(
+                        "duplicate_roll",
+                        "blocking",
+                        f"{roll} is seated {len(group)} times. Correct or leave out the wrong rows.",
+                        row["key"],
+                    )
                 )
     for group in by_place.values():
         if len(group) > 1:
@@ -635,6 +659,7 @@ def seating_checks(document, active):
                 "warning",
                 f"{len(unknown)} roll numbers are not in the portal and will not be notified. Add them "
                 "through the roster import, then read the document again.",
+                about=_digest(r["roll"].upper() for r in unknown),
             )
         )
     if inactive:
@@ -643,6 +668,7 @@ def seating_checks(document, active):
                 "inactive",
                 "warning",
                 f"{len(inactive)} students have deactivated accounts and will not be notified.",
+                about=_digest(r["roll"].upper() for r in inactive),
             )
         )
     context = document.context
@@ -653,6 +679,45 @@ def seating_checks(document, active):
             )
     if context.get("starts") and context.get("ends") and context["starts"] >= context["ends"]:
         found.append(issue("bad_times", "blocking", "The exam must end after it starts."))
+    elif document.status == "review" and (times := _exam_times(document)):
+        found += _time_checks(document, active, *times)
+    return found
+
+
+def _time_checks(document, active, starts, ends):
+    """What only matters before a plan goes out: an exam that is over, and students who sit another one."""
+    found = []
+    if ends <= timezone.now():
+        found.append(
+            issue(
+                "exam_over",
+                "warning",
+                f"This exam was on {spoken(starts.astimezone(zone()).date(), True)}, so it is over already.",
+            )
+        )
+    rolls = {r["student"]["id"]: r["roll"].upper() for r in active if r["student"] and r["student"]["active"]}
+    others = {}
+    for seat in (
+        Seat.objects.filter(student__in=rolls, starts__lt=ends, ends__gt=starts, document__in=live_plans())
+        .exclude(document=document.replaces_id)
+        .select_related("document")
+        .defer(*(f"document__{field}" for field in ("result", "edits", "excluded", "resolved")))
+        .order_by("document__published_at", "student__registration")
+    ):
+        others.setdefault(seat.document, []).append(rolls[seat.student_id])
+    for other, clash in others.items():
+        named = ", ".join(clash[:3]) + (f" and {len(clash) - 3} more" if len(clash) > 3 else "")
+        have = "student already has" if len(clash) == 1 else "students already have"
+        found.append(
+            issue(
+                "other_exam",
+                "warning",
+                f"{len(clash)} {have} a seat in “{other.title}” at the same time: {named}.",
+                str(other.pk),
+                _digest(clash),
+            )
+            | {"row": None}
+        )
     return found
 
 
@@ -933,6 +998,7 @@ def resolve_issue(actor, document, issue_id, reason):
             "reason": (reason or "").strip(),
             "by": actor.get_full_name() or actor.username,
             "at": timezone.now().isoformat(),
+            "about": _wording(current[issue_id]),
         }
     document.save(update_fields=["resolved"])
     access.audit(actor, "document.resolve", document.pk, reason or "", {"issue": issue_id, "level": level})
@@ -1335,6 +1401,15 @@ def _exam_audience(actor, student_ids, moment):
     return audiences.plan(actor, "exam", keys, "publish")
 
 
+def _earlier(document):
+    """The versions that this one follows, newest first."""
+    found, previous = [], document.replaces_id
+    while previous:
+        found.append(previous)
+        previous = DocumentImport.objects.filter(pk=previous).values_list("replaces_id", flat=True).first()
+    return found
+
+
 def _publish_seating(actor, document, active):
     starts, ends = _exam_times(document)
     seated = {}
@@ -1369,8 +1444,9 @@ def _publish_seating(actor, document, active):
     filed = _exam_audience(actor, seated, now)
     item = None
     if document.replaces_id:
-        item = document.replaces.revisions.order_by("-pk").values_list("item", flat=True).first()
-        item = ContentItem.objects.get(pk=item) if item else None
+        # A version in which nobody's seat changed has no notice, so look further back.
+        last = Revision.objects.filter(documents__in=_earlier(document)).order_by("-pk").first()
+        item = last and last.item
         if item and sorted(item.audience_keys) != sorted(filed.keys):
             item = None
     local = starts.astimezone(zone())
@@ -1473,9 +1549,13 @@ def _notify_batch(actor, document, batch, active, mapping, area):
     ]
     item = None
     if document.replaces_id:
-        item = ContentItem.objects.filter(
-            revisions__documents=document.replaces_id, area=area, withdrawn=False
-        ).first()
+        # A version that changed nothing for this batch sent it no notice, so look further back.
+        told = (
+            Revision.objects.filter(documents__in=_earlier(document), item__area=area, item__withdrawn=False)
+            .order_by("-pk")
+            .first()
+        )
+        item = told and told.item
     revision = publishing.write_revision(
         actor,
         {
@@ -1493,6 +1573,24 @@ def _notify_batch(actor, document, batch, active, mapping, area):
 
 
 # Changing and taking down a published timetable -------------------------------------------------
+
+
+def _removed_labs(document, batches):
+    """The lab groups removed since publication that each class was for, as (batch, lab), by row."""
+    found = {}
+    for key, batch, lab in (
+        ClassSession.lab_groups.through.objects.filter(
+            classsession__document=document, labgroup__batch__in=batches
+        )
+        .exclude(labgroup__archived_at=None)
+        .order_by("labgroup_id")
+        .values_list("classsession__key", "labgroup__batch_id", "labgroup_id")
+        .distinct()
+    ):
+        labs = found.setdefault(key.rsplit("@", 1)[0], [])
+        if (batch, lab) not in labs:
+            labs.append((batch, lab))
+    return found
 
 
 @transaction.atomic
@@ -1518,6 +1616,7 @@ def copy(actor, document):
     if draft:
         return draft
     lab_batch = dict(LabGroup.objects.open().filter(batch__in=batches).values_list("pk", "batch_id"))
+    removed = _removed_labs(document, batches)
     mapping = resolve_labels(document)
     edits = {}
     for row in rows(document):
@@ -1529,6 +1628,13 @@ def copy(actor, document):
             {"batch_id": lab_batch[pk], "lab_id": pk}
             for pk in sorted(labs & set(lab_batch))
             if lab_batch[pk] not in whole
+        ]
+        # A batch that had this class only in a lab since removed: somebody has to say who has it now.
+        still = {g["batch_id"] for g in groups}
+        groups += [
+            {"batch_id": batch, "lab_id": lab}
+            for batch, lab in removed.get(row["key"], [])
+            if batch not in still
         ]
         if groups:
             key = f"m{len(edits) + 1}"
@@ -1689,6 +1795,30 @@ def classes(first, days, batches, labs, shown=None, on_holidays=False):
         if session.for_batches or session.for_labs:
             found.append(session)
     return found
+
+
+def classes_only_for(batch, labs):
+    """The weekly classes from today on that a batch has only through these lab groups, as text."""
+    first, labs = today(), list(labs)
+    last = batch.timetables.filter(document__status="published").aggregate(last=Max("ends"))["last"]
+    if not labs or last is None or last < first:
+        return []
+    found = {s.pk: s for s in classes(first, (last - first).days + 1, [], labs, on_holidays=True)}
+    kept = (
+        ClassSession.batches.through.objects.filter(classsession__in=found, batch=batch),
+        ClassSession.lab_groups.through.objects.filter(
+            classsession__in=found, labgroup__batch=batch, labgroup__archived_at=None
+        ).exclude(labgroup__in=labs),
+    )
+    for pk in {pk for links in kept for pk in links.values_list("classsession_id", flat=True)}:
+        found.pop(pk)
+    weekly = {}
+    for session in found.values():
+        begin, end = session.starts.astimezone(zone()), session.ends.astimezone(zone())
+        title = class_title(session.subject_label, session.kind)
+        text = f"{title}, {DAY_NAMES[begin.weekday()]} {begin:%H:%M}–{end:%H:%M}"
+        weekly[text] = (begin.weekday(), begin.time(), text)
+    return sorted(weekly, key=weekly.get)
 
 
 def week_state(shown, batch_id):

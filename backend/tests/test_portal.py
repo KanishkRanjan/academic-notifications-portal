@@ -1164,7 +1164,13 @@ class PortalTests(TestCase):
         for _ in range(2):  # the second time changes nothing
             self.assertEqual(post(f"forms/{version}/publish", {}).status_code, 200)
         poll = {"title": "Day", "options": ["A", "B"], "mode": "anonymous", "audience": ["college"]}
-        poll = post("polls", {**poll, "deadline": deadline}).json()["id"]
+        poll |= {"deadline": deadline, "operation": str(uuid.uuid4())}
+        answers = [post("polls", poll) for _ in range(2)]  # a double click opens one poll
+        self.assertEqual([a.status_code for a in answers], [201, 201])
+        self.assertEqual(Poll.objects.filter(title="Day").count(), 1)
+        for changes in ({"title": "Another day"}, {"operation": None}):
+            self.assertEqual(post("polls", {**poll, **changes}).status_code, 400)
+        poll = answers[1].json()["id"]
         logged = Audit.objects.filter(actor=self.owner, action__in=["form.publish", "poll.open"])
         self.assertEqual(
             sorted(logged.values_list("action", "target")),

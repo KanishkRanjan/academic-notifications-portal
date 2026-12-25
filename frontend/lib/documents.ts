@@ -42,6 +42,8 @@ export const groupSchema = z.object({
   // A typed timetable names batches and lab groups by id; no lab group means the whole batch.
   batch_id: z.number().optional(),
   lab_id: z.number().nullable().optional(),
+  /** The batch or lab group was removed since, so it can no longer be chosen. */
+  gone: z.boolean().optional(),
 });
 export type Group = z.infer<typeof groupSchema>;
 

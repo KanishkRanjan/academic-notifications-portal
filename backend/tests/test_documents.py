@@ -16,10 +16,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
+from openpyxl import load_workbook
 from reportlab.pdfgen import canvas
 
 from document_samples import seating_sheet, timetable_sheet
-from portal import academic, documents, emails, google_calendar, timetables
+from portal import academic, documents, emails, google_calendar, publishing, timetables
 from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
@@ -30,6 +31,7 @@ from portal.models import (
     Assignment,
     Batch,
     ClassSession,
+    ContentItem,
     LabelAlias,
     LabGroup,
     Membership,
@@ -193,6 +195,51 @@ class TimetableReadingTests(SimpleTestCase):
         )
         self.assertEqual(timetable.week_from_text("2 Nov - 6 November 2026"), datetime.date(2026, 11, 2))
         self.assertIsNone(timetable.week_from_text("Timetable", "week.pdf"))
+        for text, day in (
+            ("28 December - 2 January 2027", datetime.date(2026, 12, 28)),
+            ("28 Dec 2026 - 2 Jan 2027", datetime.date(2026, 12, 28)),
+            ("30 November - 4 December 2026", datetime.date(2026, 11, 30)),
+        ):
+            with self.subTest(text):
+                self.assertEqual(timetable.week_from_text(text), day)
+
+    def test_every_tab_of_a_workbook_is_read(self):
+        """Two tabs with their own headings, one of notes, and a second copy of the same week."""
+
+        def workbook(change):
+            book = load_workbook(io.BytesIO(self.sheet.xlsx()))
+            book.worksheets[0].title = "Year 2"
+            change(book, book.copy_worksheet(book.worksheets[0]))
+            out = io.BytesIO()
+            book.save(out)
+            return timetable.parse(grids.read(out.getvalue(), "tt.xlsx"), "")
+
+        def other_batches(book, tab):
+            tab.title = "Year 3"
+            for row in tab.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        for old, new in (("Gauss", "Euler"), ("Noether", "Hilbert"), ("Sem 3", "Sem 5")):
+                            cell.value = cell.value.replace(old, new)
+            book.create_sheet("Notes")["A1"] = "Labs start in week two."
+
+        result = workbook(other_batches)
+        self.assertEqual(len(result["sessions"]), 2 * len(self.expected))
+        self.assertEqual(len({s["key"] for s in result["sessions"]}), 2 * len(self.expected))
+        self.assertEqual(codes(result, "blocking"), [])
+        self.assertEqual({r["batch"] for r in result["rows"]} & {"Euler Batch"}, {"Euler Batch"})
+        unread = [i["message"] for i in result["issues"] if i["code"] == "page_not_read"]
+        self.assertEqual(len(unread), 1)
+        self.assertIn("“Notes”", unread[0])
+        same = workbook(lambda book, tab: None)
+        self.assertIn("page_repeats", codes(same, "blocking"))
+
+    def test_a_pdf_that_goes_on_without_headings_is_read_to_the_end(self):
+        sheet, expected = timetable_sheet()
+        sheet.page_breaks = [9]  # Wednesday stands alone on the second page
+        result = timetable.parse(grids.read(sheet.pdf(page=(842, 595)), "tt.pdf"), "")
+        self.assertEqual(sessions_of(result), sorted(expected))
+        self.assertEqual(codes(result, "blocking"), [])
 
     def test_description_of_session_text(self):
         d = timetable.describe("ADA Lab\n(Lambda:- 503)", timetable.re.compile(timetable.DEFAULT_ROOM))
@@ -448,11 +495,11 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(documents.my_seats(users[0])[0]["position"], expected[1]["position"])
         self.assertEqual(len(documents.my_seats(users[0])), 1)  # the replaced plan no longer shows
 
-    def replace(self, document, title="End-semester exam"):
+    def replace(self, document, title="End-semester exam", date="2027-01-20"):
         """Publish the same sheet again as a new version of this plan."""
         document.refresh_from_db()
         newer = self.upload("seating", [("plan.pdf", seating_sheet()[0].pdf())], title, document)
-        documents.set_context(self.owner, newer, {"date": "2027-01-20", "starts": "09:30", "ends": "12:30"})
+        documents.set_context(self.owner, newer, {"date": date, "starts": "09:30", "ends": "12:30"})
         newer.refresh_from_db()
         documents.publish(self.owner, newer, self.settle(newer)["fingerprint"])
         return newer
@@ -484,6 +531,107 @@ class DocumentFlowTests(TestCase):
         # Somebody who really lost the seat is told so by the old notice too.
         Seat.objects.filter(document=wider, student__user=users[0]).delete()
         self.assertEqual(seat(), ["You do not have a seat in the current version of this plan."])
+
+    def test_a_version_that_moves_nobody_does_not_leave_the_old_notice_behind(self):
+        document, _, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        same = self.replace(document)
+        self.assertFalse(same.revisions.exists())
+        later = self.replace(same, date="2027-01-25")
+        self.assertEqual(later.revisions.get().item, document.revisions.get().item)
+        client = Client()
+        client.force_login(users[0])
+        notices = ContentItem.objects.filter(revisions__documents__kind="seating").distinct()
+        self.assertEqual(notices.count(), 1)
+        self.assertIn("25", publishing.operative(notices.get()).body)
+
+    def test_a_reason_cannot_replace_the_date_or_a_time_that_works(self):
+        document, expected, _ = self.seating_ready()
+        for context, code in (
+            ({"date": ""}, "missing_date"),
+            ({"date": "2027-01-20", "starts": ""}, "missing_starts"),
+            ({"starts": "12:30", "ends": "09:30"}, "bad_times"),
+        ):
+            with self.subTest(code):
+                documents.set_context(self.owner, document, context)
+                document.refresh_from_db()
+                state = documents.review(document)
+                found = next(i for i in state["issues"] if i["code"] == code)
+                self.assertTrue(found["must_fix"])
+                with self.assertRaisesMessage(ValidationError, found["message"]):
+                    documents.resolve_issue(self.owner, document, found["id"], "Fine as it is")
+                with self.assertRaises(ValidationError):
+                    documents.publish(self.owner, document, state["fingerprint"])
+        documents.set_context(self.owner, document, {"starts": "09:30", "ends": "12:30"})
+        document.refresh_from_db()
+        extra = {"roll": expected[0]["roll"], "name": "", "room": "999", "position": "Seat 1"}
+        documents.edit_row(self.owner, document, "new", extra, "Added by hand")
+        document.refresh_from_db()
+        twice = [i for i in documents.review(document)["issues"] if i["code"] == "duplicate_roll"]
+        self.assertEqual([i["must_fix"] for i in twice], [True, True])
+        document.refresh_from_db()
+        self.assertEqual(document.status, "review")
+
+    def test_an_accepted_problem_does_not_cover_a_later_one(self):
+        document, expected, users = self.seating_ready()
+        key = next(r["key"] for r in documents.review(document)["rows"] if r["roll"] == expected[0]["roll"])
+
+        def edit(**values):
+            documents.edit_row(self.owner, document, key, values, "The printed plan says so")
+            document.refresh_from_db()
+
+        def answered(code):
+            return [bool(i["resolution"]) for i in documents.review(document)["issues"] if i["code"] == code]
+
+        edit(name="Someone Different")
+        self.settle(document)
+        self.assertEqual((answered("name_differs"), answered("not_in_portal")), ([True], [True]))
+        # The same row, now with another student whose name differs too.
+        self.student("E25B070555", "Quite Another")
+        edit(roll="E25B070555")
+        self.assertEqual(answered("name_differs"), [False])
+        self.settle(document)
+        # As many unknown students as before, but not the same ones.
+        Student.objects.filter(user=users[1]).update(registration="GONE1")
+        self.student(expected[5]["roll"], expected[5]["name"])
+        self.assertEqual(answered("not_in_portal"), [False])
+        state = self.settle(document)
+        documents.publish(self.owner, document, state["fingerprint"])
+        document.refresh_from_db()
+        # What was accepted stays on record, also when the students change afterwards.
+        Student.objects.filter(user=users[2]).update(registration="GONE2")
+        self.assertEqual(answered("not_in_portal"), [True])
+
+    def test_an_exam_that_is_over_or_clashes_with_another_is_pointed_out(self):
+        document, expected, users = self.seating_ready()
+        documents.set_context(self.owner, document, {"date": "2026-01-20"})
+        document.refresh_from_db()
+        over = next(i for i in documents.review(document)["issues"] if i["code"] == "exam_over")
+        self.assertEqual((over["level"], over["must_fix"]), ("warning", False))
+        self.assertIn("20 Jan 2026", over["message"])
+        documents.set_context(self.owner, document, {"date": "2027-01-20"})
+        document.refresh_from_db()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+
+        def clashes(other):
+            other.refresh_from_db()
+            return [i["message"] for i in documents.review(other)["issues"] if i["code"] == "other_exam"]
+
+        def exam(title, replaces=None, **times):
+            files = [("plan.pdf", seating_sheet()[0].pdf())]
+            other = self.upload("seating", files, title, replaces)
+            documents.set_context(self.owner, other, {"date": "2027-01-20", **times})
+            return other
+
+        second = exam("Physics", starts="12:00", ends="13:00")
+        [message] = clashes(second)
+        self.assertIn(f"{len(users)} students already have a seat in “End-semester exam”", message)
+        self.assertIn(expected[0]["roll"], message)
+        documents.set_context(self.owner, second, {"starts": "12:30", "ends": "13:30"})
+        self.assertEqual(clashes(second), [])  # one starts when the other ends
+        document.refresh_from_db()
+        newer = exam("End-semester exam", document, starts="10:00", ends="13:00")
+        self.assertEqual(clashes(newer), [])  # it takes the place of the plan it overlaps
 
     def test_an_upload_that_failed_does_not_stop_the_next_correction(self):
         document, _, _ = self.seating_ready()

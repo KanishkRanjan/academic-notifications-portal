@@ -1253,7 +1253,7 @@ function ClassEditor({
   const batches = [...new Set(options.map((g) => g.batch))];
   const whole = options.filter((g) => !g.group);
   const [chosen, setChosen] = useState<Group[]>(
-    row?.groups ?? (whole.length === 1 ? whole : []),
+    row?.groups?.filter((g) => !g.gone) ?? (whole.length === 1 ? whole : []),
   );
   const [fields, setFields] = useState({
     day: row?.day ?? day,

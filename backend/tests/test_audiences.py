@@ -297,6 +297,7 @@ class AudienceTests(TestCase):
             self.owner,
             "polls",
             {
+                "operation": str(uuid.uuid4()),
                 "title": "Audience poll",
                 "audience": [f"batch:{self.batch_b.pk}"],
                 "mode": "identified",

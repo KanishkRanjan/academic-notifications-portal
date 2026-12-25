@@ -248,6 +248,8 @@ export const labsCheckSchema = z.object({
   without: z.number(),
   moving: z.number(),
   subjects: z.array(z.string()),
+  /** Classes the batch has only through a lab that is being removed. */
+  classes: z.array(z.string()),
   reviewed: z.string(),
 });
 export type LabsCheck = z.infer<typeof labsCheckSchema>;
