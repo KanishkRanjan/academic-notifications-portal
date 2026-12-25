@@ -124,7 +124,7 @@ Limits use hashed identifiers and PostgreSQL transactions across workers. Recove
 
 The application uses `REMOTE_ADDR`. Behind the supplied gateway that would be the gateway for everybody, so the gateway writes the real address into `X-Client-Address`, replacing whatever a visitor sent. Never set `TRUST_CLIENT_ADDRESS=1` where Django can be reached without that gateway. If another proxy is put in front of the gateway, such as Cloudflare's, name its addresses in Caddy's `trusted_proxies` first, or all its visitors count as one. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
 
-`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions, form files that were never sent and previews of uploaded student lists. To run them alone:
+`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions, form files that can no longer be sent and previews of uploaded student lists. To run them alone:
 
 ```sh
 ./scripts/manage deliver_account_mail
@@ -150,7 +150,7 @@ Roster previews store identity data and the proposed group assignments. Each pre
 | Guesses of the current password in an open session | 10 in 15 minutes | the `password` route in `backend/portal/api.py` |
 | Signing in at `/admin` | not possible. The data inspector opens for the owner after signing in to the portal, which limits wrong passwords | `backend/portal/admin.py` |
 | Reading one uploaded seating plan or timetable | 30 seconds and 512 MB, in a process without the portal's secrets, one at a time | `backend/portal/document_import/apart.py` |
-| Form files that were never sent | deleted after 15 days, because a page keeps unsent answers for 14 | `prune_uploads` |
+| Form files that were never sent | deleted after 15 days, once the form is closed or replaced, or the scan rejected the file | `prune_uploads` |
 | Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
 
 A worker has 12 threads, and those that wait for a large message are never more than 8. Change `AT_A_TIME` together with `--threads` in `deploy/backend.Dockerfile`.
