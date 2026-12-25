@@ -5,14 +5,11 @@ import { clockLabel, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { plainClick } from "../lib/portal-location";
 import { useConnection } from "../lib/saved";
 import { dayName, excerpt } from "./announcements";
-import { PageHeading } from "./interaction";
+import { PageHeading, usePage } from "./interaction";
 import { MEETING_TILE } from "./meetings";
 import { PostArt, postTile } from "./post-art";
 import { PageDrawing } from "./signed-out";
 import { subjectNames } from "./subject-updates";
-
-/** How many are on the page before "Show older". */
-const SHOWN = 30;
 
 /** Everything sent to this person, newest first. Every notification looks the same. */
 export function InboxPage({
@@ -24,12 +21,12 @@ export function InboxPage({
   open: (post: Post) => void;
   markRead: (posts: Post[]) => Promise<void>;
 }) {
-  const [shown, setShown] = useState(SHOWN);
+  const page = usePage(posts);
   const [busy, setBusy] = useState(false);
   const { offline } = useConnection();
   const unread = posts.filter((post) => post.unread);
   const days = new Map<string, Post[]>();
-  for (const post of posts.slice(0, shown)) {
+  for (const post of page.rows) {
     const name = dayName(postedAt(post), "date");
     const day = ["Today", "Yesterday"].includes(name) ? name : "Earlier";
     days.set(day, [...(days.get(day) ?? []), post]);
@@ -82,15 +79,7 @@ export function InboxPage({
           </section>
         ))}
       </div>
-      {posts.length > shown && (
-        <button
-          type="button"
-          className="button inbox-older"
-          onClick={() => setShown(shown + SHOWN)}
-        >
-          Show older
-        </button>
-      )}
+      {page.more}
     </>
   );
 }

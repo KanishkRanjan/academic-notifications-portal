@@ -9,6 +9,7 @@ import {
   roomLabel,
   ZONE,
 } from "../lib/documents";
+import { classNews } from "../lib/next-classes";
 import {
   plainClick,
   returnToPortalList,
@@ -175,13 +176,14 @@ function EntryArt({ type }: { type: Entry["type"] }) {
 
 function Today({
   list,
-  covered,
+  nothing,
   holiday,
   now,
   go,
 }: {
   list: Entry[];
-  covered: boolean;
+  /** What to say when no class is left to show. */
+  nothing: string;
   holiday: string | null;
   now: number;
   go: Go;
@@ -203,7 +205,7 @@ function Today({
       ) : next ? (
         <Next entry={next} now={now} go={go} />
       ) : (
-        <p className="nothing-today">{noClasses(covered)}</p>
+        <p className="nothing-today">{nothing}</p>
       )}
       <ul className="day-rows">
         {today.slice(holiday ? 0 : 1).map((entry) => (
@@ -230,11 +232,6 @@ function Today({
     </section>
   );
 }
-
-const noClasses = (covered: boolean) =>
-  covered
-    ? "You have no classes in the next two weeks."
-    : "No timetable has been published for your batch yet.";
 
 function ComingUp({ list, go }: { list: Entry[]; go: Go }) {
   const later = list
@@ -526,7 +523,7 @@ function GlanceLine({
 /** The phone page, on one screen: where to be next, then a line for each other thing. */
 function Glance({
   list,
-  covered,
+  nothing,
   holiday,
   tasks,
   inbox,
@@ -534,7 +531,8 @@ function Glance({
   go,
 }: {
   list: Entry[];
-  covered: boolean;
+  /** What to say when no class is left to show. */
+  nothing: string;
   holiday: string | null;
   tasks: HomeTask[];
   inbox: Post[] | null;
@@ -559,7 +557,7 @@ function Glance({
       ) : next ? (
         <Next entry={next} now={now} go={go} />
       ) : (
-        <p className="nothing-today">{noClasses(covered)}</p>
+        <p className="nothing-today">{nothing}</p>
       )}
       {then && (
         <GlanceLine
@@ -661,6 +659,7 @@ export function StudentOverview({
   const asked = new Set(
     student?.tasks.filter(({ type }) => type === "post").map(({ id }) => id),
   );
+  const news = student && classNews(student.classes, collegeToday());
   return (
     <>
       <PageHeading
@@ -673,12 +672,12 @@ export function StudentOverview({
         })}
       />
       {state}
-      {student && (
+      {student && news && (
         <>
           <Glance
             list={list}
-            covered={student.classes.covered}
-            holiday={student.classes.holiday}
+            nothing={news.nothing}
+            holiday={news.holiday}
             tasks={student.tasks}
             inbox={inbox}
             now={now}
@@ -697,8 +696,8 @@ export function StudentOverview({
             <div>
               <Today
                 list={list}
-                covered={student.classes.covered}
-                holiday={student.classes.holiday}
+                nothing={news.nothing}
+                holiday={news.holiday}
                 now={now}
                 go={go}
               />

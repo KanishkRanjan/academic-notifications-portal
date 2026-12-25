@@ -151,9 +151,17 @@ def tasks(user, records, now):
 
 
 def next_classes(user, now):
-    """Today's classes while one is left, or else those of the next day that has any."""
+    """Today's classes while one is left, or else those of the next day that has any.
+
+    `today` is the college day this was read on. A phone without a connection shows it for days.
+    """
     today = documents.today()
     covered, off = False, documents.holidays(today, today).get(today)
+    found_on = {
+        "today": today.isoformat(),
+        "placed": access.class_card_batch_id(user) is not None,
+        "holiday": off,
+    }
     for week in range(AHEAD // 7 + 1):
         found = documents.my_sessions(user, documents.monday(today) + datetime.timedelta(days=7 * week))
         covered = covered or found["covered"]
@@ -166,8 +174,8 @@ def next_classes(user, now):
         if date > today + datetime.timedelta(days=AHEAD):
             break
         same = [s for s in found["sessions"] if _day(datetime.datetime.fromisoformat(s["starts"])) == date]
-        return {"date": date.isoformat(), "sessions": same, "covered": True, "holiday": off}
-    return {"date": None, "sessions": [], "covered": covered, "holiday": off}
+        return {"date": date.isoformat(), "sessions": same, "covered": True, **found_on}
+    return {"date": None, "sessions": [], "covered": covered, **found_on}
 
 
 # --- staff ---------------------------------------------------------------------------------------
