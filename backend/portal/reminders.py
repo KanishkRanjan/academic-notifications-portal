@@ -23,7 +23,7 @@ from .models import Outbox, Recipient, Reminder, Revision
 logger = logging.getLogger(__name__)
 
 PREFIX = "reminder:"
-WEEK = datetime.timedelta(days=7)
+WEEK = 7  # days
 
 
 def is_current(revision, now):
@@ -128,7 +128,13 @@ def _due(revision, now, asks):
             yield (
                 Reminder.Kind.WEEKLY,
                 None,
-                [r for r in rows if now - max(r.last or shown, r.added_at or shown, shown) >= WEEK],
+                # By the day, not the hour: the daily job does not start at the same second each morning.
+                [
+                    r
+                    for r in rows
+                    if (today - reports.local_day(max(r.last or shown, r.added_at or shown, shown))).days
+                    >= WEEK
+                ],
             )
         if deadline is None:
             continue

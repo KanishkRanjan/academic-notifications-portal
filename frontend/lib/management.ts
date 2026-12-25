@@ -180,14 +180,18 @@ export const explainSchema = z.object({
   ),
 });
 
-export const auditSchema = z.array(
-  z.object({
-    id: z.number(),
-    actor: z.string(),
-    action: z.string(),
-    target: z.string(),
-    reason: z.string(),
-    details: z.record(z.string(), z.unknown()),
-    at: z.string(),
-  }),
-);
+export const auditSchema = z.object({
+  rows: z.array(
+    z.object({
+      id: z.number(),
+      actor: z.string(),
+      action: z.string(),
+      target: z.string(),
+      reason: z.string(),
+      details: z.record(z.string(), z.unknown()),
+      at: z.string(),
+    }),
+  ),
+  /** Whether there are older entries than these. */
+  more: z.boolean(),
+});

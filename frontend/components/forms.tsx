@@ -213,6 +213,22 @@ export function FormFields({
                 }
               />
             )}
+            {one && !field.required && !disabled && !!values[field.id] && (
+              <button
+                type="button"
+                className="text-button question-clear"
+                aria-label={`Clear answer to ${field.label}`}
+                onClick={(e) => {
+                  // The button goes away, so the keyboard stays with the question.
+                  e.currentTarget.parentElement
+                    ?.querySelector("input")
+                    ?.focus();
+                  onChange(field.id, "");
+                }}
+              >
+                Clear answer
+              </button>
+            )}
             {empty && (
               <p id={`${label}-missing`} className="question-missing">
                 Answer this question to send the form.

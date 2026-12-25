@@ -158,6 +158,23 @@ class RoleTests(TestCase):
         entry = Audit.objects.filter(action="accounts.domains").latest("pk")
         self.assertIn("adypu.edu.in", entry.details["before"]["student_domains"])
 
+    def test_the_activity_log_goes_back_to_its_first_entry(self):
+        auditor, _ = self.person("log.reader", ["audit.read"])
+        Audit.objects.bulk_create(
+            Audit(actor=self.owner, action="synthetic", target=str(n)) for n in range(450)
+        )
+        client, seen, route = self.client_for(auditor), [], "/api/audit"
+        while True:
+            page = client.get(route).json()
+            seen += [row["id"] for row in page["rows"]]
+            if not page["more"]:
+                break
+            self.assertEqual(len(page["rows"]), 200)
+            route = f"/api/audit?before={seen[-1]}"
+        self.assertEqual(seen, list(Audit.objects.order_by("-pk").values_list("pk", flat=True)))
+        for bad in ("", "x", "-1", "1.5", "²", "9" * 30):
+            self.assertEqual(client.get("/api/audit", {"before": bad}).status_code, 400, bad)
+
     def test_baseline_and_sync_permissions_replace_owner_only_checks(self):
         manager, _ = self.person("override.manager", ["overwrites.manage", "content.write"])
         baseline = {"area_id": self.area.pk, "allows": [], "denies": ["content.write"], "reason": "Baseline"}

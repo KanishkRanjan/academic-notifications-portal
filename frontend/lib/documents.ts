@@ -260,16 +260,21 @@ export const scheduleSchema = z.object({
 });
 export type Schedule = z.infer<typeof scheduleSchema>;
 
+const timetableBatchesSchema = z.array(
+  z.object({
+    id: z.number(),
+    name: z.string(),
+    year: z.number(),
+    can_write: z.boolean(),
+  }),
+);
 export const timetableDirectorySchema = z.object({
   period: periodSchema.nullable(),
-  batches: z.array(
-    z.object({
-      id: z.number(),
-      name: z.string(),
-      year: z.number(),
-      can_write: z.boolean(),
-    }),
-  ),
+  batches: timetableBatchesSchema,
+  /** Next academic year, once it has batches. */
+  next: z
+    .object({ period: periodSchema, batches: timetableBatchesSchema })
+    .nullable(),
 });
 export const batchWeekSchema = z.object({
   batch: z.object({ id: z.number(), label: z.string() }),

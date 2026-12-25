@@ -153,6 +153,11 @@ class ReminderTests(ReportData, TestCase):
         sent = [day for day in range(16) if self.run_daily(day)]
         self.assertEqual(sent, [7, 14])
 
+    def test_the_week_counts_in_days_when_the_job_starts_a_little_earlier(self):
+        self.publish(days=0)
+        sent = [day for day in range(16) if self.run_daily(day, hours=-2 if day % 2 else 0)]
+        self.assertEqual(sent, [7, 14])
+
     def test_a_staff_reminder_restarts_the_week_and_plain_posts_are_never_automatic(self):
         post = self.publish(days=0)
         self.publish("Plain", ack=False, days=8)

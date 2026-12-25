@@ -564,6 +564,25 @@ def plan(user, kind, keys, action="write"):
     return Plan([t.key for t in targets], label, home)
 
 
+def check_current(keys, changeable=False):
+    """Refuse an audience that is over, such as the batches of last year, because it reaches nobody.
+
+    Where staff can still choose another one, each part of it has to be current.
+    """
+    known = Catalogue().targets
+    current = [key in known for key in keys]
+    if changeable and not all(current):
+        raise ValidationError(
+            "Some of the batches or subjects this is for are not in the current academic year any more. "
+            "Choose again who it is for."
+        )
+    if not any(current):
+        raise ValidationError(
+            "The batches or subjects this is for are not in the current academic year any more, so nobody "
+            "would get it. Start a new one for the right students."
+        )
+
+
 def recipients(keys, at=None):
     """Map each current student's user id to their batch, for the union of the keys."""
     catalogue = Catalogue()

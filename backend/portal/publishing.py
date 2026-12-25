@@ -712,6 +712,9 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
         revision.announce = revision.item.kind in ("general", *NOTICE_KINDS)
         if tell:
             post_requests.check_ready(revision)
+            if targets is None and revision.item.kind != "timetable":
+                alone = not revision.item.revisions.exclude(pk=revision.pk).exists()
+                audiences.check_current(revision.item.audience_keys, changeable=alone)
             if _never_shown(revision, timezone.now()):
                 raise ValidationError(
                     "Students would keep seeing another version of this post, which started later. "

@@ -20,7 +20,7 @@ from openpyxl import load_workbook
 from reportlab.pdfgen import canvas
 
 from document_samples import seating_sheet, timetable_sheet
-from portal import academic, documents, emails, google_calendar, publishing, timetables
+from portal import academic, batches, documents, emails, google_calendar, publishing, timetables
 from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
@@ -928,6 +928,9 @@ class FakeCalendar:
             self.lists.add((who, body["id"]))
             return httpx.Response(200, json={"id": body["id"]})
         calendar = who if parts[1] == "primary" else parts[1]
+        if len(parts) == 2 and request.method == "PATCH":
+            self.calendars[calendar].update(body)
+            return httpx.Response(200, json={"id": calendar})
         if parts[2] == "acl":
             if request.method == "POST":
                 self.acl.add((calendar, body["scope"]["value"]))
@@ -1118,6 +1121,70 @@ class CalendarSyncTests(DocumentFlowTests):
         spent = {"status": "failed", "attempts": google_calendar.MAX_ATTEMPTS}
         CalendarShare.objects.filter(calendar_id=new).update(shared_with=["x@example.edu"], **spent)
         self.assertEqual(google_calendar.queue_members(), 0)
+
+    def published_timetable(self):
+        self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        return document
+
+    def test_an_event_removed_while_it_is_being_made_does_not_stay_at_google(self):
+        self.published_timetable()
+        while google_calendar._claim(CalendarShare):
+            CalendarShare.objects.filter(status="running").update(status="synced", calendar_id="cal")
+        real, event = google_calendar.sync_event, CalendarEvent.objects.order_by("pk").first()
+        CalendarEvent.objects.exclude(pk=event.pk).delete()
+
+        def removed_meanwhile(row):
+            real(row)
+            google_calendar._remove(CalendarEvent.objects.filter(pk=row.pk))
+
+        with patch.object(google_calendar, "sync_event", removed_meanwhile):
+            google_calendar.process_one()
+        event.refresh_from_db()
+        self.assertEqual(len(self.google.events), 1)
+        self.assertEqual((event.status, event.deleted), ("queued", True))
+        self.assertTrue(event.google_id)  # what Google answered is still known
+        self.drain()
+        event.refresh_from_db()
+        self.assertEqual((event.status, len(self.google.events)), ("synced", 0))
+
+    def test_new_and_renamed_lab_groups_get_their_calendar_and_name(self):
+        self.published_timetable()
+        self.drain()
+        batch, groups = self.batches["Gauss"]
+        prime = groups["Prime"]
+
+        def save(labs, removed=()):
+            data = {"batch": batch, "labs": labs, "removed": list(removed), "split": "none"}
+            reviewed = batches.check_labs(self.owner, data)["reviewed"]
+            batches.save_labs(self.owner, {**data, "reviewed": reviewed})
+            self.drain()
+
+        kept = [{"id": lab.pk, "name": lab.name} for lab in batch.lab_groups.open()]
+        for lab in kept:
+            lab["name"] = "Primes" if lab["id"] == prime.pk else lab["name"]
+        save([*kept, {"id": None, "name": "Fresh"}])
+        fresh = CalendarShare.objects.get(lab_group__name="Fresh")
+        summaries = {key: value["summary"] for key, value in self.google.calendars.items()}
+        self.assertEqual(summaries[fresh.calendar_id], "Classes · Gauss · Fresh")
+        self.assertEqual(
+            summaries[CalendarShare.objects.get(lab_group=prime).calendar_id], "Classes · Gauss · Primes"
+        )
+        self.assertTrue([key for key in self.google.events if key[0] == fresh.calendar_id])
+
+        batches.update(self.owner, {"batch": batch, "name": "Euler", "capacity": None})
+        self.drain()
+        self.assertEqual(self.google.calendars[fresh.calendar_id]["summary"], "Classes · Euler · Fresh")
+
+        # A lab that was in use only through its batch keeps its record until its events are gone.
+        save(
+            [{"id": lab["id"], "name": lab["name"]} for lab in kept],
+            [{"id": fresh.lab_group_id, "to": None}],
+        )
+        self.assertFalse([key for key in self.google.events if key[0] == fresh.calendar_id])
+        self.assertFalse(CalendarEvent.objects.exclude(status="synced").exists())
 
     def test_an_unexpected_problem_does_not_stop_the_other_jobs(self):
         self.student("E25B070101", "Prime Student", "Gauss", "Prime")
