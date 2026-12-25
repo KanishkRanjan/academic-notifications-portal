@@ -12,8 +12,8 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from document_samples import timetable_sheet
-from portal import academic, documents, emails, publishing
+from document_samples import Sheet, timetable_sheet
+from portal import academic, batches, documents, emails, publishing
 from portal.models import (
     AcademicPeriod,
     AccountSecurity,
@@ -31,6 +31,7 @@ from portal.models import (
     Role,
     Scope,
     StudyYear,
+    Subject,
     Upload,
 )
 from s3_test_support import mock_upload_bucket
@@ -791,3 +792,366 @@ class TypedTimetableTests(TestCase):
         large, many = published("2027-06-30", 6)
         self.assertEqual(measure(large), before)
         self.assertLessEqual(many - few, 4)  # classes are written in batches, not one by one
+
+    # sheets -------------------------------------------------------------------------------------
+
+    def upload(self, user, sheet=None, name="Week 3.xlsx", **details):
+        """Upload a sheet as the page does, and read it. Batches and lab groups are matched by name."""
+        for lab in ("Ring", "Field"):
+            LabGroup.objects.get_or_create(batch=self.noether, name=lab)
+        client = Client()
+        client.force_login(user)
+        with mock_upload_bucket():
+            raw = (sheet or timetable_sheet()[0]).xlsx()
+            data = {"kind": "timetable", "files": SimpleUploadedFile(name, raw), **details}
+            made = client.post("/api/documents", data)
+            self.assertEqual(made.status_code, 201, made.content[:300])
+            Upload.objects.filter(document_file__document=made.json()["id"]).update(scan="clean")
+            return self.call(user, "get", f"documents/{made.json()['id']}")
+
+    def change(self, user, found, action, status=200, **data):
+        return self.call(user, "post", f"documents/{found['id']}/{action}", data, status)
+
+    def settle(self, user, found):
+        found = self.call(user, "get", f"documents/{found['id']}")
+        for item in found["issues"]:
+            if item["level"] != "note" and not item["resolution"]:
+                self.change(user, found, "resolve", issue=item["id"], reason="Checked")
+        self.publish(user, found)
+
+    def codes(self, found):
+        return [i["code"] for i in found["issues"]]
+
+    def small_sheet(self, *rows, slots=("09:00-10:00", "10:00-11:00", "11:00-12:00"), title="Weekly plan"):
+        """A Monday with one row for each batch, its label first and then its classes by slot."""
+        sheet = Sheet([36, 90, 60] + [90] * len(slots), [14] + [24] * len(rows), title=title)
+        for column, text in enumerate(["Day", "Batch", "Sub Batch", *slots]):
+            sheet.add(0, column, text)
+        sheet.add(1, 0, "Mon", rows=len(rows))
+        for number, (batch, *classes) in enumerate(rows, 1):
+            sheet.add(number, 1, batch)
+            for column, text in enumerate(classes, 3):
+                if text:
+                    sheet.add(number, column, text)
+        return sheet
+
+    def test_days_off_come_along_with_a_sheet(self):
+        dates = {"starts_on": "2026-11-02", "ends_on": "2026-11-29"}
+        found = self.upload(self.publisher, **dates, days_off="2026-11-04,2026-11-09")
+        self.assertEqual(found["context"]["days_off"], ["2026-11-04", "2026-11-09"])
+
+    def test_a_batch_without_a_class_in_the_sheet_is_covered_and_named(self):
+        term = self.ready(self.publisher, [self.noether], "Term")
+        self.publish(self.publisher, term)
+        sheet = self.small_sheet(("Gauss", "ALG Lec (601)"), ("Noether",), title="Plan 2-6 November 2026")
+        found = self.upload(self.publisher, sheet)
+        self.assertIn(f"no_classes_{self.noether.pk}", self.codes(found))
+        self.settle(self.publisher, found)
+        self.assertEqual((self.seen(self.student), self.seen(self.other)), (["ALG"], []))
+
+        # The same when somebody leaves out every class it has.
+        found = self.upload(self.publisher)
+        rows = [r["key"] for r in found["rows"] if "Noether Batch" in {g["batch"] for g in r["groups"]}]
+        for key in [*rows, next(r["key"] for r in found["rows"] if r["subject"] == "Contest")]:
+            found = self.change(self.publisher, found, "exclude", key=key, reason="Not now")
+        self.assertIn(f"no_classes_{self.noether.pk}", self.codes(found))
+        self.assertEqual(found["batches"], ["Year 2 · Batch Gauss", "Year 2 · Batch Noether"])
+
+    def test_a_batch_put_back_keeps_a_class_that_was_edited_meanwhile(self):
+        found = self.upload(self.publisher)
+        shared = next(r for r in found["rows"] if r["subject"] == "ALG" and len(r["groups"]) == 4)
+        self.change(self.publisher, found, "details", left_out=["noether batch"])
+        groups = [{"batch": "Gauss Batch", "group": g} for g in ("Prime", "Square")]
+        values = {"rooms": ["700"], "groups": groups}
+        self.change(self.publisher, found, "rows", key=shared["key"], values=values, reason="Moved")
+        found = self.change(self.publisher, found, "details", left_out=[])
+        row = next(r for r in found["rows"] if r["key"] == shared["key"])
+        self.assertEqual((row["rooms"], len(row["groups"])), (["700"], 4))
+
+    def test_clashes_are_found_by_batch_and_not_by_its_name_in_the_sheet(self):
+        sheet = self.small_sheet(
+            ("Gauss", "ALG Lec (601)"), ("G", "GEO Lec (602)"), ("Noether", "Sets (603)")
+        )
+        found = self.upload(self.publisher, sheet)
+        found = self.change(self.publisher, found, "map", kind="batch", label="g", target=self.gauss.pk)
+        self.assertEqual(self.codes(found).count("double_booked"), 1)
+        sheet = self.small_sheet(("Gauss", "ALG Lec (601)"), ("All Batches", "Contest (Hall 100)"))
+        self.assertEqual(self.codes(self.upload(self.publisher, sheet)).count("double_booked"), 1)
+
+    def test_a_time_that_goes_back_must_be_answered(self):
+        slots = ("10:00-11:00", "11:00-12:00", "1:30-2:30", "2:30-3:30")
+        sheet = self.small_sheet(("Gauss", "", "", "ALG Lec (601)"), slots=slots)
+        found = self.upload(self.publisher, sheet)
+        wrong = [i for i in found["issues"] if i["code"] == "slot_order"]
+        self.assertEqual([i["level"] for i in wrong], ["blocking"])
+        self.assertIn("1:30-2:30", wrong[0]["message"])
+        fine = ("10:00-11:00", "11:00-12:00", "13:30-14:30", "14:30-15:30")
+        found = self.upload(self.publisher, self.small_sheet(("Gauss", "ALG Lec (601)"), slots=fine))
+        self.assertEqual([c for c in self.codes(found) if c.startswith("slot_")], ["slot_gap"])
+
+    def test_a_long_subject_can_be_linked_but_is_not_remembered(self):
+        subject = Subject.objects.create(code="LONG", name="Long")
+        academic.create_offering(
+            self.owner, {"subject": subject, "period": self.gauss.period, "batches": [self.gauss]}
+        )
+        long = "Topics " + "in applied mathematics " * 12
+        found = self.upload(self.publisher, self.small_sheet(("Gauss", f"{long}(601)")))
+        (label,) = found["mapping"]["subject"]
+        self.assertGreater(len(label), 240)
+        found = self.change(self.publisher, found, "map", kind="subject", label=label, target=subject.pk)
+        self.assertEqual(found["mapping"]["subject"][label]["id"], subject.pk)
+        self.assertFalse(LabelAlias.objects.filter(kind="subject").exists())
+
+    def test_a_sheet_without_dates_is_for_this_year_or_else_the_next(self):
+        past, coming = (
+            AcademicPeriod.objects.create(name=name, starts=start, ends=start + datetime.timedelta(days=300))
+            for name, start in (
+                ("Synthetic last year", self.period.starts - datetime.timedelta(days=365)),
+                ("Synthetic next year", self.period.ends + datetime.timedelta(days=1)),
+            )
+        )
+        for period in (past, coming):
+            Batch.objects.create(name="Gauss", year=self.gauss.year, period=period)
+        found = self.upload(self.publisher, self.small_sheet(("Gauss", "ALG Lec (601)")))
+        self.assertIsNone(found["starts_on"])
+        self.assertEqual(found["period"]["name"], self.period.name)
+        self.assertEqual(found["mapping"]["batch"]["gauss"]["id"], self.gauss.pk)
+        document = DocumentImport.objects.get(pk=found["id"])
+        with patch("portal.documents.today", return_value=past.starts):
+            self.assertEqual({b.period for b in documents.candidate_batches(document)}, {past})
+        Batch.objects.exclude(period=coming).update(archived_at=timezone.now())
+        self.assertEqual({b.period for b in documents.candidate_batches(document)}, {coming})
+
+    def test_the_list_reads_each_kind_of_record_once(self):
+        def queries():
+            client = Client()
+            client.force_login(self.publisher)
+            with CaptureQueriesContext(connection) as found:
+                self.assertEqual(client.get("/api/documents?kind=timetable").status_code, 200)
+            return len(found)
+
+        self.upload(self.publisher)
+        self.draft(self.publisher, [self.gauss])
+        queries()
+        before = queries()
+        for _ in range(3):
+            self.upload(self.publisher)
+            self.draft(self.publisher, [self.gauss])
+        self.assertEqual(queries(), before)
+
+    # problems and drafts --------------------------------------------------------------------------
+
+    def test_three_classes_at_once_are_each_accepted(self):
+        found = self.draft(self.publisher, [self.gauss])
+        for subject in ("Art", "Music", "Drama"):
+            found = self.type(self.publisher, found, subject, rooms=["Hall"])
+        for code in ("double_booked", "room_clash"):
+            clashes = [i for i in found["issues"] if i["code"] == code]
+            self.assertEqual((len(clashes), len({i["id"] for i in clashes})), (3, 3))
+            self.assertLessEqual({i["row"] for i in clashes}, {r["key"] for r in found["rows"]})
+        self.settle(self.publisher, found)
+        self.assertEqual(self.seen(self.student), ["Art", "Music", "Drama"])
+
+    def test_names_that_differ_only_in_signs_or_script_are_different(self):
+        same = [("C++", " c++ "), ("Room 601", "room-601"), ("A+B", "a b"), ("Room #601", "Room 601")]
+        other = [("C", "C++"), ("C", "C#"), ("कक्ष १", "कक्ष २"), ("कि", "की"), ("कक्ष", "")]
+        self.assertTrue(all(documents.normal(a) == documents.normal(b) for a, b in same))
+        self.assertTrue(all(documents.normal(a) != documents.normal(b) for a, b in other))
+        term = self.ready(self.publisher, [self.gauss], "C")
+        self.publish(self.publisher, term)
+        copy = self.change(self.publisher, term, "copy")
+        self.change(self.publisher, copy, "rows", key="m1", values={"subject": "C++"})
+        plan = self.call(self.publisher, "get", f"documents/{copy['id']}/plan")["plan"]
+        self.assertEqual(plan["notify"], 1)
+
+    def test_a_removed_batch_does_not_lock_its_draft(self):
+        found = self.ready(self.publisher, [self.gauss, self.noether], "Shared")
+        only = [{"batch_id": self.noether.pk, "lab_id": None}]
+        self.type(self.publisher, found, "Rings", day=1, groups=only)
+        Batch.objects.filter(pk=self.noether.pk).update(archived_at=timezone.now())
+        both = [self.gauss.pk, self.noether.pk]
+        state = self.change(self.publisher, found, "details", batches=both, ends_on="2026-11-22")
+        self.assertEqual((state["ends_on"], state["context"]["batches"]), ("2026-11-22", [self.gauss.pk]))
+        self.assertEqual([r["subject"] for r in state["rows"]], ["Shared", "Rings"])
+        self.assertIn("class_gone", self.codes(state))  # somebody says who has them now
+        self.change(self.publisher, found, "details", 400, batches=[self.noether.pk])
+
+    def test_dates_that_are_over_are_pointed_out(self):
+        term = self.ready(self.publisher, [self.gauss], "Term", "2026-11-02", "2027-06-30")
+        self.publish(self.publisher, term)
+        copy = self.change(self.publisher, term, "copy")
+        self.assertNotIn("past_start", self.codes(copy))
+        with patch("portal.documents.today", return_value=datetime.date(2026, 12, 21)):
+            again = self.change(self.publisher, term, "copy")
+            self.assertEqual(again["id"], copy["id"])
+            self.assertIn("past_start", self.codes(again))
+            later = self.change(self.publisher, copy, "details", starts_on="2026-12-21")
+            self.assertNotIn("past_start", self.codes(later))
+            over = self.ready(self.publisher, [self.gauss], "Old", "2026-11-02", "2026-12-20")
+            self.publish(self.publisher, over, 400)
+            self.assertIn(
+                "dates_over", self.codes(self.call(self.publisher, "get", f"documents/{over['id']}"))
+            )
+            self.settle(self.publisher, over)
+
+    def test_a_timetable_published_meanwhile_needs_another_look(self):
+        found = self.ready(self.publisher, [self.gauss], "Mine")
+        seen = self.call(self.publisher, "get", f"documents/{found['id']}")["fingerprint"]
+        colleague = self.ready(self.tutor, [self.gauss], "Colleague")
+        self.publish(self.tutor, colleague)
+        self.change(self.publisher, found, "publish", 400, fingerprint=seen)
+        self.assertEqual(self.seen(self.student), ["Colleague"])
+        self.publish(self.publisher, found)
+
+    # who sees and hears what ----------------------------------------------------------------------
+
+    def test_a_class_for_every_lab_group_is_for_the_whole_batch(self):
+        labs = [{"batch_id": self.gauss.pk, "lab_id": lab.pk} for lab in (self.prime, self.square)]
+        found = self.draft(self.publisher, [self.gauss])
+        self.type(self.publisher, found, "Lecture", groups=labs)
+        self.type(self.publisher, found, "Practice", day=1, groups=labs[:1])
+        self.publish(self.publisher, found)
+        placed = Membership.objects.filter(student__user=self.student)
+        placed.update(lab_group=None)
+        self.assertEqual(self.seen(self.student), ["Lecture"])
+        placed.update(lab_group=LabGroup.objects.create(batch=self.gauss, name="Cube"))
+        self.assertEqual(self.seen(self.student), ["Lecture"])
+
+    def changed(self, found, **values):
+        """Publish a copy in which the first class is different."""
+        copy = self.change(self.publisher, found, "copy")
+        self.change(self.publisher, copy, "rows", key="m1", values=values)
+        self.publish(self.publisher, copy)
+        return copy
+
+    def notices(self, user):
+        return [(p["title"], p["body"]) for p in self.call(user, "get", "inbox") if p["kind"] == "timetable"]
+
+    def test_taking_down_a_replaced_timetable_leaves_the_notice_that_still_counts(self):
+        term = self.draft(self.publisher, [self.gauss, self.noether])
+        for batch, subject, room in ((self.gauss, "Algebra", "601"), (self.noether, "Rings", "602")):
+            groups = [{"batch_id": batch.pk, "lab_id": None}]
+            self.type(self.publisher, term, subject, groups=groups, rooms=[room])
+        self.publish(self.publisher, term)
+        newer = self.changed(term, start="11:00", end="12:00")
+        self.change(self.publisher, term, "withdraw", reason="Tidy up")
+        self.assertIn("Rings", self.notices(self.other)[0][1])
+        self.assertIn("11:00", self.notices(self.student)[0][1])
+        self.call(self.other, "post", "my-schedule/open", {"week": "2026-11-02"})
+        self.assertFalse(
+            Recipient.objects.filter(user=self.other, read_at=None, revision__documents=term["id"])
+        )
+        self.change(self.publisher, newer, "withdraw", reason="Wrong")
+        self.assertEqual((self.notices(self.other), self.notices(self.student)), ([], []))
+
+    def test_taking_down_the_newest_version_shows_the_notice_of_the_one_before(self):
+        term = self.ready(self.publisher, [self.gauss], "Algebra")
+        self.publish(self.publisher, term)
+        call_command("deliver_notifications", verbosity=0)
+        newer = self.changed(term, start="11:00", end="12:00")
+        self.call(self.student, "post", "my-schedule/open", {"week": "2026-11-02"})
+        sent = Recipient.objects.count()
+        publish_only = self.staff("closer", self.gauss, "publish")
+        self.change(publish_only, newer, "withdraw", reason="Wrong")
+        self.assertEqual(self.seen(self.student), ["Algebra"])
+        ((_, body),) = self.notices(self.student)
+        self.assertIn("09:00–10:00", body)
+        notice = ContentItem.objects.get(kind="timetable", area__scope__batch=self.gauss)
+        now = publishing.operative(notice)
+        self.assertEqual((now.number, now.fingerprint), (3, publishing.fingerprint(now)))
+        self.assertIsNotNone(now.recipients.get(user=self.student).read_at)
+        self.assertEqual(Recipient.objects.count(), sent)
+        waiting = Outbox.objects.filter(recipient__revision=now)
+        self.assertEqual(set(waiting.values_list("status", flat=True)), {"skipped"})
+        self.change(self.publisher, term, "withdraw", reason="Wrong too")
+        self.assertEqual(self.notices(self.student), [])
+
+    def test_seeing_an_unchanged_version_opens_the_notice_it_goes_back_to(self):
+        term = self.ready(self.publisher, [self.gauss], "Algebra")
+        self.publish(self.publisher, term)
+        self.publish(self.publisher, self.change(self.publisher, term, "copy"))
+        mine = Recipient.objects.filter(user=self.student, revision__documents=term["id"])
+        self.assertIsNone(mine.get().read_at)
+        self.call(self.student, "post", "my-schedule/open", {"week": "2026-11-02"})
+        self.assertIsNotNone(mine.get().read_at)
+
+    def test_students_planned_into_next_years_batch_are_told(self):
+        starts = self.period.ends + datetime.timedelta(days=1)
+        coming = AcademicPeriod.objects.create(
+            name="Synthetic next year", starts=starts, ends=starts + datetime.timedelta(days=300)
+        )
+        batch = Batch.objects.create(name="Euler", year=self.gauss.year, period=coming)
+        academic.batch_areas(batch)
+        begins = documents.at(starts, "00:00")
+        placed = Membership.objects.filter(student__user=self.student)
+        placed.update(ends=begins)
+        plan = Membership.objects.create(student=placed.get().student, batch=batch, starts=begins)
+        early = self.draft(self.publisher, [batch], str(starts), str(coming.ends))
+        self.type(self.publisher, early, "Early", groups=[{"batch_id": batch.pk, "lab_id": None}])
+        found = self.call(self.publisher, "get", f"documents/{early['id']}/plan")["plan"]
+        self.assertEqual((found["notify"], found["batches"][0]["students"]), (1, 1))
+        self.publish(self.publisher, early)
+        counts = f"It counts from {documents.spoken(starts, True)}."
+        ((_, body),) = self.notices(self.student)
+        self.assertIn(counts, body)
+        letter = Recipient.objects.get(user=self.student, revision__documents=early["id"])
+        self.assertIn(counts, emails.post(letter)[1])
+        self.assertTrue(
+            any("Early" in line for line in documents.personal_lines(letter.revision, self.student))
+        )
+        self.call(self.student, "get", f"public/posts/{letter.revision.item_id}")
+        self.call(self.other, "get", f"public/posts/{letter.revision.item_id}", status=404)
+        call_command("deliver_notifications", verbosity=0)
+        self.assertEqual(
+            {o.status for o in Outbox.objects.filter(recipient=letter, channel="email")}, {"sent"}
+        )
+        plan.cancelled_at = timezone.now()
+        plan.save()
+        self.assertEqual(self.notices(self.student), [])
+
+    def test_the_list_keeps_every_timetable_that_still_shows(self):
+        mine = self.ready(self.publisher, [self.gauss], "Mine")
+        self.publish(self.publisher, mine)
+        DocumentImport.objects.filter(pk=mine["id"]).update(
+            published_at=timezone.now() - datetime.timedelta(days=1)
+        )
+        first, last = datetime.date(2026, 11, 2), datetime.date(2026, 11, 8)
+        for batch, count in ((self.noether, 201), (self.gauss, 0)):
+            made = DocumentImport.objects.bulk_create(
+                DocumentImport(
+                    kind="timetable",
+                    title=f"Other {n}",
+                    author=self.owner,
+                    status="published",
+                    published_at=timezone.now(),
+                    context={"starts_on": str(first), "ends_on": str(last)},
+                )
+                for n in range(count)
+            )
+            for document in made:
+                document.coverages.create(batch=batch, starts=first, ends=last)
+        for user in (self.tutor, self.publisher):
+            listed = [d["id"] for d in self.call(user, "get", "documents?kind=timetable")]
+            self.assertIn(mine["id"], listed)
+
+    def test_a_timetable_named_after_its_batches_follows_a_new_name(self):
+        whole = self.ready(self.publisher, [self.gauss, self.noether], "Algebra")
+        self.publish(self.publisher, whole)
+        drafted = self.draft(self.publisher, [self.gauss])
+        own = self.draft(self.publisher, [self.gauss], title="Year 2 · Batch Gauss, spring")
+        batches.update(self.owner, {"batch": self.gauss, "name": "Hilbert", "capacity": 60})
+        self.assertEqual(
+            [self.call(self.publisher, "get", f"documents/{d['id']}")["title"] for d in (whole, drafted)],
+            ["Year 2 · Batch Hilbert, Year 2 · Batch Noether", "Year 2 · Batch Hilbert"],
+        )
+        self.assertEqual(DocumentImport.objects.get(pk=own["id"]).title, "Year 2 · Batch Gauss, spring")
+        Batch.objects.filter(pk=self.noether.pk).update(archived_at=timezone.now())
+        self.assertEqual(self.change(self.publisher, whole, "copy")["title"], "Year 2 · Batch Hilbert")
+
+    def test_a_copy_says_whether_students_still_see_the_old_one(self):
+        term = self.ready(self.publisher, [self.gauss], "Algebra")
+        self.publish(self.publisher, term)
+        copy = self.change(self.publisher, term, "copy")
+        self.assertTrue(copy["replaces_shown"])
+        self.change(self.publisher, term, "withdraw", reason="Wrong")
+        self.assertFalse(self.call(self.publisher, "get", f"documents/{copy['id']}")["replaces_shown"])
