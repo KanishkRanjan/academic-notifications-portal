@@ -7,20 +7,37 @@ are never used as fixtures.
 import datetime
 import io
 import json
+import time
+import zipfile
 from unittest.mock import patch
 
+import httpx
+from botocore.exceptions import EndpointConnectionError
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import connection
 from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Border, PatternFill, Side
 from reportlab.pdfgen import canvas
 
 from document_samples import seating_sheet, timetable_sheet
-from portal import academic, batches, documents, emails, google_calendar, publishing, timetables
+from portal import (
+    academic,
+    batches,
+    documents,
+    emails,
+    files,
+    google_calendar,
+    publishing,
+    student_signin,
+    timetables,
+)
 from portal.document_import import grid as grids, seating, timetable
 from portal.document_import.grid import Cell, Grid
 from portal.models import (
@@ -36,11 +53,13 @@ from portal.models import (
     LabGroup,
     Membership,
     Outbox,
+    PortalState,
     Recipient,
     Role,
     Scope,
     Seat,
     Student,
+    StudentRecovery,
     StudyYear,
     Subject,
     Upload,
@@ -149,6 +168,99 @@ class SeatingReadingTests(SimpleTestCase):
         found = codes(seating.parse(g), "blocking")
         self.assertIn("unlabelled_column", found)
         self.assertIn("loose_roll", found)
+
+    def workbook(self, tabs, borders=True, colour=None):
+        """A workbook from {tab: rows of values}. `colour` fills the heading rows."""
+        book, thin = Workbook(), Side(style="thin")
+        book.remove(book.active)
+        for name, lines in tabs.items():
+            sheet = book.create_sheet(name)
+            for r, line in enumerate(lines, 1):
+                for c, value in enumerate(line, 1):
+                    cell = sheet.cell(r, c, value or None)
+                    if borders:
+                        cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                    if colour and r < 3:
+                        cell.fill = PatternFill("solid", fgColor=colour)
+        return book
+
+    def read_book(self, book):
+        out = io.BytesIO()
+        book.save(out)
+        cells = grids.read_xlsx(out.getvalue())
+        result = seating.parse(cells)
+        result["issues"] += grids.doubts(cells, result)
+        return result
+
+    @staticmethod
+    def rolls(first, count):
+        return [f"Asha Rao\nE25B07{n:04d}" for n in range(first, first + count)]
+
+    def test_a_workbook_for_1300_students_is_read_in_time(self):
+        lines = []
+        for room in range(20):
+            lines += [[f"Room {901 + room}"], ["Bench", "A", "B", "C", "", "D", "E", "F"]]
+            for bench in range(11):
+                six = self.rolls(room * 66 + bench * 6 + 1, 6)
+                lines.append([str(bench + 1), *six[:3], "", *six[3:]])
+            lines.append([])
+        started = time.process_time()
+        result = self.read_book(self.workbook({"Plan": lines}))
+        self.assertEqual(len(result["seats"]), 1320)
+        self.assertLess(time.process_time() - started, 15)
+
+    def test_joined_cells_without_borders_have_to_be_checked(self):
+        one, two = self.rolls(1, 2)
+        lines = [["Room 901", "", "", ""], ["Bench", "Left", "Middle", "Right"], ["1", "", one, two]]
+        lines.append(["2", *self.rolls(3, 3)])
+        self.assertIn("no_borders", codes(self.read_book(self.workbook({"A": lines}, False, "FFD9D9D9"))))
+        result = self.read_book(self.workbook({"A": lines}, True, "FFD9D9D9"))
+        self.assertNotIn("no_borders", codes(result))
+        self.assertEqual(seats_of(result)["E25B070001"][2], "Middle · Bench 1")
+
+    def test_a_heading_or_tab_that_names_no_room_has_to_be_checked(self):
+        def plan(heading, first):
+            return [[heading, "", ""], ["Bench", "Left", "Right"], ["1", *self.rolls(first, 2)]]
+
+        hall = self.read_book(self.workbook({"A": plan("Room 901", 1) + plan("Seminar Hall", 3)}))
+        tabs = self.read_book(self.workbook({"A": plan("Room 901", 1), "B": plan("", 3)}))
+        for result in (hall, tabs):
+            self.assertIn("other_room", codes(result, "blocking"))
+        named = {"A": plan("Room 901", 1) + plan("Room 902", 3), "B": plan("Room 903", 5)}
+        self.assertNotIn("other_room", codes(self.read_book(self.workbook(named))))
+        # A long note is neither a room nor part of every seat.
+        note = "Bring your ID card. " * 13
+        noted = self.read_book(self.workbook({"A": [["Room 901", "", ""], [note], *plan("", 1)[1:]]}))
+        self.assertEqual(seats_of(noted)["E25B070001"][2], "Left · Bench 1")
+
+    def test_hidden_parts_are_left_out_and_named(self):
+        lines = [["Room 901"], ["Bench", "Left", "Middle", "Right"]]
+        lines += [[str(n), *self.rolls(n * 3, 3)] for n in (1, 2, 3)]
+        book = self.workbook({"Plan": lines, "Old": lines})
+        book["Plan"].row_dimensions[4].hidden = True
+        book["Plan"].column_dimensions["C"].hidden = True
+        book["Old"].sheet_state = "hidden"
+        result = self.read_book(book)
+        self.assertEqual(
+            {roll[-1]: seat[2] for roll, seat in seats_of(result).items()},
+            {"3": "Left · Bench 1", "5": "Right · Bench 1", "9": "Left · Bench 3"} | {"1": "Right · Bench 3"},
+        )
+        said = next(i["message"] for i in result["issues"] if i["code"] == "hidden_parts")
+        for part in ("the tab “Old”", "1 row in the tab “Plan”", "1 column in the tab “Plan”"):
+            self.assertIn(part, said)
+
+    def test_a_whole_number_stored_with_a_decimal_point_is_a_row(self):
+        book = self.workbook({"A": [["Room 901"], ["Bench", "Left"], [1, self.rolls(1, 1)[0]]]})
+        out, again = io.BytesIO(), io.BytesIO()
+        book.save(out)
+        with zipfile.ZipFile(out) as old, zipfile.ZipFile(again, "w") as new:
+            for name in old.namelist():
+                new.writestr(
+                    name, old.read(name).replace(b'<v>1</v></c><c r="B3"', b'<v>1.0</v></c><c r="B3"')
+                )
+        self.assertIn(b"<v>1.0</v>", zipfile.ZipFile(again).read("xl/worksheets/sheet1.xml"))
+        result = seating.parse(grids.read_xlsx(again.getvalue()))
+        self.assertEqual(seats_of(result)["E25B070001"][2], "Left · Bench 1")
 
     def test_scanned_pdf_is_refused(self):
         out = io.BytesIO()
@@ -694,6 +806,170 @@ class DocumentFlowTests(TestCase):
         # What was accepted stays on record, also when the students change afterwards.
         Student.objects.filter(user=users[2]).update(registration="GONE2")
         self.assertEqual(answered("not_in_portal"), [True])
+
+    def release(self, document):
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        document.refresh_from_db()
+        return document
+
+    def row_key(self, document, roll):
+        return next(r["key"] for r in documents.review(document)["rows"] if r["roll"] == roll)
+
+    def test_a_new_date_for_other_batches_replaces_the_old_notice(self):
+        document, expected, users = self.seating_ready()
+        old = self.release(document).revisions.get().item
+        self.student(expected[3]["roll"], expected[3]["name"], "Noether", "Ring")
+        newer = self.replace(document, date="2027-01-25")
+        revision = newer.revisions.get()
+        self.assertNotEqual(revision.item_id, old.pk)
+        self.assertEqual(revision.recipients.count(), 4)
+        old.refresh_from_db()
+        self.assertTrue(old.withdrawn)
+        with self.assertRaisesMessage(ValidationError, "newer version"):
+            publishing.put_back(self.owner, old)
+
+    def test_a_new_exam_name_is_told_and_needs_the_right_to_publish(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        importer = self.gauss_exam_publisher()
+        Assignment.objects.filter(user=importer, role__name="Gauss exams").delete()
+        same = self.replacement(document)
+        self.assertEqual(documents.plan(same)["changed"], 0)
+        with self.assertRaises(PermissionDenied):
+            documents.publish(importer, same, self.settle(same)["fingerprint"])
+        documents.discard(self.owner, same, "Not this one")
+        renamed = self.replacement(document, title="Mid-semester exam")
+        self.assertEqual(documents.plan(renamed)["changed"], 3)
+        self.release(renamed)
+        self.assertEqual(renamed.revisions.get().recipients.count(), 3)
+
+    def test_values_that_do_not_fit_are_pointed_out_before_publishing(self):
+        document, expected, _ = self.seating_ready()
+        key = self.row_key(document, expected[0]["roll"])
+        with self.assertRaisesMessage(ValidationError, "40"):
+            documents.edit_row(self.owner, document, key, {"room": "R" * 41}, "Moved to the hall")
+        next(s for s in document.result["seats"] if s["key"] == key)["position"] = "P" * 201
+        document.save()
+        found = next(i for i in documents.review(document)["issues"] if i["code"].startswith("too_long"))
+        self.assertEqual((found["must_fix"], found["row"]), (True, key))
+        documents.edit_row(self.owner, document, key, {"position": "Bench 1"}, "Shortened")
+        document.refresh_from_db()
+        self.assertFalse([c for c in codes(documents.review(document)) if c.startswith("too_long")])
+
+    def test_what_the_colours_say_reaches_the_review(self):
+        document, expected, _ = self.seating_ready()
+        key = self.row_key(document, expected[0]["roll"])
+        document.result["issues"].append(
+            {**documents.issue("colour_mismatch", "warning", "Look", key), "id": "c1"}
+        )
+        self.assertIn("colour_mismatch", codes(documents.review(document)))
+
+    def test_names_count_as_the_same_only_when_one_holds_the_other(self):
+        for one, two in [
+            ("Asha Rao", "Rao Asha"),
+            ("Asha Rao", "Asha Devi Rao"),
+            ("A. Rao", "Asha Rao"),
+            ("José Rao", "Jose Rao"),
+            ("", "Asha Rao"),
+            ("Asharao", "Asha Rao"),
+        ]:
+            self.assertTrue(documents.same_name(one, two), (one, two))
+        for one, two in [("Asha Rao", "Ravi Rao"), ("Asha Kumar Rao", "Asha Sen"), ("B. Rao", "Asha Rao")]:
+            self.assertFalse(documents.same_name(one, two), (one, two))
+
+    def test_a_short_storage_outage_does_not_fail_an_import(self):
+        files_ = [SimpleUploadedFile("plan.pdf", seating_sheet()[0].pdf())]
+        document = documents.create(self.owner, "seating", "Exam", files_)
+        Upload.objects.filter(document_file__document=document).update(scan="clean")
+        broken = EndpointConnectionError(endpoint_url="https://storage.example")
+        with patch("portal.upload_storage.client") as client:
+            client.return_value.get_object.side_effect = broken
+            self.assertEqual(documents.refresh(document).status, "scanning")
+        self.assertEqual(documents.refresh(document).status, "review")
+
+    def test_a_plan_gets_one_new_version_at_a_time(self):
+        document, _, _ = self.seating_ready()
+        self.release(document)
+        store = files.store
+
+        def meanwhile(*args):
+            DocumentImport.objects.create(
+                kind="seating", title="Theirs", author=self.owner, replaces=document
+            )
+            return store(*args)
+
+        with (
+            patch("portal.documents.files.store", side_effect=meanwhile),
+            self.assertRaisesMessage(ValidationError, "already uploaded"),
+        ):
+            self.replacement(document)
+        self.assertEqual(document.replacements.count(), 1)
+
+    def test_a_row_that_is_left_out_still_names_its_student(self):
+        document, expected, users = self.seating_ready()
+        key = self.row_key(document, expected[0]["roll"])
+        documents.exclude_row(self.owner, document, key, "Sits elsewhere")
+        document.refresh_from_db()
+        row = next(r for r in documents.review(document)["rows"] if r["key"] == key)
+        self.assertEqual(row["student"]["name"], users[0].get_full_name())
+
+    def test_a_deactivated_student_is_not_counted_or_told(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        User.objects.filter(pk=users[0].pk).update(is_active=False)
+        newer = self.replacement(document)
+        state = documents.plan(newer)
+        self.assertEqual((state["changed"], state["removed"]), (0, 0))
+        self.assertIn("1 student has a deactivated account", str(documents.review(newer)["issues"]))
+        self.release(newer)
+        self.assertFalse(newer.revisions.exists())
+
+    def test_the_list_keeps_every_published_plan(self):
+        document, _, _ = self.seating_ready()
+        self.release(document)
+        self.replace(document)
+        DocumentImport.objects.bulk_create(
+            DocumentImport(kind="seating", title=f"Old {n}", author=self.owner, status="discarded")
+            for n in range(201)
+        )
+        client = Client()
+        client.force_login(self.owner)
+        with CaptureQueriesContext(connection) as asked:
+            listed = client.get("/api/documents?kind=seating").json()
+        self.assertEqual(len(listed), 202)
+        self.assertTrue(next(d for d in listed if d["id"] == str(document.pk))["replaced"])
+        self.assertLess(len(asked), 30)
+
+    def test_an_accepted_double_seat_does_not_cover_another_pair(self):
+        document, expected, _ = self.seating_ready()
+
+        def seat(roll, like):
+            place = {f: like[f] for f in ("room", "position")}
+            key = self.row_key(document, roll)
+            documents.edit_row(self.owner, document, key, place, "Sits there")
+            document.refresh_from_db()
+
+        def answered():
+            found = [i for i in documents.review(document)["issues"] if i["code"] == "duplicate_seat"]
+            return [bool(i["resolution"]) for i in found]
+
+        seat(expected[1]["roll"], expected[0])
+        self.settle(document)
+        self.assertTrue(all(answered()))
+        seat(expected[1]["roll"], {"room": "77", "position": "Bench 1"})
+        seat(expected[2]["roll"], expected[0])
+        self.assertIn(False, answered())
+
+    def test_students_in_no_batch_are_pointed_out_and_need_the_whole_college(self):
+        document, expected, users = self.seating_ready()
+        Membership.objects.filter(student__user=users[0]).update(ends=timezone.now())
+        found = next(i for i in documents.review(document)["issues"] if i["code"] == "no_batch")
+        self.assertEqual(found["level"], "warning")
+        self.assertIn(expected[0]["roll"], found["message"])
+        state = self.settle(document)
+        with self.assertRaisesMessage(PermissionDenied, "in no batch now"):
+            documents.publish(self.gauss_exam_publisher(), document, state["fingerprint"])
+        self.release(document)
 
     def test_an_exam_that_is_over_or_clashes_with_another_is_pointed_out(self):
         document, expected, users = self.seating_ready()
@@ -1411,6 +1687,112 @@ class CalendarSyncTests(DocumentFlowTests):
         publisher = Client()
         publisher.force_login(self.publisher)
         self.assertEqual(publisher.get("/api/calendar/status").status_code, 403)
+
+    def work(self):
+        for model in (CalendarEvent, CalendarShare):
+            model.objects.update(next_attempt=timezone.now())
+        call_command("process_calendar_jobs", limit=500, verbosity=0, stdout=io.StringIO())
+
+    def exams_of(self, email):
+        return [e for (calendar, _), e in self.google.events.items() if calendar == email]
+
+    def test_exams_follow_a_student_to_a_new_address(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        self.work()
+        user, old = users[0], users[0].email
+        PortalState.objects.update(student_domains=["example.edu"])
+        details = {"user_id": user.pk, "email": "right.person@example.edu", "reason": "Wrong address"}
+        grant = student_signin.issue(self.owner, details)
+        StudentRecovery.objects.filter(pk=grant.pk).update(redeemed_at=timezone.now())
+        who = {"sub": "991", "email": details["email"], "hd": "example.edu", "email_verified": True}
+        student_signin.bind(who, grant.pk)
+        self.work()
+        self.assertEqual((len(self.exams_of(old)), len(self.exams_of(details["email"]))), (0, 1))
+        documents.withdraw(self.owner, document, "The exam is cancelled")
+        self.work()
+        self.assertFalse(self.google.events)
+
+    def test_an_address_that_changes_while_its_exam_is_written_leaves_nothing_behind(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        CalendarEvent.objects.exclude(owner=users[0]).delete()
+        user, old = users[0], users[0].email
+        fake, changed = self.google, []
+
+        def google(request):
+            answer = fake(request)
+            if request.url.path.endswith("/events") and request.method == "POST" and not changed:
+                changed.append(1)
+                User.objects.filter(pk=user.pk).update(email="new@example.edu")
+                user.refresh_from_db()
+                google_calendar.address_changed(user, old)
+            return answer
+
+        google_calendar.transport = httpx.MockTransport(google)
+        self.work()
+        self.work()
+        self.assertTrue(changed)
+        self.assertEqual((len(self.exams_of(old)), len(self.exams_of("new@example.edu"))), (0, 1))
+
+    def test_an_account_that_is_off_gets_its_exams_when_it_is_back(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        change = {"student": users[0].student, "reason": "Left the college"}
+        academic.set_student_active(self.owner, {**change, "active": False})
+        self.work()
+        self.assertFalse(self.exams_of(users[0].email))
+        self.assertEqual(CalendarEvent.objects.filter(status="skipped").count(), 1)
+        academic.set_student_active(self.owner, {**change, "active": True})
+        self.work()
+        self.assertEqual(len(self.exams_of(users[0].email)), 1)
+
+    def test_a_plan_taken_down_while_sync_is_off_leaves_no_events(self):
+        document, _, _ = self.seating_ready()
+        self.release(document)
+        self.work()
+        self.assertEqual(len(self.google.events), 3)
+        with override_settings(GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=""):
+            documents.withdraw(self.owner, document, "The exam is cancelled")
+        self.work()
+        self.assertFalse(self.google.events)
+
+    def test_lost_answers_leave_no_second_calendar_and_no_reader(self):
+        prime = self.student("E25B070101", "Prime Student", "Gauss", "Prime")
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        self.release(document)
+        fake, lost = self.google, []
+
+        def google(request):
+            answer = fake(request)
+            if request.method == "POST" and request.url.path.endswith("/calendars") and not lost:
+                lost.append(1)
+                raise httpx.ReadTimeout("lost")
+            if request.method == "POST" and request.url.path.endswith("/calendarList"):
+                return httpx.Response(503, json={})
+            return answer
+
+        google_calendar.transport = httpx.MockTransport(google)
+        self.work()
+        self.work()
+        names = [c["summary"] for c in fake.calendars.values()]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(lost)
+        # Google let this student in, but the portal never heard that it was done.
+        self.assertIn(prime.email, {email for _, email in fake.acl})
+        Membership.objects.filter(student__user=prime).update(ends=timezone.now())
+        google_calendar.transport = httpx.MockTransport(fake)
+        self.work()
+        self.assertNotIn(prime.email, {email for _, email in fake.acl})
+
+    def test_batches_without_lab_groups_are_named(self):
+        document = self.timetable_ready()
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 2)))
+        self.release(document)
+        self.assertNotIn("Year 2 · Batch Gauss", google_calendar.status()["without_groups"])
+        LabGroup.objects.filter(batch=self.batches["Gauss"][0]).update(archived_at=timezone.now())
+        self.assertIn("Year 2 · Batch Gauss", google_calendar.status()["without_groups"])
 
     def test_calendar_sync_reports_itself_off_without_configuration(self):
         with override_settings(GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=""):

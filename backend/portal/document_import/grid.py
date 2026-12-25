@@ -534,10 +534,19 @@ def doubts(grid, result):
             f"Hidden parts of the file were not read: {', '.join(grid.hidden)}. If they belong to it, show them "
             "in the sheet and upload it again.",
         )
-    unsure = [cell.source() for cell in grid.cells if cell.unsure and cell.lines and grid.format == "xlsx"]
-    boxes = {(source["page"], *source["box"][:2]) for source in unsure}
-    rows = result["seats"] if "seats" in result else result["sessions"]
-    hit = [r["source"] for r in rows if (r["source"]["page"], *r["source"]["box"][:2]) in boxes]
+    unsure = {}
+    for cell in grid.cells:
+        if cell.unsure and cell.lines and grid.format == "xlsx":
+            unsure.setdefault(cell.page, []).append(cell)
+    hit = []
+    for row in result["seats"] if "seats" in result else result["sessions"]:
+        x0, top, _, bottom = row["source"]["box"]
+        # The value itself, or a label to the left of it that says which row it is in.
+        if any(
+            cell.x0 <= x0 and cell.top < bottom and cell.bottom > top
+            for cell in unsure.get(row["source"]["page"], [])
+        ):
+            hit.append(row["source"])
     if hit:
         what = "seats" if "seats" in result else "classes"
         add(
