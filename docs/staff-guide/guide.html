@@ -240,7 +240,7 @@
 <li>Press <b>Save</b>.</li>
 </ol>
 <p>If only that lab group had some classes, the window lists them. After you save, open <b>Class card</b>, choose the batch and press <b>Change timetable</b>. Campus marks those classes, and you choose who has them now.</p>
-<p>To remove the batch, press <b>Remove batch…</b> in the same window. It must be empty first, and this cannot be undone.</p>
+<p>To remove the batch, press <b>Remove batch…</b> in the same window. It must be empty first, and this cannot be undone. Deactivated students count too. They are at the end of the batch’s list, where you can move them or <a href="#moving">record that they left</a>.</p>
 </section>
 
 <section class="chapter" id="subjects">
@@ -1165,7 +1165,7 @@
 <tr><td><b>Repeat a year</b></td><td>The student does a year again.</td></tr>
 <tr><td><b>Put on leave</b></td><td>The student is away for a while and comes back.</td></tr>
 <tr><td><b>Defer</b></td><td>The student starts later.</td></tr>
-<tr><td><b>Record as withdrawn</b></td><td>The student has left the college.</td></tr>
+<tr><td><b>Record as withdrawn</b></td><td>The student has left the college. A move planned for later is cancelled too.</td></tr>
 <tr><td><b>Record as graduated</b></td><td>The student has finished.</td></tr>
 <tr><td><b>Return to study</b></td><td>The student comes back from leave.</td></tr>
 </table>
@@ -1176,7 +1176,7 @@
 <ol class="steps">
 <li>Open <b>Recent moves</b>.</li>
 <li>Press <b>Undo</b> beside the move and give a reason.</li>
-<li>Press <b>Undo move</b>. This is possible for 14 days after the move starts.</li>
+<li>Press <b>Undo move</b>. This is possible for 14 days after the move starts. Students whose old batch or lab group was removed stay where they are, and Campus names them.</li>
 </ol>
 <figure class="small">
 <img src="pictures/moving-recent.png" alt="Recent moves with a move and its undo">
@@ -1248,7 +1248,8 @@
 <img src="pictures/new-year-setup.png" alt="Step 1 with the dates and the batches of the new year">
 <figcaption>Batches keep their name when they move up. This year’s Curie in Year 1 is next year’s Curie in Year 2.</figcaption>
 </figure>
-<p>If Campus says that a subject cannot be copied, write it down. You add it by hand on the first day.</p>
+<p>If Campus says that a subject cannot be copied, write it down. You add it by hand on the first day. What the new year already has stays, and Campus lists it here.</p>
+<p>If your role has only <b>Manage roster</b>, you can prepare all steps. Somebody who also has <b>Manage academic setup</b> then confirms.</p>
 
 <h3 class="new-page">Step 2. Review students</h3>
 <ol class="steps">
@@ -1299,6 +1300,8 @@
 <tr><th>Campus says</th><th>What to do</th></tr>
 <tr><td><b>No academic period covers today.</b></td><td>Add this year under <b>College calendar</b>, or start the new one.</td></tr>
 <tr><td><b>The dates overlap another academic year.</b></td><td>Let the new year start after the last day of the old one.</td></tr>
+<tr><td>A year <b>is already confirmed.</b></td><td>Press <b>Undo year change</b> under <b>Batches</b> if you want to prepare it again.</td></tr>
+<tr><td><b>The set-up changed since you opened it.</b></td><td>A colleague saved it too. Reload the page and make your changes again.</td></tr>
 <tr><td><b>Use an allowed email domain for this account category.</b></td><td>Check the address. If it is right, <a href="#domains">allow its domain</a>.</td></tr>
 <tr><td><b>Use an approved student email domain.</b></td><td>The same, for a student in your sheet.</td></tr>
 <tr><td><b>Use Name, Email and Roll No. Optional columns are Batch, Lab group, Minor and Minor group.</b></td><td>Correct the names in the first row and delete the other columns from your sheet.</td></tr>
