@@ -1353,13 +1353,20 @@ const ACTION_LABELS: Record<string, string> = {
   "account.password.change": "Changed their password",
   "account.password.reset": "Reset their password",
   "academic.batch.areas": "Enabled publishing for a batch",
+  "academic.batch.labs": "Changed the lab groups of a batch",
   "academic.batch.create": "Added a batch",
   "academic.batch.update": "Changed a batch",
+  "academic.holiday.create": "Added a holiday",
+  "academic.holiday.change": "Changed a holiday",
+  "academic.holiday.remove": "Removed a holiday",
   "academic.offering.create": "Added a subject offering",
   "academic.period.create": "Added an academic period",
+  "academic.period.change": "Changed an academic period",
   "academic.subject.create": "Added a subject",
   "academic.year.create": "Added a study year",
   "announcement.topic.create": "Added a category",
+  "announcement.topic.change": "Changed a category",
+  "announcement.topic.delete": "Deleted a category",
   "announcement.topic.usage": "Changed where a category is used",
   "document.upload": "Uploaded a sheet",
   "document.type": "Started a timetable by hand",
@@ -1369,6 +1376,7 @@ const ACTION_LABELS: Record<string, string> = {
   "document.include": "Included a row again",
   "document.remove": "Removed a row",
   "document.resolve": "Settled a check",
+  "document.map": "Matched a name in a sheet",
   "document.publish": "Published a sheet",
   "document.discard": "Discarded a sheet",
   "document.withdraw": "Took down a sheet",
@@ -1393,10 +1401,16 @@ const ACTION_LABELS: Record<string, string> = {
   "poll.change": "Changed a poll",
   "poll.close": "Closed a poll early",
   "post.remind": "Sent reminders for a post",
+  "post.take_down": "Took down a post",
+  "post.put_back": "Put a post back",
   "recipient.exempt": "Excused a student from a post",
   "recipient.restore": "Stopped excusing a student from a post",
   "report.export": "Downloaded a report",
   "revision.create": "Saved a draft",
+  "revision.edit": "Changed a draft",
+  "revision.delete": "Deleted a draft",
+  "revision.file.add": "Added a file to a draft",
+  "revision.file.remove": "Removed a file from a draft",
   "revision.review": "Sent a draft for review",
   "revision.approve": "Approved a draft",
   "revision.publish": "Published an update",
@@ -1410,6 +1424,7 @@ const ACTION_LABELS: Record<string, string> = {
   "roster.year.confirm": "Confirmed a new year",
   "roster.year.discard": "Discarded a new year",
   "student.create": "Added a student",
+  "student.edit": "Corrected a student's details",
   "student.recovery.issued": "Sent a sign-in recovery link",
   "student.recovery.completed": "Recovered a student's sign-in",
   "student.recovery.cancelled": "Cancelled a sign-in recovery",
@@ -1450,16 +1465,19 @@ function ActivityTab({ data }: { data: RolesData }) {
   if (!log) return <p className="muted">Loading activity…</p>;
   const { rows, more } = log;
 
-  function summary(details: Record<string, unknown>) {
+  function summary(details: Record<string, unknown>, about: string) {
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const before = details.before as { capabilities?: string[] } | null;
     const after = details.after as { capabilities?: string[] } | null;
     const parts = [
+      about,
       text(details.role),
-      text(details.person) && `for ${text(details.person)}`,
+      !about && text(details.person) && `for ${text(details.person)}`,
       text(details.scope) && `in ${text(details.scope)}`,
       text(details.area) && `in ${text(details.area)}`,
       text(details.applies_to) && `for ${text(details.applies_to)}`,
+      details.active === true && "turned on",
+      details.active === false && "turned off",
     ].filter(Boolean);
     if (after?.capabilities) {
       const old = new Set(before?.capabilities ?? []);
@@ -1499,7 +1517,9 @@ function ActivityTab({ data }: { data: RolesData }) {
                     {ACTION_LABELS[row.action] ??
                       capital(row.action.replaceAll(".", " "))}
                   </div>
-                  <div className="muted small">{summary(row.details)}</div>
+                  <div className="muted small">
+                    {summary(row.details, row.about)}
+                  </div>
                 </td>
                 <td data-label="Reason" className="small">
                   {row.reason}

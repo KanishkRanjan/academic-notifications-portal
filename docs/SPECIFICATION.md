@@ -38,6 +38,8 @@ When a new version of a published post is published, staff choose whether studen
 
 Whoever may publish a post may take it down with a reason. It disappears from every list, page, file link, inbox, report and reminder, waiting emails stay unsent, and nobody is told. Staff find it at the end of the published list and can put it back; only messages that never went out are then sent. The notice of a seating plan is taken down only with its plan, and still shows every student their own seat after staff correct its words. Each of these actions is in the activity log.
 
+The activity log says who did what to which post, person or other thing, and why. It follows what its reader may see elsewhere: drafts and posts that are taken down are named only for staff who work with such posts, and students only for staff who manage students or see that student in the post's report. Voting in a poll is never in it.
+
 Staff who manage categories may add, rename and delete them. Posts keep a renamed category. Posts of a deleted category stay, without one. An approved policy keeps its approval in both cases.
 
 ## Overview

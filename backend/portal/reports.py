@@ -113,6 +113,10 @@ def batch_label(batch):
     return f"Year {batch.year.number} · {batch.name}{audiences.period_note(batch.period)}"
 
 
+def counted(count, word):
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
 def person_name(user):
     return user.get_full_name() or user.username
 

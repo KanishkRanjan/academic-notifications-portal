@@ -191,7 +191,8 @@ export const auditSchema = z.object({
       id: z.number(),
       actor: z.string(),
       action: z.string(),
-      target: z.string(),
+      /** The post, person or other thing it was done to, when this reader may see its name. */
+      about: z.string(),
       reason: z.string(),
       details: z.record(z.string(), z.unknown()),
       at: z.string(),

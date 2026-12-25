@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
-from . import access, audiences, publishing, reports
+from . import access, activity, audiences, publishing, reports
 from .models import Area, Category, Role, Scope, Overwrite, Outbox
 
 
@@ -333,18 +333,19 @@ def audit_log(actor, before=None):
     access.require_global(actor, "audit.read")
     from .models import Audit
 
-    found = Audit.objects.select_related("actor").order_by("-pk")
+    found = Audit.objects.select_related("actor__student").order_by("-pk")
     if before is not None:
         found = found.filter(pk__lt=before)
     found = list(found[: AUDIT_PAGE + 1])
+    names = activity.Names(actor, found[:AUDIT_PAGE])
     rows = [
         {
             "id": entry.pk,
-            "actor": (entry.actor.get_full_name() or entry.actor.username) if entry.actor else "System",
+            "actor": names.actor(entry),
             "action": entry.action,
-            "target": entry.target,
+            "about": names.about(entry),
             "reason": entry.reason,
-            "details": entry.details,
+            "details": names.details(entry),
             "at": entry.at.isoformat(),
         }
         for entry in found[:AUDIT_PAGE]
