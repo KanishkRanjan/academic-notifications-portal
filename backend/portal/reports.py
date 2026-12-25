@@ -48,7 +48,7 @@ from .models import (
     Submission,
     Upload,
 )
-from .roster import current_membership
+from .roster import current_membership, studying
 
 EVERYONE = None  # a scope with no batch limit
 ATTENTION_LIMIT = 10
@@ -442,6 +442,19 @@ def wants_email(revision, user_ids):
     return ids
 
 
+def wants_inbox(revision, recipients):
+    """Recipients who have the post in their inbox and have not turned such posts off since."""
+    found = [r for r in recipients if r.inbox]
+    if mandatory(revision):
+        return found
+    off = set(
+        Preference.objects.filter(
+            category=revision.item.area.category_id, inbox=False, user__in=[r.user_id for r in found]
+        ).values_list("user_id", flat=True)
+    )
+    return [r for r in found if r.user_id not in off]
+
+
 def _timeline(revision, recipients, now):
     """Opens since publication, by hour for the first two days and by day after that."""
     start = visible_from(revision).astimezone(zone())
@@ -541,6 +554,12 @@ def _recipient_rows(viewer, revision, state, action="reports"):
     emails, notices = (_sent(recipients, channel) for channel in Outbox.Channel)
     last = reminded(viewer, asks, recipients)
     by_email = wants_email(revision, [r.user_id for r in recipients])
+    by_inbox = {r.pk for r in wants_inbox(revision, recipients)}
+    here = set(
+        studying(now)
+        .filter(student__user__in=[r.user_id for r in recipients])
+        .values_list("student__user", flat=True)
+    )
     may_remind = viewer.scope(revision, "publish")
     rows = []
     for r in recipients:
@@ -551,7 +570,9 @@ def _recipient_rows(viewer, revision, state, action="reports"):
         if missing and state == "current":
             if not r.user.is_active:
                 blocked = "The account is not active"
-            elif not r.inbox and not (r.user_id in by_email and r.user.email):
+            elif r.user_id not in here:
+                blocked = "Is not studying at the moment"
+            elif r.pk not in by_inbox and not (r.user_id in by_email and r.user.email):
                 blocked = "Has turned off these notices"
             elif r.pk in last and local_day(last[r.pk]) == local_day(now):
                 blocked = "Already reminded today"

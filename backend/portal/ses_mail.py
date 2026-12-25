@@ -1,17 +1,26 @@
 """Email through Amazon SES, signed in like the file storage, so there is no mail password to keep.
 
 Turn it on with EMAIL_BACKEND=portal.ses_mail.EmailBackend. It never sends faster than the account
-may. When the account may not send now, because of its rate or its limit for a day, it raises
-Postponed: the emails stay queued and do not count as failed.
+may. When the account may not send now, because of its rate or its limit for a day, or when the service
+cannot be reached, it raises Postponed: the emails stay queued and do not count as failed.
 """
 
 import logging
+import smtplib
+import socket
 import time
 from functools import lru_cache
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ConnectionError as NoConnection
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    CredentialRetrievalError,
+    HTTPClientError,
+    NoCredentialsError,
+)
 from django.conf import settings
 from django.core.mail.backends.base import BaseEmailBackend
 
@@ -29,12 +38,23 @@ LATER = {
 }
 ASK_AGAIN = 3600  # seconds, because SES can raise or lower the rate
 AFTER_FAILURE = 60
+# Raised before a request leaves, so SES cannot have taken the email.
+UNREACHED = (NoConnection, CredentialRetrievalError, NoCredentialsError)
 _next = 0.0
 _rates = {}  # region: the rate, and until when it holds
 
 
 class Postponed(Exception):
-    """The account may not send more emails now. Try the same ones again later."""
+    """No more emails can be sent now, and this one was not. Try the same ones again later."""
+
+
+class Unanswered(Exception):
+    """SES did not answer, or had a problem of its own. It may have taken the email all the same."""
+
+
+# The same two cases with this backend and with Django's own for other mail servers.
+NOT_SENT = (Postponed, ConnectionRefusedError, socket.gaierror)
+NO_ANSWER = (Unanswered, ConnectionError, TimeoutError, smtplib.SMTPServerDisconnected)
 
 
 @lru_cache(maxsize=1)
@@ -91,8 +111,12 @@ class EmailBackend(BaseEmailBackend):
             except (BotoCoreError, ClientError) as error:
                 # Only the kind of error: its text can name the address.
                 logger.warning("SES did not take an email: %s", reason(error))
-                if isinstance(error, ClientError) and error.response["Error"]["Code"] in LATER:
-                    raise Postponed("The email service asks to wait.") from None
+                answer = error.response if isinstance(error, ClientError) else {}
+                if isinstance(error, UNREACHED) or answer.get("Error", {}).get("Code") in LATER:
+                    raise Postponed("The email service cannot send now.") from None
+                status = answer.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+                if isinstance(error, HTTPClientError) or status >= 500:
+                    raise Unanswered("The email service did not answer.") from None
                 if not self.fail_silently:
                     raise
         return sent

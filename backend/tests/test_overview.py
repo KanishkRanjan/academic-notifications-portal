@@ -18,6 +18,7 @@ from portal.models import (
     DocumentImport,
     FormVersion,
     Meeting,
+    Membership,
     Outbox,
     Participation,
     Recipient,
@@ -161,6 +162,11 @@ class StudentOverviewTests(OverviewData, TestCase):
         with patch("django.utils.timezone.now", return_value=moment):
             return overview.next_classes(self.people[name], moment)
 
+    def no_classes(self, day, covered, placed=True):
+        """What a phone keeps names its day, because it may be shown on a later one."""
+        found = {"date": None, "sessions": [], "covered": covered, "holiday": None}
+        return {**found, "today": day.isoformat(), "placed": placed}
+
     def test_classes_before_during_and_after_the_day(self):
         document = self.timetable(self.a)
         wednesday, far = MONDAY + timedelta(days=2), MONDAY + timedelta(days=9)
@@ -176,11 +182,12 @@ class StudentOverviewTests(OverviewData, TestCase):
         self.assertEqual((found["date"], len(found["sessions"])), (wednesday.isoformat(), 1))
         # The next class can be in a later week, and nothing is shown after the last one.
         self.assertEqual(self.classes_at(wednesday, "18:00")["date"], far.isoformat())
-        self.assertEqual(
-            self.classes_at(far, "18:00"), {"date": None, "sessions": [], "covered": True, "holiday": None}
-        )
-        other = self.classes_at(MONDAY, "07:00", "y1")
-        self.assertEqual(other, {"date": None, "sessions": [], "covered": False, "holiday": None})
+        self.assertEqual(self.classes_at(far, "18:00"), self.no_classes(far, covered=True))
+        self.assertEqual(self.classes_at(MONDAY, "07:00", "y1"), self.no_classes(MONDAY, covered=False))
+        # Somebody who finished has no batch that could get a timetable.
+        Membership.objects.filter(student__user=self.people["a1"]).update(status="graduate")
+        gone = self.no_classes(MONDAY, covered=False, placed=False)
+        self.assertEqual(self.classes_at(MONDAY, "07:00"), gone)
 
     def test_a_class_more_than_two_weeks_away_is_not_shown(self):
         document = self.timetable(self.a)

@@ -1,18 +1,21 @@
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+import threading
 import time
 import uuid
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections, connection, transaction
 from django.test import Client, TransactionTestCase, override_settings
-from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
+from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area, ContentItem
 from portal import (
     access,
     batches,
     documents,
     polls,
+    post_requests,
     publishing,
     roster,
     student_groups,
@@ -396,11 +399,7 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
 
     def test_nobody_waits_while_a_file_is_stored_or_read(self):
         """While a file is on its way, another connection can still take the lock of the portal."""
-        from unittest.mock import patch
-
         from django.core.files.uploadedfile import SimpleUploadedFile
-        from django.db import transaction
-        from django.utils import timezone
 
         from portal import files, forms, upload_storage
         from portal.models import FormVersion, PortalState, Upload
@@ -486,3 +485,62 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         )
         saved = Overwrite.objects.get(role=None, member=None, denies=denies)
         self.assertEqual((saved.area, saved.category), (area, None))
+
+    def asking(self, title):
+        actor = User.objects.get(username="publisher")
+        fields = {"kind": "general", "audience": ["college"], "body": "B", "summary": "S"}
+        revision = publishing.write_revision(
+            actor, {**fields, "title": title, "acknowledgement": True, "effective_at": timezone.now()}
+        )
+        return publishing.transition(actor, revision, "publish")
+
+    def test_nobody_waits_for_a_slow_mail_service(self):
+        """While an email is on its way, students confirm that post and others, and other emails go out."""
+        first, second = (self.asking(title) for title in ("First", "Second"))
+        Outbox.objects.all().delete()
+        rows = [Outbox.objects.create(recipient=r) for r in first.recipients.order_by("pk")[:2]]
+        self.assertEqual(len(rows), 2)
+        sending, answer = threading.Event(), threading.Event()
+
+        def slow(message, *args, **kwargs):
+            sending.set()
+            self.assertTrue(answer.wait(20))
+            return 1
+
+        def confirm(revision):
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '3s'")
+            recipient = revision.recipients.order_by("pk").first()
+            return post_requests.stamp(recipient.user, revision, "confirm").acknowledged_at
+
+        def deliver():
+            call_command("deliver_notifications", verbosity=0)
+
+        with patch("django.core.mail.EmailMessage.send", slow), ThreadPoolExecutor(max_workers=3) as pool:
+            try:
+                worker = pool.submit(self.worker, deliver)
+                self.assertTrue(sending.wait(20))
+                for revision in (first, second):
+                    self.assertTrue(pool.submit(self.worker, lambda r=revision: confirm(r)).result(10))
+                sending.clear()
+                another = pool.submit(self.worker, deliver)
+                # It takes the next email, not the one that is already on its way.
+                self.assertTrue(sending.wait(10))
+            finally:
+                answer.set()
+            worker.result(20)
+            another.result(20)
+        found = Outbox.objects.filter(pk__in=[row.pk for row in rows]).values_list("status", "attempts")
+        self.assertEqual(list(found), [("sent", 1)] * 2)
+
+    def test_mail_goes_out_while_a_student_answers(self):
+        """The post is locked by an answer for a moment. That is no reason to end the round."""
+        revision = self.asking("Answered")
+        Outbox.objects.all().delete()
+        Outbox.objects.create(recipient=revision.recipients.first())
+        with transaction.atomic():
+            ContentItem.objects.select_for_update().get(pk=revision.item_id)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = lambda: call_command("deliver_notifications", verbosity=0)  # noqa: E731
+                pool.submit(self.worker, work).result(20)
+        self.assertEqual(Outbox.objects.get().status, "sent")

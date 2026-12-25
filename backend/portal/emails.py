@@ -12,7 +12,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from . import documents, post_requests, reports
-from .models import Reminder
+from .models import Recipient, Reminder
 
 # What is left to do, and what a reminder says about it.
 STEPS = {
@@ -45,12 +45,24 @@ def opening(body):
     return textwrap.shorten(text, 240, placeholder="…")
 
 
-def line(revision):
+def _had(recipient, versions):
+    """Whether this person could already read one of these versions before theirs."""
+    revision = recipient.revision
+    return versions.filter(
+        state="published",
+        recipients__user=recipient.user_id,
+        number__lt=revision.number,
+        effective_at__lt=reports.visible_from(revision),
+    ).exists()
+
+
+def line(recipient):
     """One line about a post. Only an announcement has a summary; the others have a summary of changes."""
+    revision = recipient.revision
     summary = revision.summary.strip()
     if revision.item.kind == "general":
         return summary if summary and summary != revision.title.strip() else opening(revision.body)
-    if revision.item.revisions.filter(state="published", number__lt=revision.number).exists():
+    if _had(recipient, revision.item.revisions):
         return f"What changed: {summary}"
     return revision.description.strip() or opening(revision.body)
 
@@ -67,7 +79,7 @@ def todo(step):
 
 def _left(recipient, now):
     revision = recipient.revision
-    if not post_requests.asked(revision):
+    if recipient.exempt_reason or not post_requests.asked(revision):
         return []
     asks = post_requests.Asks([revision], now).load([recipient])
     return [step for step in asks.steps(recipient) if not step.done and not step.closed]
@@ -80,7 +92,8 @@ def _where(recipient, left):
         return [f"{todo(left[0])}:\n{url}"]
     if left:
         return ["\n".join(f"- {todo(step)}" for step in left), f"Open it in Campus:\n{url}"]
-    if due := post_requests.deadline(recipient.revision, recipient):
+    due = post_requests.deadline(recipient.revision, recipient)
+    if due and not recipient.exempt_reason:
         return [f"Deadline: {when(due)}", f"Read it in Campus:\n{url}"]
     return [f"Read it in Campus:\n{url}"]
 
@@ -91,7 +104,9 @@ def _document(recipient):
     document = revision.documents.first() if revision.item.kind in {"exam", "timetable"} else None
     if document is None:
         return None
-    changed = document.replaces_id is not None
+    changed = Recipient.objects.filter(
+        user=recipient.user_id, revision__documents__in=documents._earlier(document)
+    ).exists()
     if document.kind == "seating":
         seat = documents.seat_in(revision, recipient.user)
         if seat is None:
@@ -103,7 +118,7 @@ def _document(recipient):
             own = f"Room {seat.room}, {place.replace(' · ', ', ')}\n{when(seat.starts)} to {ends:%H:%M}"
         corrected = document.revisions.filter(item=revision.item, number__lt=revision.number).exists()
         if corrected:
-            news = [line(revision)]  # Staff changed the words of the notice, not the plan.
+            news = [line(recipient)]  # Staff changed the words of the notice, not the plan.
         else:
             news = ["The seating plan has changed."] if changed and seat else []
         return [*news, own, f"See your exams:\n{address('/examinations')}"]
@@ -135,7 +150,7 @@ def post(recipient):
         return _meeting(revision)
     parts = _document(recipient)
     if parts is None:
-        parts = [line(revision), *_where(recipient, _left(recipient, timezone.now()))]
+        parts = [line(recipient), *_where(recipient, _left(recipient, timezone.now()))]
     return revision.title, "\n\n".join(part for part in parts if part)
 
 

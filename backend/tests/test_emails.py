@@ -1,6 +1,8 @@
 """What each email says: one short line, what to do and until when, and one address."""
 
+import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core import mail
@@ -8,8 +10,16 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from portal import emails, onboarding, polls, publishing, reminders
-from portal.models import AccountMail, Outbox, Recipient, Reminder, StudentRecovery
+from portal import emails, meetings, onboarding, polls, publishing, reminders
+from portal.models import (
+    AccountMail,
+    DocumentImport,
+    Outbox,
+    Recipient,
+    Reminder,
+    Seat,
+    StudentRecovery,
+)
 
 from test_post_requests import RequestData
 
@@ -93,6 +103,72 @@ class EmailTests(RequestData, TestCase):
         self.assertTrue(self.body(first).startswith("Body."))
         again = self.policy(item=first.item, summary="Labs are included")
         self.assertTrue(self.body(again).startswith("What changed: Labs are included\n\n"))
+
+    def test_a_first_email_never_says_what_changed(self):
+        """Neither after a fix before the start, nor for a student who never had the version before."""
+        soon = self.now + timedelta(days=3)
+        planned = self.publish("Exam rules", days=-3, ack=False, kind="exam", body="Bring your card.")
+        fields = {"title": "Exam rules", "body": "Bring your ID card.", "summary": "Typing mistake"}
+        for quiet in (True, False):
+            fixed = publishing.new_version(
+                self.publisher,
+                {**fields, "effective_at": planned.effective_at, "deadline": None},
+                planned.item,
+            )
+            publishing.transition(self.publisher, fixed, "publish", tell=not quiet)
+            with patch("django.utils.timezone.now", return_value=soon + timedelta(hours=1)):
+                self.assertTrue(self.body(fixed).startswith("Bring your ID card.\n\n"), quiet)
+        live = self.publish("Live", ack=False, kind="exam")
+        Outbox.objects.filter(recipient__user=self.people["a2"]).delete()
+        Recipient.objects.filter(revision=live, user=self.people["a2"]).delete()
+        newer = publishing.new_version(
+            self.publisher, {**fields, "title": "Live", "effective_at": self.now, "deadline": None}, live.item
+        )
+        publishing.transition(self.publisher, newer, "publish")
+        self.assertTrue(self.body(newer).startswith("What changed: Typing mistake"))
+        self.assertTrue(self.body(newer, "a2").startswith("Bring your ID card."))
+
+    def test_an_excused_student_is_not_told_to_do_anything(self):
+        post = self.ask(ack=True, deadline=3)
+        self.set(post, "a1", exempt_reason="Ill")
+        self.assertEqual(self.body(post), "Synthetic\n\nRead it in Campus:\nLINK")
+
+    def test_nothing_goes_out_about_a_meeting_or_an_exam_that_is_over(self):
+        starts = timezone.now() + timedelta(hours=2)
+        meetings.create(
+            self.owner,
+            {
+                "title": "Mentor hour",
+                "starts": starts,
+                "audience": [f"batch:{self.a.pk}"],
+                "operation": uuid.uuid4(),
+                "mode": "link",
+                "join_uri": "https://meet.google.com/abc-defg-hij",
+            },
+        )
+        exam = self.publish("Seating plan", ack=False, kind="exam")
+        plan = DocumentImport.objects.create(
+            kind="seating", title="Midterm", author=self.owner, status="published"
+        )
+        plan.revisions.add(exam)
+        Seat.objects.create(
+            document=plan,
+            student=self.people["a1"].student,
+            room="1",
+            position="A1",
+            starts=starts,
+            ends=starts + timedelta(hours=3),
+        )
+        Outbox.objects.exclude(recipient__user=self.people["a1"]).delete()
+        Outbox.objects.exclude(recipient__revision__item__kind__in=["meeting", "exam"]).delete()
+        waiting = list(Outbox.objects.filter(recipient__revision__title__in=["Mentor hour", "Seating plan"]))
+        self.assertEqual(len(waiting), 2)
+        for hours, status in ((4, "sent"), (6, "skipped")):
+            Outbox.objects.update(status="queued")
+            with patch("django.utils.timezone.now", return_value=starts + timedelta(hours=hours - 2)):
+                call_command("deliver_notifications", verbosity=0)
+            found = Outbox.objects.filter(pk__in=[row.pk for row in waiting])
+            self.assertEqual(set(found.values_list("status", flat=True)), {status}, hours)
 
     def test_a_reminder_says_what_is_missing_or_the_note(self):
         due = emails.when(self.now + timedelta(days=3))

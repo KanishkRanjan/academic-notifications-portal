@@ -4525,9 +4525,6 @@ pre {
 .inbox-row.unread > i {
   background: var(--brand-500);
 }
-.inbox-older {
-  margin-top: 24px;
-}
 @container (min-width: 840px) {
   .inbox > section {
     display: grid;

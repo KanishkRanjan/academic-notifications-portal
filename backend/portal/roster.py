@@ -35,6 +35,15 @@ def current_membership(student, at):
     )
 
 
+def studying(at):
+    """The accounts of everybody who is a student of a batch at this moment, not away and not gone."""
+    return (
+        Membership.objects.filter(starts__lte=at, cancelled_at=None, status__in=STUDYING)
+        .filter(Q(ends__isnull=True) | Q(ends__gt=at))
+        .values("student__user")
+    )
+
+
 def prepare(actor, operation_id, moves, at, *, reason=""):
     require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
     if at < timezone.now() - timezone.timedelta(minutes=5):

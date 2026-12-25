@@ -425,8 +425,11 @@ export const homeSchema = z.object({
         date: z.string().nullable(),
         sessions: scheduleSchema.shape.classes.shape.sessions,
         covered: z.boolean(),
-        /** The name of today's holiday. */
+        /** The college day this was read on, and the name of its holiday. */
+        today: z.string(),
         holiday: z.string().nullable(),
+        /** Whether the student is in a batch now. */
+        placed: z.boolean(),
       }),
       seats: scheduleSchema.shape.seats,
       meetings: homeMeetings,

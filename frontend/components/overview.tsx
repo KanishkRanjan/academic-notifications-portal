@@ -21,7 +21,7 @@ import {
   workspacePath,
   workspaceTypes,
 } from "../lib/content-navigation";
-import { clockLabel, ZONE } from "../lib/documents";
+import { clockLabel, collegeDate, ZONE } from "../lib/documents";
 import {
   dueLabel,
   homeSchema,
@@ -41,8 +41,8 @@ type Navigate = (event: MouseEvent<HTMLAnchorElement>) => void;
 type Staff = NonNullable<Home["staff"]>;
 const SHOWN = 5;
 
-/** Loads what this person sees, and again whenever they come back to the page. */
-function useHome(signedIn: boolean) {
+/** Loads what this person sees, and again whenever they come back to the page or a new day begins. */
+function useHome(signedIn: boolean, day: string) {
   const [home, setHome] = useState<Home | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -70,7 +70,7 @@ function useHome(signedIn: boolean) {
       latest = -1;
       document.removeEventListener("visibilitychange", back);
     };
-  }, [signedIn, attempt]);
+  }, [signedIn, attempt, day]);
   return { home, error, retry: () => setAttempt((count) => count + 1) };
 }
 
@@ -126,7 +126,7 @@ export function Overview({
 }) {
   const now = useNow();
   const signedIn = !!user && !user.must_change_password;
-  const { home, error, retry } = useHome(signedIn);
+  const { home, error, retry } = useHome(signedIn, collegeDate(new Date(now)));
   const current = signedIn ? home : null;
   const title = user
     ? `${greeting(now)}, ${user.name.split(" ")[0]}`

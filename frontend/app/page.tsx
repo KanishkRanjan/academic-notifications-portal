@@ -437,6 +437,16 @@ export default function Portal() {
   }, [announcements, focusNotice, postId, view]);
 
   const userId = session?.user?.id;
+  /** Reads the inbox again. Returns what makes a late answer count for nothing. */
+  const readInbox = useCallback(() => {
+    let wanted = true;
+    void api("inbox", z.array(postSchema))
+      .then((rows) => wanted && setInbox(rows))
+      .catch(() => {});
+    return () => {
+      wanted = false;
+    };
+  }, []);
   const opened = useRef(false);
   useEffect(() => {
     if (loading) return;
@@ -445,11 +455,23 @@ export default function Portal() {
       opened.current = true;
       return;
     }
-    if (!["inbox", "overview"].includes(view) || !userId || postId) return;
-    void api("inbox", z.array(postSchema))
-      .then(setInbox)
-      .catch(() => {});
-  }, [view, userId, postId, loading]);
+    if (["inbox", "overview"].includes(view) && userId && !postId)
+      return readInbox();
+  }, [view, userId, postId, loading, readInbox]);
+  // Every page shows how much is unread, so coming back to the portal counts again.
+  useEffect(() => {
+    if (!userId || loading) return;
+    let stop = () => {};
+    const back = () => {
+      stop();
+      if (document.visibilityState === "visible") stop = readInbox();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [userId, loading, readInbox]);
   // Staff may have published, replaced or closed one since the portal opened.
   const pollId = view === "polls" ? routeId(params, "poll") : null;
   const answering =
@@ -556,7 +578,16 @@ export default function Portal() {
       go(address);
       // The page may be open already, with what it read before this was sent.
       setVisit((count) => count + 1);
-      void refresh().catch(() => {});
+      const id = routeId(new URL(address, location.href).searchParams, "post");
+      void refresh()
+        .catch(() => {})
+        .then(() => {
+          // The post may be open already, as it was before this was sent. Reading it last also
+          // marks it as read in the inbox that was just read.
+          const shown = new URLSearchParams(window.location.search);
+          if (id && routeId(shown, "post") === id && !shown.has("revision"))
+            void readPost(id, null);
+        });
     }),
   );
 

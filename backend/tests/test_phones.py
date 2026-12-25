@@ -19,6 +19,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from py_vapid import Vapid
+from urllib3.exceptions import MaxRetryError
 
 from portal import meetings, phones, reminders
 from portal.models import DeliveryAttempt, Outbox, Phone, Recipient
@@ -61,6 +62,8 @@ class Service:
 
     def __call__(self, session, url, **kwargs):
         self.calls.append((url, kwargs))
+        if isinstance(self.answers.get(url), Exception):
+            raise self.answers[url]
         answer = requests.Response()
         answer.status_code = self.answers.get(url, 201)
         if answer.status_code == 0:
@@ -165,6 +168,40 @@ class PhoneTests(ReportData, TestCase):
         self.assertEqual(
             {r.recipient.user for r in self.queued(required)}, {self.a1, self.a2, self.people["a4"]}
         )
+
+    def test_choices_made_before_a_planned_post_starts_count(self):
+        a3, category = self.people["a3"], self.publish("First").item.area.category_id
+        Outbox.objects.all().delete()
+        self.turn_on(self.a1)
+        self.post(a3, "preferences", {"category_id": category, "inbox": False, "email": False})
+        planned = self.publish("On Monday", days=-3)
+        required = self.publish("Required", days=-3, mandatory=True, mandatory_reason="Safety")
+        self.post(self.a1, "preferences", {"category_id": category, "inbox": False, "email": False})
+        self.turn_on(self.a2)
+        self.turn_on(a3)
+        self.post(a3, "preferences", {"category_id": category, "inbox": True, "email": True})
+        with patch("django.utils.timezone.now", return_value=self.now + timedelta(days=4)):
+            self.deliver()
+            sent = Outbox.objects.filter(status="sent")
+            for post, inbox in ((planned, False), (required, True)):
+                got = {
+                    (r.recipient.user_id, r.channel)
+                    for r in sent.filter(recipient__revision=post).select_related("recipient")
+                }
+                for user, wanted in ((self.a1, inbox), (self.a2, True), (a3, True)):
+                    channels = {channel for pk, channel in got if pk == user.pk}
+                    self.assertEqual(channels, {"email", "phone"} if wanted else set(), (post, user))
+                titles = [p["title"] for p in self.read(self.a1, "inbox")]
+                self.assertEqual(post.title in titles, inbox)
+
+    def test_turning_messages_off_stops_those_that_still_wait(self):
+        self.turn_on(self.a1)
+        post = self.publish()
+        choice = {"category_id": post.item.area.category_id, "inbox": True, "email": False}
+        self.post(self.a1, "preferences", choice)
+        self.deliver()
+        rows = Outbox.objects.filter(recipient__revision=post, recipient__user=self.a1)
+        self.assertEqual(dict(rows.values_list("channel", "status")), {"email": "skipped", "phone": "sent"})
 
     # --- what arrives ----------------------------------------------------------------------------
 
@@ -286,6 +323,24 @@ class PhoneTests(ReportData, TestCase):
         )
         self.assertNotIn("googleapis", kept)
         self.assertTrue(Phone.objects.exists())
+
+    def test_a_service_that_cannot_be_reached_uses_up_no_tries_and_is_asked_once(self):
+        google = [self.turn_on(self.people[n]) for n in ("a1", "a2")]
+        apple = self.turn_on(self.people["a3"], host="web.push.apple.com")
+        post = self.publish()
+        for browser in google:
+            gone = requests.ConnectionError(MaxRetryError(None, "/", "No route"))
+            self.service.answers[browser.endpoint] = gone
+        self.deliver()
+        self.assertCountEqual([url for url, _ in self.service.calls], [google[0].endpoint, apple.endpoint])
+        waiting = self.queued(post, status="queued")
+        self.assertEqual(set(waiting.values_list("attempts", flat=True)), {0})
+        self.assertEqual(waiting.count(), 2)
+        waiting.update(next_attempt=timezone.now())
+        self.service.answers.clear()
+        self.service.calls.clear()
+        self.deliver()
+        self.assertCountEqual([url for url, _ in self.service.calls], [b.endpoint for b in google])
 
     def test_without_keys_everything_is_off(self):
         browser = self.turn_on(self.a1)

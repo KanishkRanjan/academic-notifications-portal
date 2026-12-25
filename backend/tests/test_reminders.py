@@ -11,7 +11,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from portal import academic, emails, publishing, reminders, reports
-from portal.models import ContentItem, Outbox, Preference, Recipient, Reminder, Revision
+from portal.models import ContentItem, Membership, Outbox, Preference, Recipient, Reminder, Revision
 
 from test_reports import ReportData
 
@@ -129,6 +129,40 @@ class ReminderTests(ReportData, TestCase):
         self.assertEqual(self.run_daily(), 0)
         ContentItem.objects.filter(pk=old.item_id).update(withdrawn=True)
         self.remind(self.owner, new, self.ids(new, "a1"), status=400)
+
+    def test_students_who_are_away_or_gone_hear_nothing_until_they_are_back(self):
+        post = self.publish(days=8)
+        for name, status in (("a1", "withdraw"), ("a2", "graduate"), ("a3", "leave"), ("a4", "repeat")):
+            Membership.objects.filter(student__user=self.people[name]).update(status=status)
+        rows = self.read(self.owner, f"reports/posts/{post.item_id}")["recipients"]
+        blocked = {r["name"]: r["blocked"] for r in rows if not r["can_remind"]}
+        self.assertEqual(set(blocked), {"Syn A1", "Syn A2", "Syn A3"})
+        self.assertEqual(set(blocked.values()), {"Is not studying at the moment"})
+        self.remind(self.owner, post, self.ids(post, "a1", "a2", "a3"), status=400)
+        self.assertEqual(self.run_daily(), 7)
+        # Whoever leaves before a waiting reminder goes out does not get it either.
+        recipient = Recipient.objects.get(revision=post, user=self.people["a5"])
+        with self.at():
+            self.assertTrue(reminders.still_needed(recipient, self.now))
+            Membership.objects.filter(student__user=recipient.user).update(ends=self.now)
+            self.assertFalse(reminders.still_needed(recipient, self.now))
+        Membership.objects.filter(student__user=self.people["a3"]).update(status="active")
+        self.assertEqual(self.run_daily(1), 1)
+
+    def test_turning_a_category_off_stops_its_reminders_except_for_mandatory_posts(self):
+        post = self.publish(days=8)
+        required = self.publish("Required", days=8, mandatory=True, mandatory_reason="Safety")
+        me = self.people["a1"]
+        choice = {"category_id": post.item.area.category_id, "inbox": False, "email": False}
+        self.client_for(me).post("/api/preferences", choice, content_type="application/json")
+        rows = self.read(self.owner, f"reports/posts/{post.item_id}")["recipients"]
+        self.assertEqual(
+            [r["blocked"] for r in rows if r["user_id"] == me.pk], ["Has turned off these notices"]
+        )
+        refused = self.remind(self.owner, post, self.ids(post, "a1"), status=400)
+        self.assertIn("turned off these notices", refused["detail"][0])
+        self.run_daily()
+        self.assertEqual([r.revision for r in Reminder.objects.filter(recipients__user=me)], [required])
 
     def test_deadline_reminders_go_out_the_day_before_and_once_after(self):
         post = self.publish(days=5, deadline=3)
