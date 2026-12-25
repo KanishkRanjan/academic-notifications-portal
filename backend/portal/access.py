@@ -297,13 +297,18 @@ def contains(outer, inner, placement=offering_placement):
     )
 
 
-def active_assignments(user, now=None):
-    now = now or timezone.now()
+def held_assignments(user, now=None):
+    """The roles somebody has, with those that start later."""
     return (
-        Assignment.objects.filter(user=user, starts__lte=now, revoked_at=None)
-        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
+        Assignment.objects.filter(user=user, revoked_at=None)
+        .filter(Q(ends__isnull=True) | Q(ends__gt=now or timezone.now()))
         .select_related("role", "scope__batch")
     )
+
+
+def active_assignments(user, now=None):
+    now = now or timezone.now()
+    return held_assignments(user, now).filter(starts__lte=now)
 
 
 def management_google_required(user):
@@ -559,11 +564,7 @@ class Delegation:
         self.actor = actor
         self.resolver = Resolver(actor)
         # With the roles that start later: editing one of those would extend the actor's own authority.
-        self.own_roles = set(
-            Assignment.objects.filter(user=actor, revoked_at=None)
-            .filter(Q(ends__isnull=True) | Q(ends__gt=self.resolver.now))
-            .values_list("role_id", flat=True)
-        )
+        self.own_roles = set(held_assignments(actor, self.resolver.now).values_list("role_id", flat=True))
         self.areas = list(Area.objects.select_related("scope__batch"))
         self._area_permissions = None
         self._scope_permissions = {}
@@ -766,7 +767,7 @@ def require_management_target(actor, target, scope):
     if is_owner(actor):
         return
     own_rank = Delegation(actor).own_rank(scope)
-    theirs = list(active_assignments(target))
+    theirs = list(held_assignments(target))
     if is_owner(target) or is_administrator(theirs) or any(a.role.rank >= own_rank for a in theirs):
         raise PermissionDenied("Cannot manage an account with higher or equal authority.")
 

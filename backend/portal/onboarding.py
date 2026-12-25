@@ -13,6 +13,7 @@ from .academic_api import StrictInput
 from .models import (
     AccountMail,
     AccountSecurity,
+    PortalState,
     Scope,
     Student,
 )
@@ -159,7 +160,7 @@ def staff_status(actor, data):
         raise PermissionDenied("The owner and your own account are protected.")
     if (
         not access.resolve(actor, scope=Scope.objects.get(pk=1))["bypass"]
-        and access.active_assignments(user).exists()
+        and access.held_assignments(user).exists()
     ):
         raise PermissionDenied("A college-wide administrator must manage an account with responsibilities.")
     user.is_active = data["active"]
@@ -171,6 +172,10 @@ def staff_status(actor, data):
 
 def overview(actor):
     require(actor)
+    owners = set(PortalState.objects.values_list("owner_id", flat=True))
+    unfinished = set(
+        AccountSecurity.objects.filter(must_change_password=True).values_list("user_id", flat=True)
+    )
     return {
         "staff": [
             {
@@ -179,7 +184,7 @@ def overview(actor):
                 "username": u.username,
                 "email": u.email,
                 "active": u.is_active,
-                "protected": u.pk == actor.pk or access.is_owner(u),
+                "protected": u.pk == actor.pk or u.pk in owners,
             }
             for u in User.objects.filter(student=None).order_by("username")
         ],
@@ -193,8 +198,7 @@ def overview(actor):
                 "status": m.status,
                 "attempts": m.attempts,
                 "error": m.error,
-                "pending": m.user.is_active
-                and AccountSecurity.objects.filter(user=m.user, must_change_password=True).exists(),
+                "pending": m.user.is_active and m.user_id in unfinished,
             }
             for m in AccountMail.objects.filter(purpose="invite").select_related("user").order_by("-created")
         ],

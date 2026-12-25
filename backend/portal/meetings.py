@@ -7,6 +7,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Count
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -575,63 +576,75 @@ def report(user, conference):
     }
 
 
+STAFF = {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"}
+JOBS_SHOWN = 10
+
+
 def listing(user):
-    rows = []
-    for meeting in Meeting.objects.select_related("area__scope", "area__category", "organizer"):
-        perms = set(access.resolve(user, meeting.area)["permissions"])
-        if (
-            not member(user, meeting)
-            and not perms & {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"}
-            and user.pk != meeting.organizer_id
+    """The meetings this person was invited to, organizes or looks after, with a fixed number of queries."""
+    resolver, permissions, rows = access.Resolver(user), {}, []
+    invited = set(user.meeting_audience.values_list("pk", flat=True))
+    for meeting in Meeting.objects.select_related("area__scope__batch", "area__scope__offering").order_by(
+        "pk"
+    ):
+        if meeting.area_id not in permissions:
+            permissions[meeting.area_id] = set(resolver.resolve(meeting.area)["permissions"])
+        perms = permissions[meeting.area_id]
+        staff = bool(perms & STAFF) or user.pk == meeting.organizer_id
+        if staff or (meeting.pk in invited if meeting.audience_snapshotted else member(user, meeting)):
+            rows.append((meeting, perms, staff))
+    managed = [meeting.pk for meeting, _, staff in rows if staff]
+    conferences, jobs, sizes = {}, {}, {}
+    if managed:
+        for row in (
+            Conference.objects.filter(meeting__in=managed)
+            .order_by("pk")
+            .values("meeting_id", "id", "resource", "status", "starts", "ends", "imported_at")
         ):
-            continue
-        staff = (
-            bool(perms & {"meeting.manage", "meeting.attendance.import", "meeting.attendance.read"})
-            or user.pk == meeting.organizer_id
+            conferences.setdefault(row.pop("meeting_id"), []).append(row)
+        for row in (
+            MeetJob.objects.filter(meeting__in=managed)
+            .order_by("-next_attempt")
+            .values("meeting_id", "id", "kind", "status", "attempts", "error")
+        ):
+            jobs.setdefault(row.pop("meeting_id"), []).append(row)
+        sizes = dict(
+            Meeting.audience.through.objects.filter(meeting__in=managed, user__is_active=True)
+            .values_list("meeting_id")
+            .annotate(Count("pk"))
         )
-        changes = not meeting.cancelled_at and not over(meeting) and may_change(user, meeting, perms)
-        rows.append(
-            {
-                "id": meeting.pk,
-                "title": meeting.title,
-                "starts": meeting.starts.isoformat(),
-                "status": meeting.status,
-                "area_id": meeting.area_id,
-                "audience": meeting.audience_label,
-                "joinable": bool(meeting.join_uri) and not meeting.cancelled_at,
-                "cancelled": bool(meeting.cancelled_at),
-                "cancel_reason": meeting.cancel_reason,
-                # What staff need to change it: how many people get a message, and the link they typed.
-                "change": {
-                    "invited": meeting.audience.filter(is_active=True).count(),
-                    "join_uri": meeting.join_uri
-                    if meeting.creation_mode == "link" and not meeting.space
-                    else None,
-                }
-                if changes
-                else None,
-                "can_import": "meeting.attendance.import" in perms
-                and bool(meeting.space)
-                and not meeting.cancelled_at
-                and google.configured(),
-                "can_read": "meeting.attendance.read" in perms,
-                "can_associate": "meeting.manage" in perms
-                and not meeting.space
-                and not meeting.cancelled_at
-                and google.configured(),
-                "error": meeting.error if staff else "",
-                "conferences": list(
-                    meeting.conference_set.values("id", "resource", "status", "starts", "ends", "imported_at")
-                )
-                if staff
-                else [],
-                "jobs": list(
-                    meeting.meetjob_set.order_by("-next_attempt").values(
-                        "id", "kind", "status", "attempts", "error"
-                    )[:10]
-                )
-                if staff
-                else [],
-            }
-        )
-    return rows
+    return [_listed(user, meeting, perms, staff, conferences, jobs, sizes) for meeting, perms, staff in rows]
+
+
+def _listed(user, meeting, perms, staff, conferences, jobs, sizes):
+    changes = not meeting.cancelled_at and not over(meeting) and may_change(user, meeting, perms)
+    return {
+        "id": meeting.pk,
+        "title": meeting.title,
+        "starts": meeting.starts.isoformat(),
+        "status": meeting.status,
+        "area_id": meeting.area_id,
+        "audience": meeting.audience_label,
+        "joinable": bool(meeting.join_uri) and not meeting.cancelled_at,
+        "cancelled": bool(meeting.cancelled_at),
+        "cancel_reason": meeting.cancel_reason,
+        # What staff need to change it: how many people get a message, and the link they typed.
+        "change": {
+            "invited": sizes.get(meeting.pk, 0),
+            "join_uri": meeting.join_uri if meeting.creation_mode == "link" and not meeting.space else None,
+        }
+        if changes
+        else None,
+        "can_import": "meeting.attendance.import" in perms
+        and bool(meeting.space)
+        and not meeting.cancelled_at
+        and google.configured(),
+        "can_read": "meeting.attendance.read" in perms,
+        "can_associate": "meeting.manage" in perms
+        and not meeting.space
+        and not meeting.cancelled_at
+        and google.configured(),
+        "error": meeting.error if staff else "",
+        "conferences": conferences.get(meeting.pk, []) if staff else [],
+        "jobs": jobs.get(meeting.pk, [])[:JOBS_SHOWN] if staff else [],
+    }

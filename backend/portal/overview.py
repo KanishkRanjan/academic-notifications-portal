@@ -280,14 +280,7 @@ def failed_emails(viewer, allowed):
     """One line for every email that failed and that this person may send again."""
     if not allowed:
         return []
-    rows = [
-        {"id": row.pk, "reason": row.reason}
-        for row in Outbox.objects.filter(status="failed", channel=Outbox.Channel.EMAIL).select_related(
-            *(f"recipient__revision__{field}" for field in reports.REPORT_FIELDS)
-        )
-        if viewer.resolver.allows("notification.retry", row.recipient.revision.item.area)
-    ]
-    count = len(reports.visible_deliveries(viewer.user, rows))
+    count = reports.visible_deliveries(viewer).filter(status="failed", channel=Outbox.Channel.EMAIL).count()
     if not count:
         return []
     return [

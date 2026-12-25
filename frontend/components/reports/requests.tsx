@@ -7,7 +7,8 @@ import {
   type RecipientRow,
   type RequestKind,
 } from "../../lib/reports";
-import { ShareBar, StudentName, usePage } from "./shared";
+import { ShareBar, StudentName } from "./shared";
+import { usePage } from "../interaction";
 
 /** What the post asks for, how many did each thing, and what they replied. */
 export function Requests({ data }: { data: PostReport }) {

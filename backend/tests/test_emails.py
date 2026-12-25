@@ -149,6 +149,13 @@ class EmailTests(RequestData, TestCase):
         row.recovery = StudentRecovery(expires=self.now + timedelta(minutes=30))
         self.assertIn(f"until {emails.when(row.recovery.expires)}.", emails.account(row, "LINK")[1])
 
+    def test_a_line_break_in_a_title_does_not_stop_the_email(self):
+        post = self.publish("Fees\nBcc: other@example.edu")
+        Outbox.objects.filter(recipient__user=self.people["a1"]).update(next_attempt=self.now)
+        call_command("deliver_notifications", verbosity=0)
+        sent = [m for m in mail.outbox if m.to == [self.people["a1"].email]]
+        self.assertEqual([m.subject for m in sent], ["Fees Bcc: other@example.edu"], post.pk)
+
     def test_what_is_delivered_is_plain_text_with_one_address(self):
         self.ask(question="Stay?", deadline=3)
         call_command("deliver_notifications", verbosity=0)

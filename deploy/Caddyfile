@@ -11,6 +11,7 @@
 import Caddyfile.rules
 https://{$PORTAL_HOST:localhost}:8443 {
     tls internal
+    encode zstd gzip
     import limits
     import page-rules
     handle /static/* {

@@ -25,9 +25,9 @@ import {
   StudentName,
   matches,
   useFilters,
-  usePage,
   useReport,
 } from "./shared";
+import { usePage } from "../interaction";
 
 export function Students({ canExport }: { canExport: boolean }) {
   const { params } = usePortalLocation();

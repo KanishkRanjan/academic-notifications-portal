@@ -276,6 +276,7 @@ class EveryAddressTests(Seeded):
             ("POST", f"meetings/{meeting}/jobs", {"operation": new, "kind": "discover"}, NOBODY),
             ("GET", f"conferences/{self.conference.pk}/attendance", {}, NOBODY),
             ("GET", "management", {}, NOBODY),
+            ("GET", "management/deliveries", {}, NOBODY),
             ("GET", "management/areas?scope=1&section=General", {}, NOBODY),
             ("POST", "notification-rules", {"category_id": category, "rule": "forced", **WHY}, NOBODY),
             ("POST", "area-sync", {**section, "area_id": area.pk, "synced": True, **WHY}, NOBODY),

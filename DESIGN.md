@@ -99,6 +99,7 @@ A page title is the page's name in the menu, and the overview greets the person 
 - Words never split inside a button, tab, badge or table heading. Use `overflow-wrap: anywhere` only for text that people or files supply, such as names, links and addresses.
 - What staff can correct has one plain button in the box beside the page, such as **Change meeting**. What cannot be undone is a red text link below the details, and its window asks for a reason or says what is lost. On a phone both follow the text.
 - One main (blue) button per section. In a row of cards, one per card.
+- A list that grows with the college shows 50 rows, then **Show 50 more of 763**. Search and filters look through all of them, and going back returns to the same place. Use `usePage` in `components/interaction.tsx`.
 - In a list, what a row is stands on the left and its buttons on the far right. The buttons go below only when the name has too little room.
 - A result such as "14 students" goes in the summary above a button, not beside the button.
 - A setting that cannot be changed is shown ticked and disabled, with the reason beside it.

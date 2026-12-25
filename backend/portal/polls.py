@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import Counter
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -91,22 +92,37 @@ def vote(user, poll, choice, seen=None):
 
 
 def aggregate(poll):
-    """The result, or only the number of votes.
+    return Tally([poll]).result(poll)
 
-    An open anonymous poll shows no result to anybody: whoever reads it before and after one person
-    voted would see what that person chose. A closed poll stays closed, so its result never moves.
-    """
-    count = Participation.objects.filter(poll=poll).count()
-    if poll.mode == "anonymous" and (count < poll.threshold or poll.deadline > timezone.now()):
-        return {"total": count, "suppressed": True, "counts": []}
-    query = (
-        AnonymousAnswer.objects.filter(poll=poll)
-        if poll.mode == "anonymous"
-        else IdentifiedAnswer.objects.filter(participation__poll=poll)
-    )
-    values = dict(query.values("choice").annotate(n=Count("pk")).values_list("choice", "n"))
-    return {
-        "total": count,
-        "suppressed": False,
-        "counts": [values.get(i, 0) for i in range(len(poll.options))],
-    }
+
+class Tally:
+    """The votes of these polls, counted with a fixed number of queries."""
+
+    def __init__(self, polls):
+        self.votes, self.choices = Counter(), {}
+        for pk, n in _count(Participation.objects.filter(poll__in=polls), "poll_id"):
+            self.votes[pk] = n
+        for answers, field in ((AnonymousAnswer, "poll"), (IdentifiedAnswer, "participation__poll")):
+            for pk, choice, n in _count(answers.objects.filter(**{f"{field}__in": polls}), field, "choice"):
+                self.choices.setdefault((answers, pk), {})[choice] = n
+
+    def result(self, poll):
+        """The result, or only the number of votes.
+
+        An open anonymous poll shows no result to anybody: whoever reads it before and after one person
+        voted would see what that person chose. A closed poll stays closed, so its result never moves.
+        """
+        count = self.votes[poll.pk]
+        if poll.mode == "anonymous" and (count < poll.threshold or poll.deadline > timezone.now()):
+            return {"total": count, "suppressed": True, "counts": []}
+        answers = AnonymousAnswer if poll.mode == "anonymous" else IdentifiedAnswer
+        values = self.choices.get((answers, poll.pk), {})
+        return {
+            "total": count,
+            "suppressed": False,
+            "counts": [values.get(i, 0) for i in range(len(poll.options))],
+        }
+
+
+def _count(rows, *fields):
+    return rows.order_by().values_list(*fields).annotate(Count("pk"))

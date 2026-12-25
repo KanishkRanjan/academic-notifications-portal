@@ -34,27 +34,6 @@ def overview(actor):
     )
     area_permissions = {pk: set(r["permissions"]) for pk, r in access.resolve_areas(actor, all_areas).items()}
     areas = [a for a in all_areas if "overwrites.manage" in area_permissions[a.pk]]
-    deliveries = []
-    for row in Outbox.objects.select_related("recipient__user", "recipient__revision__item__area").order_by(
-        "-pk"
-    ):
-        if "notification.retry" not in area_permissions[row.recipient.revision.item.area_id]:
-            continue
-        deliveries.append(
-            {
-                "id": row.pk,
-                "recipient": row.recipient.user.get_full_name() or row.recipient.user.username,
-                "username": row.recipient.user.username,
-                "title": row.recipient.revision.title,
-                "version": row.recipient.revision.number,
-                "channel": row.channel,
-                "status": row.status,
-                "attempts": row.attempts,
-                "error": row.error,
-                "next_attempt": row.next_attempt.isoformat(),
-                "reason": row.reason,
-            }
-        )
     rules = "notification.rules.manage" in global_permissions
     if not (
         rules
@@ -77,7 +56,50 @@ def overview(actor):
         if rules
         else [],
         "scope_tree": audiences.scope_tree(sections_by_scope(areas)),
-        "deliveries": deliveries,
+    }
+
+
+DELIVERIES = 100  # on one page of the list
+DELIVERY_STATES = {"failed", "retry", "queued", "sent", "skipped"}
+
+
+def deliveries(actor, status="", before=""):
+    """Emails and phone notifications this person may send again, newest first, one page at a time."""
+    viewer = reports.Viewer(actor)
+    if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
+        raise PermissionDenied("Missing permission: notification.retry.")
+    found = reports.visible_deliveries(viewer)
+    if status:
+        if status not in DELIVERY_STATES:
+            raise ValidationError("Choose a delivery status from the list.")
+        found = found.filter(status=status)
+    if before:
+        if not before.isdecimal():
+            raise ValidationError("Use a numeric record ID.")
+        found = found.filter(pk__lt=int(before))
+    rows = list(
+        found.select_related("recipient__user", "recipient__revision")
+        .defer("recipient__revision__body")
+        .order_by("-pk")[: DELIVERIES + 1]
+    )
+    return {
+        "rows": [
+            {
+                "id": row.pk,
+                "recipient": row.recipient.user.get_full_name() or row.recipient.user.username,
+                "username": row.recipient.user.username,
+                "title": row.recipient.revision.title,
+                "version": row.recipient.revision.number,
+                "channel": row.channel,
+                "status": row.status,
+                "attempts": row.attempts,
+                "error": row.error,
+                "next_attempt": row.next_attempt.isoformat(),
+                "reason": row.reason,
+            }
+            for row in rows[:DELIVERIES]
+        ],
+        "more": len(rows) > DELIVERIES,
     }
 
 

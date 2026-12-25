@@ -476,7 +476,7 @@ def set_student_active(actor, data):
         raise PermissionDenied("You cannot deactivate your own account.")
     if (
         not access.resolve(actor, scope=Scope.objects.get(pk=1))["bypass"]
-        and access.active_assignments(student.user).exists()
+        and access.held_assignments(student.user).exists()
     ):
         raise PermissionDenied(
             "A college-wide administrator must manage an account with delegated responsibilities."

@@ -23,9 +23,9 @@ import {
   Stat,
   StudentName,
   matches,
-  usePage,
   useReport,
 } from "./shared";
+import { usePage } from "../interaction";
 
 export function FormsAndPolls() {
   const { params } = usePortalLocation();
@@ -56,6 +56,7 @@ function FormList() {
       detail: p.mode === "anonymous" ? "Anonymous poll" : "Poll",
     })),
   ];
+  const page = usePage(rows);
   return (
     <section aria-label="Forms and polls">
       <Loading report={report}>
@@ -76,7 +77,7 @@ function FormList() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {page.rows.map((r) => (
                   <tr key={r.type + r.id}>
                     <td>
                       <button
@@ -115,6 +116,7 @@ function FormList() {
         ) : (
           <p className="empty">No published forms or polls yet.</p>
         )}
+        {page.more}
       </Loading>
     </section>
   );

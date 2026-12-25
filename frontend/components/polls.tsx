@@ -22,7 +22,7 @@ import { plural } from "../lib/reports";
 import { dayName, Due } from "./announcements";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
-import { FormDialog, PageHeading } from "./interaction";
+import { FormDialog, PageHeading, usePage } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const TILE = "#f0e6ff";
@@ -86,11 +86,12 @@ function Rows({
   state: (poll: Poll) => ReactNode;
   action?: string;
 }) {
+  const page = usePage(polls, title);
   if (!polls.length) return null;
   return (
     <section>
       <h2>{title}</h2>
-      {polls.map((poll) => (
+      {page.rows.map((poll) => (
         <PlainRow
           key={poll.id}
           title={poll.title}
@@ -101,6 +102,7 @@ function Rows({
           open={() => openItem(hrefOf(poll))}
         />
       ))}
+      {page.more}
     </section>
   );
 }

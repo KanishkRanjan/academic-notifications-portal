@@ -4,6 +4,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useMemo,
   useState,
   useRef,
   type MouseEvent,
@@ -172,7 +173,18 @@ export default function Portal() {
   useOfflinePages();
   const [session, setSession] = useState<Session | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
-  const [announcements, setAnnouncements] = useState<Post[]>([]);
+  const [notices, setNotices] = useState<Post[]>([]);
+  // Announcements, with the notices about other posts among them, newest first.
+  const announcements = useMemo(() => {
+    const general = posts.filter((post) => post.kind === "general");
+    const listed = new Set(general.map((post) => post.revision_id));
+    return [
+      ...general,
+      ...notices.filter((post) => !listed.has(post.revision_id)),
+    ].sort((a, b) =>
+      (b.published_at ?? "").localeCompare(a.published_at ?? ""),
+    );
+  }, [posts, notices]);
   const [readingTree, setReadingTree] = useState<ReadingNode[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
   const [forms, setForms] = useState<PortalForm[]>([]);
@@ -240,7 +252,17 @@ export default function Portal() {
   const refresh = useCallback(async () => {
     const current = await loadSession();
     setSession(current);
-    const [currentPosts, notices, audienceTree] = await Promise.all([
+    const signedIn = current.user && !current.user.must_change_password;
+    const mine = signedIn
+      ? Promise.all([
+          api("inbox", z.array(postSchema)),
+          api("forms", z.array(formSchema)),
+          api("polls", z.array(pollSchema)),
+        ])
+      : null;
+    // Read below. Until then a failure here must not count as one that nobody handles.
+    mine?.catch(() => {});
+    const [currentPosts, currentNotices, audienceTree] = await Promise.all([
       api("public/posts", z.array(postSchema)),
       api("public/announcements", z.array(postSchema)),
       // Only the audience filter needs this, so updates still load without it.
@@ -248,14 +270,10 @@ export default function Portal() {
     ]);
     setPosts(currentPosts);
     setReadingTree(audienceTree);
-    setAnnouncements(notices);
+    setNotices(currentNotices);
     setLoaded(true);
-    if (current.user && !current.user.must_change_password) {
-      const [i, f, p] = await Promise.all([
-        api("inbox", z.array(postSchema)),
-        api("forms", z.array(formSchema)),
-        api("polls", z.array(pollSchema)),
-      ]).catch((e: unknown) => {
+    if (mine) {
+      const [i, f, p] = await mine.catch((e: unknown) => {
         setPersonal((state) => (state === "ready" ? state : "failed"));
         throw e;
       });
@@ -263,7 +281,7 @@ export default function Portal() {
       setForms(f);
       setPolls(p);
       setPersonal("ready");
-      if (current.user.category === "student")
+      if (current.user?.category === "student")
         void keepReady([
           "overview",
           "my-schedule",
@@ -419,9 +437,15 @@ export default function Portal() {
   }, [announcements, focusNotice, postId, view]);
 
   const userId = session?.user?.id;
+  const opened = useRef(false);
   useEffect(() => {
-    if (!["inbox", "overview"].includes(view) || !userId || postId || loading)
+    if (loading) return;
+    // The portal read the inbox a moment ago, when it opened.
+    if (!opened.current) {
+      opened.current = true;
       return;
+    }
+    if (!["inbox", "overview"].includes(view) || !userId || postId) return;
     void api("inbox", z.array(postSchema))
       .then(setInbox)
       .catch(() => {});
@@ -547,8 +571,12 @@ export default function Portal() {
     (topic) => topic.usage !== "announcements",
   );
   // The inbox knows what this student still has to do, and by when.
+  const received = useMemo(
+    () => new Map(inbox.map((post) => [post.revision_id, post])),
+    [inbox],
+  );
   const withTodo = (post: Post) => {
-    const mine = inbox.find((p) => p.revision_id === post.revision_id);
+    const mine = received.get(post.revision_id);
     return mine ? { ...post, todo: mine.todo, due: mine.due } : post;
   };
   const byDay = view !== "forms" && listsByDay(view);
@@ -1130,6 +1158,7 @@ export default function Portal() {
                     byDay={groupByPostedDay}
                     posted={(post) => post.published_at ?? post.effective_at}
                     nothing="updates"
+                    linked={(post) => post.revision_id === focusNotice}
                     row={(post) => (
                       <AnnouncementRow
                         post={post}

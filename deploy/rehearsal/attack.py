@@ -49,6 +49,14 @@ def slow_sender(path, size=60_000, cookie=""):
     return secure
 
 
+def refused(body, headers, *statuses):
+    """The portal answers without reading the message, and hangs up. A gateway that is still passing it
+    on then says 502 now and then, so the portal also has to be there for the next visitor."""
+    status = ask("POST", "/api/login", body, headers)[0].status
+    assert status in {*statuses, 502}, status
+    assert ask("GET", "/api/session")[0].status == 200
+
+
 # What a page may do, and a stricter rule for files that somebody uploaded.
 for path in ("/", "/inbox", "/api/session", "/static/admin/css/base.css"):
     response, _ = ask("GET", path)
@@ -68,12 +76,12 @@ for path in ("/", "/inbox", "/api/session", "/static/admin/css/base.css"):
 # Too large, with and without saying so.
 headers = visitor()
 large = b'{"username": "' + b"x" * 100_000 + b'"}'
-assert ask("POST", "/api/login", large, headers)[0].status == 413
+refused(large, headers, 413)
 huge = {**headers, "Content-Length": str(500 * 1024 * 1024)}
 # Enough of it for the gateway to pass it on.
-assert ask("POST", "/api/login", b" " * 70_000, huge)[0].status == 413
+refused(b" " * 70_000, huge, 413)
 pieces = (b"x" * 1000 for _ in range(200))
-assert ask("POST", "/api/login", pieces, headers)[0].status in {411, 413}
+refused(pieces, headers, 411, 413)
 
 # An invented address does not help to guess a password.
 for number in range(11):

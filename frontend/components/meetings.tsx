@@ -38,7 +38,13 @@ import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, restTitle } from "./first-item";
-import { FormDialog, LoadError, PageHeading, useNow } from "./interaction";
+import {
+  FormDialog,
+  LoadError,
+  PageHeading,
+  useNow,
+  usePage,
+} from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const MEETING_STATUS: Record<string, string> = {
@@ -276,6 +282,8 @@ function MeetingList({
 }) {
   const now = useNow();
   const { first, rest, earlier } = arrange(meetings, now);
+  const coming = usePage(rest, "coming");
+  const past = usePage(earlier, "earlier");
   const today = first && isToday(first);
   const joins = first?.joinable && today;
   const waiting = earlier.filter(toImport).length;
@@ -331,9 +339,10 @@ function MeetingList({
               ? restTitle(rest.length)
               : "Cancelled"}
           </h2>
-          {rest.map((meeting) => (
+          {coming.rows.map((meeting) => (
             <MeetingRow key={meeting.id} meeting={meeting} />
           ))}
+          {coming.more}
         </section>
       )}
       {(earlier.length > 0 || account) && (
@@ -348,9 +357,10 @@ function MeetingList({
               }
               rows
             >
-              {earlier.map((meeting) => (
+              {past.rows.map((meeting) => (
                 <MeetingRow key={meeting.id} meeting={meeting} />
               ))}
+              {past.more}
             </Fold>
           )}
           {account && (
