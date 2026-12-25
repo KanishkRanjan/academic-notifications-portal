@@ -11,7 +11,7 @@ from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from test_reports import ReportData
 
-from portal import academic, access, audiences, management_views, polls, publishing
+from portal import academic, access, management_views, polls, publishing
 from portal.models import Audit, FormVersion, Outbox, Recipient, Reminder
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,8 +126,7 @@ class ActivityLogTests(ReportData, TestCase):
 
     def test_nobody_learns_from_the_log_who_took_part_in_a_poll(self):
         words = polls.clean("Food", ["Good", "Bad"], "anonymous")
-        chosen = audiences.plan(self.owner, "poll", ["college"])
-        made = polls.create(self.owner, words, self.now + timedelta(days=2), chosen, uuid.uuid4())
+        made = polls.create(self.owner, words, self.now + timedelta(days=2), ["college"], uuid.uuid4())
         post = self.publish("Vote", poll_id=made.pk, ack=False)
         voter, waiting = self.people["a1"], self.people["a2"]
         before = Audit.objects.count()
