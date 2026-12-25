@@ -10,4 +10,5 @@ scripts/manage test backend/tests --verbosity 1
 cd frontend
 npm run typecheck
 npm run test:times
+npm run test:pages
 npm run build

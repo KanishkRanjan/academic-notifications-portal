@@ -1625,13 +1625,25 @@ function Publish({
   }
   // The note saves itself, also for those who cannot publish and when another step is opened.
   const leave = () => {
-    if (note.trim() !== kept.current) void keep(true).catch(() => {});
+    const changed = note.trim() !== kept.current;
+    if (changed) void keep(true).catch(() => {});
+    return changed;
   };
   const leaving = useRef(leave);
   useEffect(() => {
     leaving.current = leave;
   });
-  useEffect(() => () => leaving.current(), []);
+  useEffect(() => {
+    // Closing the tab is too quick for that, so the browser asks while the note is saved.
+    const closing = (event: BeforeUnloadEvent) => {
+      if (leaving.current()) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", closing);
+    return () => {
+      window.removeEventListener("beforeunload", closing);
+      leaving.current();
+    };
+  }, []);
   if (error) return <LoadError message={error} retry={retry} />;
   if (!data) return <p role="status">Checking who is affected…</p>;
   const { plan } = data;

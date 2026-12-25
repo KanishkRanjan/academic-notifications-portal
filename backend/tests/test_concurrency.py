@@ -169,14 +169,17 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         def fix(draft):
             try:
                 publishing.transition(publisher, draft, "publish", tell=False)
+                return draft
             except ValidationError:
-                pass
+                return None
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(self.worker, [lambda: fix(drafts[0]), lambda: fix(drafts[1])]))
+            done = list(pool.map(self.worker, [lambda: fix(drafts[0]), lambda: fix(drafts[1])]))
+        # Whoever comes second is told about the first one, and undoes nothing without looking.
+        [first] = [draft for draft in done if draft]
         self.assertEqual(Recipient.objects.filter(revision__item=post.item).count(), 2)
-        self.assertEqual(drafts[1].recipients.count(), 2)
-        self.assertEqual(publishing.operative(post.item), drafts[1])
+        self.assertEqual(first.recipients.count(), 2)
+        self.assertEqual(publishing.operative(post.item), first)
 
     def test_simultaneous_year_confirmation_moves_everyone_once(self):
         draft = year_change.start(User.objects.get(username="owner"))

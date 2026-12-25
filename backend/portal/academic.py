@@ -326,7 +326,8 @@ def _correct_post(actor, holiday, old_line, moved):
         holiday.post,
         base=last,
     )
-    publishing.transition(actor, revision, "publish")
+    # A version that is planned for later has the old days. Its text is in this one.
+    publishing.transition(actor, revision, "publish", waiting="drop")
 
 
 @transaction.atomic

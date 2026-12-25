@@ -108,6 +108,7 @@ import {
   openedFromList,
   routeId,
   returnToPortalList,
+  mayLeave,
   updatePortalLocation,
   updatePortalParams,
   usePortalLocation,
@@ -569,10 +570,11 @@ export default function Portal() {
     [refresh, readPost, postId, revisionId, sourceNotice],
   );
   function go(destination: string, replace = false) {
+    if (!updatePortalLocation(destination, replace)) return false;
     setError("");
     setMobile(false);
-    updatePortalLocation(destination, replace);
     main.current?.focus();
+    return true;
   }
 
   // A phone that somebody else signs in on stops showing the notifications of the person before.
@@ -583,7 +585,7 @@ export default function Portal() {
   }, [reader, phoneKey]);
   useEffect(() =>
     onNotification((address) => {
-      go(address);
+      if (!go(address)) return;
       // The page may be open already, with what it read before this was sent.
       setVisit((count) => count + 1);
       const id = routeId(new URL(address, location.href).searchParams, "post");
@@ -918,6 +920,7 @@ export default function Portal() {
                 aria-label="Sign out"
                 disabled={offline}
                 onClick={async () => {
+                  if (!mayLeave()) return;
                   try {
                     await signOut();
                     await refresh();

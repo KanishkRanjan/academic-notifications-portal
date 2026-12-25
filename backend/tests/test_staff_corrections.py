@@ -677,6 +677,30 @@ class HolidayTests(CorrectionData, TestCase):
             self.save(status=400, holiday=pk)
         self.assertEqual(Audit.objects.filter(action="academic.holiday.remove").count(), 1)
 
+    def test_a_text_planned_for_later_does_not_bring_the_old_days_back(self):
+        first, moved = MONDAY + 7 * DAY, MONDAY + 8 * DAY
+        pk = self.save(name="Break", starts=str(first), ends=str(first), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        told = publishing.operative(item)
+        planned = publishing.new_version(
+            self.owner,
+            {
+                "title": told.title,
+                "body": f"{told.body}\n\nThe library is open.",
+                "summary": told.summary,
+                "effective_at": timezone.now() + DAY,
+            },
+            item,
+        )
+        publishing.transition(self.owner, planned, "publish")
+        self.save(holiday=pk, name="Break", starts=str(moved), ends=str(moved))
+        for at in (timezone.now(), timezone.now() + 2 * DAY):
+            self.assertEqual(
+                publishing.operative(item, at).body,
+                "There are no classes on Tuesday 9 February 2027.\n\nThe library is open.",
+            )
+        self.assertFalse(planned.recipients.exists())
+
     def test_a_holiday_that_is_over_is_not_announced(self):
         past = documents.today() - 3 * DAY
         self.assertIn(

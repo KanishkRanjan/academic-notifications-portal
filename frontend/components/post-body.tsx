@@ -1,24 +1,16 @@
 import type { ReactNode } from "react";
+import { linkParts } from "../lib/post-text";
 
-function linkText(text: string) {
-  return text
-    .split(/(\[[^[\]\n]+\]\(https?:\/\/[^\s)]+\))/gi)
-    .map((part, index) => {
-      const match = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i.exec(part);
-      if (!match) return part;
-      try {
-        const url = new URL(match[2]);
-        if (url.protocol !== "https:" && url.protocol !== "http:") return part;
-        return (
-          <a key={index} href={url.href}>
-            {match[1]}
-          </a>
-        );
-      } catch {
-        return part;
-      }
-    });
-}
+const linkText = (text: string) =>
+  linkParts(text).map((part, index) =>
+    typeof part === "string" ? (
+      part
+    ) : (
+      <a key={index} href={part.href}>
+        {part.name}
+      </a>
+    ),
+  );
 
 export function PostBody({ text }: { text: string }) {
   const lines = text.trim().split(/\r?\n/);

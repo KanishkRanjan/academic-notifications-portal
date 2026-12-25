@@ -40,8 +40,9 @@ def opening(body):
     """The start of a message without its headings, list marks and links."""
     # One line needs no more. Searching a long text of only line breaks or brackets takes seconds.
     text = re.sub(r"^\s*#+\s.*$", "", body[:4000], flags=re.M)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"^\s*-\s+", "", text, flags=re.M)
+    # An address may have brackets of its own.
+    text = re.sub(r"\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\)|\()*\)", r"\1", text)
+    text = re.sub(r"^\s*[-*]\s+", "", text, flags=re.M)
     return textwrap.shorten(text, 240, placeholder="…")
 
 

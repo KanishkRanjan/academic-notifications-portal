@@ -471,10 +471,14 @@ class Revision(models.Model):
     description = models.CharField(max_length=140, blank=True)
     # Announcements, subject updates and exam notices only. Without a choice, a post uses the icon of its kind.
     icon = models.CharField(max_length=20, choices=Icon.choices, blank=True)
+    # A dropped version was published, but another one took its place before it started.
     state = models.CharField(
-        max_length=12, choices=[(x, x) for x in ["draft", "review", "approved", "published"]], default="draft"
+        max_length=12,
+        choices=[(x, x) for x in ["draft", "review", "approved", "published", "dropped"]],
+        default="draft",
     )
-    effective_at = models.DateTimeField(default=timezone.now)
+    # Empty while nobody chose a start: publishing it sets the time then.
+    effective_at = models.DateTimeField(default=timezone.now, null=True, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     # What recipients are asked to do. See post_requests.py.
     acknowledgement = models.BooleanField(default=False)
@@ -710,6 +714,10 @@ class Upload(models.Model):
     submission = models.ForeignKey(Submission, null=True, blank=True, on_delete=models.PROTECT)
     public = models.BooleanField(default=False)
     alt = models.CharField(max_length=200, blank=True)
+    added_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["added_at", "pk"]
 
 
 class Poll(models.Model):

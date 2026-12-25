@@ -18,12 +18,13 @@ import {
   dateTimeInput,
   typedMoment,
 } from "../lib/documents";
-import { openItem, returnToPortalList } from "../lib/portal-location";
+import { mayLeave, openItem, returnToPortalList } from "../lib/portal-location";
 import { plural } from "../lib/reports";
 import { dayInText, dayName, Due } from "./announcements";
+import { useUnsaved } from "../lib/unsaved";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
-import { FormDialog, PageHeading, usePage } from "./interaction";
+import { FormDialog, PageHeading, RestoredNote, usePage } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const TILE = "#f0e6ff";
@@ -579,6 +580,17 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const work = useUnsaved(
+    "poll:new",
+    { title, options, mode, audience, deadline },
+    (kept) => {
+      setTitle(kept.title);
+      setOptions(kept.options);
+      setMode(kept.mode);
+      setAudience(kept.audience);
+      setDeadline(kept.deadline);
+    },
+  );
   /** Sending the same poll again, after a lost reply, must not open a second one. */
   const attempt = useRef({ key: "", id: "" });
   return (
@@ -604,6 +616,7 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
             ...poll,
             operation: attempt.current.id,
           });
+          work.saved();
           await created().catch(() => {
             throw new Error(
               "The poll is open. Load the page again to see it in the list.",
@@ -615,6 +628,7 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
         }
       }}
     >
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <label className="field">
         Question
         <input
@@ -715,7 +729,9 @@ export function Polls({
             <button
               className="button primary"
               aria-expanded={creating}
-              onClick={() => setCreating((shown) => !shown)}
+              onClick={() => {
+                if (mayLeave()) setCreating((shown) => !shown);
+              }}
             >
               <Plus size={17} aria-hidden="true" />
               Create a poll

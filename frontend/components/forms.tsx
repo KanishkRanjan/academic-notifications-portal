@@ -39,7 +39,8 @@ import {
 import { dateTimeInput, typedMoment } from "../lib/documents";
 
 import { AudiencePicker } from "./audience-picker";
-import { PageHeading } from "./interaction";
+import { useUnsaved } from "../lib/unsaved";
+import { PageHeading, RestoredNote } from "./interaction";
 import { ResponseUpload } from "./uploads";
 import { IconField, suggestIcon } from "./post-icon";
 
@@ -309,6 +310,19 @@ export function FormBuilder({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const work = useUnsaved(
+    `form:${initial?.version_id ?? "new"}`,
+    { title, description, icon, audience, deadline, editable, fields },
+    (kept) => {
+      setTitle(kept.title);
+      setDescription(kept.description);
+      setIcon(kept.icon);
+      setAudience(kept.audience);
+      setDeadline(kept.deadline);
+      setEditable(kept.editable);
+      setFields(kept.fields);
+    },
+  );
   const field = fields.find((f) => f.id === selected);
   function orderedTree(): TreeState {
     const nodes: Record<string, Node> = {};
@@ -368,6 +382,7 @@ export function FormBuilder({
           </button>
         }
       />
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <div className="form-meta">
         <label className="field">
           Form title
@@ -580,6 +595,7 @@ export function FormBuilder({
                   ...(initial ? { form_id: initial.id } : { audience }),
                 },
               );
+              work.saved();
               saved(result.version_id);
             } catch (e) {
               setMessage(e instanceof Error ? e.message : "Save failed.");

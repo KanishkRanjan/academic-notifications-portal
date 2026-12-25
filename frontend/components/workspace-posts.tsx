@@ -149,21 +149,47 @@ export function WorkspacePosts({
   );
 }
 
-/** Asks whether students hear about a corrected post, and says when that is not a choice. */
+/** What is sent with the request to publish. */
+type Choice = {
+  tell: boolean;
+  waiting?: "drop" | "keep";
+  overwrite?: boolean;
+};
+
+const gotIt = (count: number, begun: boolean) => {
+  const who = `${count || "No"} ${count === 1 ? "student" : "students"}`;
+  return begun
+    ? `${who} already got this post.`
+    : `${who} will get this post when it starts.`;
+};
+
+/**
+ * Asks whether students hear about a corrected post, what happens to versions that are planned for
+ * later, and whether a newer version may be replaced.
+ */
 function PublishDialog({
   post,
   publish,
   close,
 }: {
   post: WorkspacePost;
-  publish: (tell: boolean) => Promise<void>;
+  publish: (choice: Choice) => Promise<void>;
   close: () => void;
 }) {
   const heading = useId();
   const [tell, setTell] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const { students = 0, problem = "" } = post.correction ?? {};
+  const [planned, setPlanned] = useState<Choice["waiting"]>();
+  const [compared, setCompared] = useState(false);
+  const {
+    students = 0,
+    begun = true,
+    problem = "",
+    waiting = [],
+    newer = null,
+  } = post.correction ?? {};
+  const one = waiting.length === 1;
   const choices = [
     {
       value: true,
@@ -184,9 +210,7 @@ function PublishDialog({
       <p className="muted">
         {post.title}
         <br />
-        {students === 1
-          ? "1 student already got this post."
-          : `${students || "No"} students already got this post.`}
+        {gotIt(students, begun)}
       </p>
       <form
         onSubmit={async (event) => {
@@ -194,7 +218,7 @@ function PublishDialog({
           setBusy(true);
           setError("");
           try {
-            await publish(tell);
+            await publish({ tell, waiting: planned, overwrite: compared });
           } catch (e) {
             setError(
               e instanceof Error ? e.message : "This was not published.",
@@ -219,6 +243,68 @@ function PublishDialog({
             </label>
           ))}
         </fieldset>
+        {tell && waiting.length > 0 && (
+          <>
+            <p id={`${heading}-planned`}>
+              {waiting.map(({ title, effective_at }, index) => (
+                <span key={index}>
+                  “{title}” is planned to start on {dateLabel(effective_at)}
+                  .{" "}
+                </span>
+              ))}
+              {one ? "It would" : "They would"} then take the place of this
+              version.
+            </p>
+            <fieldset
+              className="big-choices"
+              aria-labelledby={`${heading}-planned`}
+            >
+              {(
+                [
+                  [
+                    "drop",
+                    one ? "Drop the planned version" : "Drop them",
+                    `Students never see ${one ? "it" : "them"}. This version stays.`,
+                  ],
+                  [
+                    "keep",
+                    one ? "Keep it planned" : "Keep them planned",
+                    "Students see this version only until then.",
+                  ],
+                ] as const
+              ).map(([value, label, about]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name="planned"
+                    required
+                    checked={planned === value}
+                    onChange={() => setPlanned(value)}
+                  />
+                  <span>{label}</span>
+                  <small>{about}</small>
+                </label>
+              ))}
+            </fieldset>
+          </>
+        )}
+        {newer && (
+          <>
+            <p>
+              “{newer.title}” was published after this draft was started. This
+              draft may lack its changes, and would undo them.
+            </p>
+            <label className="choice">
+              <input
+                type="checkbox"
+                required
+                checked={compared}
+                onChange={(event) => setCompared(event.target.checked)}
+              />
+              I compared them, and nothing is missing here
+            </label>
+          </>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}
@@ -400,7 +486,8 @@ export function OpenedPost({
   message: string;
   /** Leaves a message for the page that opens next. */
   say: (message: string, address: string) => void;
-  refresh: () => Promise<void>;
+  /** Reads the posts again, and then opens another address with `moved`. */
+  refresh: (moved?: () => void) => Promise<void>;
   changed: () => void;
 }) {
   const [asking, setAsking] = useState<"" | "publish" | "delete" | "down">("");
@@ -439,21 +526,22 @@ export function OpenedPost({
   }
   /** After a change that keeps this page, or that leads to another one. */
   async function done(text: string, address = here) {
-    say(text, address);
-    if (address !== here) updatePortalLocation(address, true, 0);
-    setAsking("");
-    await refresh();
+    await refresh(() => {
+      say(text, address);
+      if (address !== here) updatePortalLocation(address, true, 0);
+      setAsking("");
+    });
     changed();
     document.querySelector("main")?.focus();
     window.scrollTo(0, 0);
   }
-  async function publish(tell: boolean) {
+  async function publish(choice: Choice) {
     await api(`revisions/${post.revision_id}/publish`, okSchema, {
-      tell,
+      ...choice,
       version: post.version,
     });
     await done(
-      tell ? "Published." : "Corrected. Students were not told.",
+      choice.tell ? "Published." : "Corrected. Students were not told.",
       `${workspacePath(post.kind as Kind, "published")}?version=${post.revision_id}`,
     );
   }
@@ -521,7 +609,7 @@ export function OpenedPost({
               () =>
                 post.correction
                   ? setAsking("publish")
-                  : void run(() => publish(true)),
+                  : void run(() => publish({ tell: true })),
               held,
             )
           : step === "approve"
