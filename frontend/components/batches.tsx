@@ -118,10 +118,16 @@ function moveChoices(
     if (one && repeats.length && students[0].status !== "repeat")
       kinds.push({ value: "repeat", label: "Repeat a year", years: repeats });
   }
+  // Somebody whose batch was last year's can only leave, or join a batch of this year.
+  const here = batches.some((item) => item.id === students[0].batch_id);
   if (one && students[0].batch_id)
     kinds.push(
       ...exits
-        .filter((item) => item.value !== students[0].status)
+        .filter(
+          (item) =>
+            item.value !== students[0].status &&
+            (here || item.value === "withdraw" || item.value === "graduate"),
+        )
         .map((item) => ({ ...item, years: [] })),
     );
   return { kinds, home, year };
@@ -241,12 +247,16 @@ function BatchStudents({
     ? directory.upcoming
     : null;
   // Next year's batches show the students planned into them; moving one there changes the plan.
-  const next = !!upcoming?.batches.some((item) => String(item.id) === chosen);
+  const next =
+    !!upcoming &&
+    (!!chosen?.startsWith("next-") ||
+      upcoming.batches.some((item) => String(item.id) === chosen));
   const batches = (next ? upcoming?.batches : directory?.batches) ?? [];
   const [managing, setManaging] = useState(false);
   const [adding, setAdding] = useState(false);
-  // "year-3" opens a study year that has no batches yet.
-  const emptyYear = Number(chosen?.match(/^year-(\d)$/)?.[1] ?? 0);
+  // "year-3" opens a study year that has no batches yet, and "next-3" the same in next year.
+  const emptyYear = Number(chosen?.match(/^(?:year|next)-(\d)$/)?.[1] ?? 0);
+  const yearKey = (year: number) => `${next ? "next" : "year"}-${year}`;
   const batch = emptyYear
     ? undefined
     : (batches.find((item) => String(item.id) === chosen) ??
@@ -263,19 +273,25 @@ function BatchStudents({
         : "";
   const canMove = !!directory?.can_move;
 
+  // The list on the page, and the last request for it: a slower, older answer is dropped.
+  const wanted = useRef({ source: "", request: 0 });
   const loadStudents = useCallback(async (from: string) => {
+    if (from !== wanted.current.source) return;
+    const request = ++wanted.current.request;
     if (!from) {
       setList(null);
       return;
     }
     try {
       const found = await api(`roster/students?${from}`, batchStudentsSchema);
-      setList({ key: from, ...found });
+      if (request === wanted.current.request) setList({ key: from, ...found });
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (request === wanted.current.request) setError(errorMessage(failure));
     }
   }, []);
   useEffect(() => {
+    wanted.current.source = canMove ? source : "";
+    wanted.current.request += 1;
     const timer = setTimeout(
       () => void loadStudents(canMove ? source : ""),
       term ? 250 : 0,
@@ -338,8 +354,9 @@ function BatchStudents({
       onClose={() => setUndoing(null)}
       undone={async (text) => {
         setUndoing(null);
+        setSelected([]);
         updatePortalParams({ batch: null }, true);
-        await loadDirectory();
+        await Promise.all([loadDirectory(), loadStudents(source)]);
         setMessage(text);
         await changed();
       }}
@@ -462,9 +479,7 @@ function BatchStudents({
                   type="button"
                   className="button"
                   aria-pressed={current}
-                  onClick={() =>
-                    open(first ? String(first.id) : `year-${year}`)
-                  }
+                  onClick={() => open(first ? String(first.id) : yearKey(year))}
                 >
                   Year {year}
                 </button>
@@ -606,7 +621,9 @@ function BatchStudents({
                 </li>
               )}
               {students.map((student) => {
-                const badge = student.status && statusBadge[student.status];
+                const badge = student.active
+                  ? student.status && statusBadge[student.status]
+                  : "Deactivated";
                 return (
                   <li key={student.id}>
                     <label>
@@ -641,10 +658,12 @@ function BatchStudents({
               })}
             </ul>
           )}
-          {term && students && list!.total > students.length && (
+          {students && list!.total > students.length && (
             <p className="muted small">
-              Showing {students.length} of {list!.total}. Type more to narrow
-              it.
+              Showing {students.length} of {list!.total}.{" "}
+              {term
+                ? "Type more to narrow it."
+                : "Move these to see the others, or search for a student."}
             </p>
           )}
         </>
@@ -667,7 +686,11 @@ function BatchStudents({
         <ManageBatchDialog
           key={batch.id}
           batch={batch}
-          onClose={() => setManaging(false)}
+          canMove={canMove}
+          onClose={(saved) => {
+            setManaging(false);
+            if (saved) void Promise.all([loadDirectory(), changed()]);
+          }}
           saved={async (text, removed) => {
             setManaging(false);
             setSelected([]);
@@ -675,7 +698,7 @@ function BatchStudents({
               loadDirectory(),
               removed || !canMove ? null : loadStudents(source),
             ]);
-            if (removed) open(`year-${batch.year}`);
+            if (removed) open(yearKey(batch.year));
             setMessage(text);
             await changed();
           }}
@@ -751,16 +774,11 @@ function MoveDialog({
     if (confirming) back.current?.focus();
   }, [confirming]);
 
-  // Another batch or lab group in the same year does not end a repeated year.
-  const repeating = students.every((student) => student.status === "repeat");
+  // Another batch or lab group in the same year does not end a repeated year: Django keeps it.
   const status: Outcome =
-    kind === "batch" || kind === "lab"
-      ? repeating
-        ? "repeat"
-        : "active"
-      : kind === "year" || kind === "join"
-        ? "active"
-        : kind;
+    kind === "batch" || kind === "lab" || kind === "year" || kind === "join"
+      ? "active"
+      : kind;
   const offered = kinds.find((item) => item.value === kind)?.years ?? [];
   const studying = offered.length > 0;
   // The year is known when only one fits, or when it is the one they are in.
@@ -852,6 +870,7 @@ function MoveDialog({
         operation_id: attempt.current.id,
         reason: reason.trim(),
         acknowledged: confirming,
+        warnings: confirming ? result.changes[0].warnings : null,
       });
       const places = new Set(result.changes.map((change) => change.after));
       const place =
@@ -1438,11 +1457,15 @@ type LabRow = {
 
 function ManageBatchDialog({
   batch,
+  canMove,
   onClose,
   saved,
 }: {
   batch: BatchDirectory["batches"][number];
-  onClose: () => void;
+  /** Giving students a lab group is a move. */
+  canMove: boolean;
+  /** Says whether the name or size was saved before the rest failed. */
+  onClose: (saved: boolean) => void;
   saved: (message: string, removed?: boolean) => Promise<void>;
 }) {
   const heading = useId();
@@ -1457,9 +1480,14 @@ function ManageBatchDialog({
   const [removed, setRemoved] = useState<{ lab: LabRow; to: string }[]>([]);
   const [split, setSplit] = useState<Split>("none");
   const [check, setCheck] = useState<{ key: string; result: LabsCheck }>();
+  const [problem, setProblem] = useState("");
   const [error, setError] = useState("");
+  // Counts refused saves: the lab groups are then checked again.
+  const [refused, setRefused] = useState(0);
+  const [detailsSaved, setDetailsSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const close = () => onClose(detailsSaved);
 
   const complete = labs.every((lab) => lab.name.trim());
   const added = labs.some((lab) => !lab.id);
@@ -1488,23 +1516,28 @@ function ManageBatchDialog({
         .then((result) => {
           if (!current) return;
           setCheck({ key: request, result });
-          setError("");
+          setProblem("");
         })
-        .catch((failure) => current && setError(errorMessage(failure)));
+        .catch((failure) => current && setProblem(errorMessage(failure)));
     }, 250);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [request, labsChanged, complete]);
+  }, [request, labsChanged, complete, refused]);
   const result = labsChanged && check?.key === request ? check.result : null;
+  // Until the first answer, those who study in the lab now; the answer also counts everyone else.
+  const leaving = (lab: LabRow) =>
+    check?.result.leaving.find((item) => item.id === lab.id)?.students ??
+    lab.students;
+  const notAllowed = !canMove && !!result?.moving;
 
   if (removing)
     return (
       <RemoveBatchDialog
         batch={batch}
         back={() => setRemoving(false)}
-        onClose={onClose}
+        onClose={close}
         done={(text) => saved(text, true)}
       />
     );
@@ -1516,12 +1549,14 @@ function ManageBatchDialog({
       const details =
         name.trim() !== batch.name ||
         Number(size || 0) !== (batch.capacity ?? 0);
-      if (details)
+      if (details) {
         await api("roster/batch/update", batchSavedSchema, {
           batch: batch.id,
           name: name.trim(),
           capacity: Number(size) || null,
         });
+        setDetailsSaved(true);
+      }
       let moved = 0;
       if (labsChanged && result)
         ({ moved } = await api("roster/batch/labs", labsSavedSchema, {
@@ -1529,17 +1564,18 @@ function ManageBatchDialog({
           reviewed: result.reviewed,
         }));
       await saved(
-        `Batch ${name.trim()} saved.${moved ? ` ${people(moved)} changed lab. You can undo that in Recent moves.` : ""}`,
+        `Batch ${name.trim()} saved.${moved ? ` ${people(moved)} changed lab.${removed.length ? "" : " You can undo that in Recent moves."}` : ""}`,
       );
     } catch (failure) {
       setCheck(undefined);
+      setRefused((count) => count + 1);
       setError(errorMessage(failure));
       setBusy(false);
     }
   }
 
   return (
-    <Dialog heading={heading} onDismiss={busy ? undefined : onClose}>
+    <Dialog heading={heading} onDismiss={busy ? undefined : close}>
       <form
         className="move-form"
         onSubmit={(event) => {
@@ -1617,7 +1653,7 @@ function ManageBatchDialog({
                     students: 0,
                   },
                 ]);
-                if (!added && batch.students > 0)
+                if (canMove && !added && batch.students > 0)
                   setSplit(batch.labs.length ? "unassigned" : "everyone");
               }}
             >
@@ -1625,10 +1661,11 @@ function ManageBatchDialog({
             </button>
           </div>
           {removed
-            .filter(({ lab }) => lab.students > 0)
+            .filter(({ lab }) => leaving(lab) > 0)
             .map(({ lab, to }) => (
               <label className="field" key={lab.key}>
-                {people(lab.students)} from {lab.name} go to
+                {people(leaving(lab))} from {lab.name}{" "}
+                {leaving(lab) === 1 ? "goes" : "go"} to
                 <select
                   value={to}
                   onChange={(event) =>
@@ -1652,7 +1689,7 @@ function ManageBatchDialog({
                 </select>
               </label>
             ))}
-          {labs.length > 0 && batch.students > 0 && (
+          {canMove && labs.length > 0 && batch.students > 0 && (
             <div
               role="radiogroup"
               aria-label="Lab for each student"
@@ -1683,7 +1720,7 @@ function ManageBatchDialog({
             </div>
           )}
         </fieldset>
-        {result && batch.students > 0 && (
+        {result && (batch.students > 0 || result.moving > 0) && (
           <div className="move-changes" aria-live="polite">
             {result.labs.map((lab) => (
               <p key={lab.name}>
@@ -1725,11 +1762,19 @@ function ManageBatchDialog({
             </ul>
           </div>
         )}
-        {error && (
+        {notAllowed && (
           <p className="field-error" role="alert">
-            {error}
+            This gives students another lab group. Somebody whose role includes
+            Manage roster has to do it.
           </p>
         )}
+        {[...new Set([error, labsChanged ? problem : ""])]
+          .filter(Boolean)
+          .map((text) => (
+            <p className="field-error" role="alert" key={text}>
+              {text}
+            </p>
+          ))}
         <div className="dialog-actions manage-actions">
           <button
             type="button"
@@ -1743,14 +1788,18 @@ function ManageBatchDialog({
             type="button"
             className="button"
             disabled={busy}
-            onClick={onClose}
+            onClick={close}
           >
             Cancel
           </button>
           <button
             className="button primary"
             disabled={
-              busy || !name.trim() || !complete || (labsChanged && !result)
+              busy ||
+              notAllowed ||
+              !name.trim() ||
+              !complete ||
+              (labsChanged && !result)
             }
           >
             {busy ? "Saving…" : "Save"}
@@ -1839,11 +1888,33 @@ function RemoveBatchDialog({
         </h2>
         {!affected && !error && <p role="status">Checking…</p>}
         {blocked ? (
-          <p>
-            {people(affected.students)} {affected.students === 1 ? "is" : "are"}{" "}
-            still in this batch or planned into it. Move them to another batch
-            first, then remove it.
-          </p>
+          <>
+            <p>
+              {people(affected.students)}{" "}
+              {affected.students === 1 ? "is" : "are"} still in this batch or
+              planned into it. Move them to another batch first, or record that
+              they left, then remove it.
+            </p>
+            {affected.overlooked.length > 0 && (
+              <>
+                <p>The number on the batch does not count these:</p>
+                <ul className="move-warnings">
+                  {affected.overlooked.map((item) => (
+                    <li key={item.registration}>
+                      {item.name} ({item.registration}):{" "}
+                      {[
+                        !item.active && "deactivated",
+                        item.starts &&
+                          "has a move planned into it, which you can undo in Recent moves",
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </>
         ) : (
           affected && (
             <>
@@ -2073,6 +2144,16 @@ function YearChange({
               close();
             } catch (failure) {
               const text = errorMessage(failure);
+              // Only the answer may have been lost. Then the new year is confirmed.
+              const now = await api(
+                "roster/batches",
+                batchDirectorySchema,
+              ).catch(() => null);
+              if (now?.year_change?.state === "confirmed") {
+                await changed();
+                close();
+                return;
+              }
               await load();
               setMessage(text);
               setBusy(false);
@@ -2112,6 +2193,40 @@ function OverSize({ draft }: { draft: YearDraft }) {
   );
 }
 
+/** What next year already has. The year change adds to it and takes nothing away. */
+function AlreadyThere({ draft }: { draft: YearDraft }) {
+  const subjects = draft.subjects.filter((item) => item.ready);
+  return (
+    <>
+      {draft.kept.length > 0 && (
+        <p className="muted small">
+          <strong>{draft.name} already has these, and they stay:</strong>{" "}
+          {draft.kept.join(", ")}. If you don&rsquo;t need them, remove them on
+          the Batches page.
+        </p>
+      )}
+      {subjects.length > 0 && (
+        <p className="muted small">
+          <strong>
+            Subjects {draft.name} already has, and which stay as they are:
+          </strong>{" "}
+          {subjects.map((item) => item.label).join(", ")}.
+        </p>
+      )}
+    </>
+  );
+}
+
+function WhoConfirms({ draft }: { draft: YearDraft }) {
+  if (draft.can_confirm) return null;
+  return (
+    <p className="notice">
+      You can prepare the new year. Somebody whose role also includes Manage
+      academic setup has to confirm it.
+    </p>
+  );
+}
+
 function YearSetup({
   draft,
   busy,
@@ -2141,7 +2256,7 @@ function YearSetup({
     setBatches((items) =>
       items.map((item) => (item.key === key ? { ...item, ...values } : item)),
     );
-  const problems = draft.subjects.filter((item) => item.problem);
+  const problems = draft.subjects.filter((item) => item.problem && !item.ready);
   return (
     <form
       id="year-setup"
@@ -2162,10 +2277,17 @@ function YearSetup({
               .map((lab) => lab.trim())
               .filter(Boolean),
           })),
-          subjects,
+          skipped: draft.subjects
+            .filter(
+              (item) =>
+                !item.problem && !item.ready && !subjects.includes(item.id),
+            )
+            .map((item) => item.id),
+          reviewed: draft.reviewed.setup,
         });
       }}
     >
+      <WhoConfirms draft={draft} />
       <fieldset disabled={busy}>
         <div className="year-dates">
           <label className="field">
@@ -2291,7 +2413,7 @@ function YearSetup({
         )}
         <div className="choices">
           {draft.subjects
-            .filter((item) => !item.problem)
+            .filter((item) => !item.problem && !item.ready)
             .map((item) => (
               <label className="choice" key={item.id}>
                 <input
@@ -2321,6 +2443,7 @@ function YearSetup({
             ))}
           </div>
         )}
+        <AlreadyThere draft={draft} />
         <div className="dialog-actions">
           {discarding ? (
             <>
@@ -2698,6 +2821,8 @@ function YearConfirm({
         {copied === 1 ? "subject" : "subjects"}. Students stay where they are
         until then.
       </p>
+      <WhoConfirms draft={draft} />
+      <AlreadyThere draft={draft} />
       <OverSize draft={draft} />
       {totals.no_lab > 0 && (
         <p className="muted small">
@@ -2737,7 +2862,9 @@ function YearConfirm({
           <div className="dialog-actions">
             <button
               className="button primary"
-              disabled={busy || !reason.trim() || !totals.moving}
+              disabled={
+                busy || !draft.can_confirm || !reason.trim() || !totals.moving
+              }
             >
               {busy
                 ? "Starting…"
