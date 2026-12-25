@@ -204,7 +204,7 @@ To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same
 
 #### A database from another version
 
-While the portal is in development it has one database migration, which is made anew whenever the tables change. `migrate` does not notice that, so an older database stays as it was. The `init` service therefore runs `check_tables` after `migrate`. When the tables are not the ones that this version needs, the start stops and nothing is changed. The log of `init` names them; `deploy/server-setup` shows it.
+While the portal is in development it has one database migration, which is made anew whenever the tables change. `migrate` does not notice that, so an older database stays as it was. The `init` service therefore runs `check_tables` after `migrate`. When the tables are not the ones that this version needs, the start stops and nothing is changed. `deploy/server-setup` runs this check before it touches the running portal, so the old version stays up. It names the tables that differ.
 
 There is no way to keep the data of such a database. The owner of the portal decides what happens to it. Until then, stay on the version that made it. Portals with real students need real migrations first.
 
