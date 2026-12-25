@@ -38,8 +38,9 @@ export function useDocument<T extends { status: string }>(
     return () => clearTimeout(timer);
   }, [doc]);
 
-  async function run(action: string, body: unknown) {
-    setBusy(true);
+  /** `quietly` leaves the buttons as they are, for what saves itself while somebody goes on. */
+  async function run(action: string, body: unknown, quietly = false) {
+    if (!quietly) setBusy(true);
     setActionError("");
     try {
       const next = await api(`documents/${id}/${action}`, schema, body);
@@ -49,7 +50,7 @@ export function useDocument<T extends { status: string }>(
       setActionError(message(err));
       throw err;
     } finally {
-      setBusy(false);
+      if (!quietly) setBusy(false);
     }
   }
   return { doc, error, load, actionError, busy, run };
@@ -139,6 +140,12 @@ export function ScanState({
     return (
       <p className="error" role="alert">
         {doc.error || "The document could not be read."}
+      </p>
+    );
+  if (doc.status === "discarded")
+    return (
+      <p className="notice" role="status">
+        This draft was discarded. Nothing from it was published.
       </p>
     );
   return null;

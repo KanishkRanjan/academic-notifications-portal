@@ -172,6 +172,8 @@ export const timetableDetailSchema = timetableSummarySchema.extend({
     })
     .nullable()
     .optional(),
+  /** Whether students still see the timetable that this draft replaces. */
+  replaces_shown: z.boolean().default(false),
   left_out: z
     .array(z.object({ key: z.string(), label: z.string() }))
     .default([]),
@@ -402,6 +404,31 @@ export function classTitle(subject = "", kind = "") {
     ? subject
     : `${subject} ${kind}`.trim();
 }
+/** The days off that count: a date that is still being typed must not remove any of the others. */
+export const daysOffWithin = (values: {
+  starts_on: string;
+  ends_on: string;
+  days_off: string[];
+}) =>
+  values.days_off.filter((d) => values.starts_on <= d && d <= values.ends_on);
+/** Only the fields that are different, so that saving does not undo what somebody else changed. */
+export function changedFields<T extends object>(before: T, after: T) {
+  return Object.fromEntries(
+    Object.entries(after).filter(
+      ([field, value]) =>
+        JSON.stringify(value) !== JSON.stringify(before[field as keyof T]),
+    ),
+  ) as Partial<T>;
+}
+/** The holidays on the days a week shows: Monday to Friday, and a weekend day with something on it. */
+export const holidaysShown = (
+  monday: string,
+  holidays: HolidayDay[],
+  dates: string[],
+) =>
+  holidays.filter(
+    ({ date }) => date < addDays(monday, 5) || dates.includes(date),
+  );
 export function groupLabel(g: Group) {
   return g.group ? `${g.batch} · ${g.group}` : g.batch;
 }
