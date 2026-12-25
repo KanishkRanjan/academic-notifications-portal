@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from portal import academic, newcomers, post_requests, publishing, reminders
-from portal.models import Audit, Membership, Outbox, Preference, Recipient, Reminder, Revision
+from portal.models import Audit, Membership, Outbox, Preference, Recipient, Reminder, Revision, Student
 
 from test_post_requests import RequestData
 
@@ -113,6 +113,30 @@ class NewcomerTests(RequestData, TestCase):
             self.assertEqual(newcomers.ask(user), 1)
             self.assertEqual(set(self.todo(name)), {"Meanwhile"})
         self.assertFalse(Recipient.objects.filter(revision=before, user__in=[off, leave]).exists())
+
+    def test_two_people_deactivating_the_same_student_count_once(self):
+        user = self.people["a1"]
+        User.objects.filter(pk=user.pk).update(date_joined=self.now - timedelta(days=90))
+
+        def switch(active):
+            # Everyone has the page open from before, so each has the student as they were then.
+            student = Student.objects.select_related("user").get(pk=user.student.pk)
+            student.user.is_active = not active
+            academic.set_student_active(self.owner, {"student": student, "active": active, "reason": "Test"})
+
+        switch(False)
+        policy = self.policy("Published in between", days=0)
+        Revision.objects.filter(pk=policy.pk).update(published_at=timezone.now())
+        switch(False)
+        switch(True)
+        switch(True)
+        log = Audit.objects.filter(action__startswith="student.", target=str(user.student.pk))
+        self.assertEqual(
+            list(log.order_by("pk").values_list("action", flat=True)),
+            ["student.deactivate", "student.activate"],
+        )
+        self.assertTrue(newcomers.ask(User.objects.get(pk=user.pk)))
+        self.assertTrue(Recipient.objects.filter(user=user, revision=policy).exists())
 
     def test_someone_added_early_joins_when_their_first_batch_starts(self):
         self.policy()

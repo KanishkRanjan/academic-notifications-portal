@@ -22,12 +22,21 @@ class Holiday(models.Model):
     name = models.CharField(max_length=80)
     starts = models.DateField()
     ends = models.DateField()
+    # The announcement that told students, if staff chose to tell them.
+    post = models.ForeignKey(
+        "ContentItem", null=True, blank=True, editable=False, related_name="+", on_delete=models.PROTECT
+    )
 
     class Meta:
         ordering = ["starts"]
         constraints = [
             models.CheckConstraint(condition=Q(ends__gte=models.F("starts")), name="holiday_in_order")
         ]
+
+    @property
+    def told(self):
+        """Whether an announcement about it is up, so that it has to follow every change."""
+        return bool(self.post_id and not self.post.withdrawn)
 
 
 class StudyYear(models.Model):

@@ -12,6 +12,7 @@ from portal import academic, access, publishing, roster
 from portal.models import (
     AccountSecurity,
     AcademicPeriod,
+    AdmissionCohort,
     Area,
     Assignment,
     Batch,
@@ -348,7 +349,9 @@ class AcademicAdministrationTests(TestCase):
     def test_manual_placement_defaults_to_the_admission_year_and_requires_explicit_exceptions(self):
         metadata = self.client.get("/api/academic").json()
         admission = next(
-            row for row in metadata["cohorts"] if row["id"] == self.student.student.admission_cohort_id
+            row
+            for row in metadata["admission_years"]
+            if row["year"] == self.student.student.admission_cohort.admission_year
         )
         self.assertEqual(admission["study_year"], 2)
 
@@ -362,8 +365,54 @@ class AcademicAdministrationTests(TestCase):
         accepted = self.post("students", {**wrong_batch, "placement_exception": True})
         self.assertEqual(accepted.status_code, 201, accepted.json())
         student = Student.objects.get(pk=accepted.json()["id"])
-        self.assertEqual(student.admission_cohort_id, admission["id"])
+        self.assertEqual(student.admission_cohort.admission_year, admission["year"])
         self.assertEqual(student.membership_set.get().batch_id, year_one_batch.pk)
+
+    def test_the_first_student_of_an_admission_year_can_be_added_alone(self):
+        year = self.period.starts.year
+        self.assertFalse(AdmissionCohort.objects.filter(admission_year=year).exists())
+        offered = self.client.get("/api/academic").json()["admission_years"]
+        self.assertEqual(offered[0], {"year": year, "name": f"{year}–{year + 4}", "study_year": 1})
+        self.assertEqual([row["study_year"] for row in offered], [1, 2, 3, 4])
+        batch = Batch.objects.filter(year__number=1).first()
+        account = self.account(admission_year=year, batch=batch.pk)
+        self.assertEqual(self.post("students", account).status_code, 400)  # Two ways to say one thing.
+        del account["admission_cohort"]
+        refused = self.post("students", {**account, "email": "someone@example.com"})
+        self.assertEqual(refused.status_code, 400)
+        self.assertFalse(AdmissionCohort.objects.filter(admission_year=year).exists())
+        for number, email in enumerate(("first@example.invalid", "second@example.invalid")):
+            made = self.post("students", {**account, "email": email, "registration": f"NEW-{number}"})
+            self.assertEqual(made.status_code, 201, made.content)
+        self.assertEqual(Student.objects.filter(admission_cohort__admission_year=year).count(), 2)
+        del account["admission_year"]
+        self.assertIn("admission year", str(self.post("students", account).json()))
+
+    def test_subject_codes_are_explained_and_differ_in_more_than_capitals(self):
+        self.assertIn(
+            "without spaces", str(self.post("subjects", {"name": "Maths", "code": "MA 201"}).json())
+        )
+        self.assertEqual(self.post("subjects", {"name": "Maths", "code": "MA201"}).status_code, 201)
+        again = self.post("subjects", {"name": "Maths", "code": "ma201"})
+        self.assertEqual((again.status_code, Subject.objects.count()), (400, 1))
+
+    def test_a_subject_lists_active_students_and_goes_with_its_last_batch(self):
+        subject = Subject.objects.create(name="Maths", code="MA201")
+        self.assertEqual(
+            self.post(
+                "offerings", {"subject": subject.pk, "period": self.period.pk, "batches": [self.batch.pk]}
+            ).status_code,
+            201,
+        )
+
+        def enrolled():
+            return [row["enrolled"] for row in self.client.get("/api/academic").json()["offerings"]]
+
+        self.assertEqual(enrolled(), [1])
+        self.post("student-status", {"student": self.student.student.pk, "active": False, "reason": "Left"})
+        self.assertEqual(enrolled(), [0])
+        Batch.objects.filter(pk=self.batch.pk).update(archived_at=timezone.now())
+        self.assertEqual(enrolled(), [])
 
     def test_deactivation_preserves_membership_and_obligations(self):
         memberships = Membership.objects.filter(student__user=self.student).count()
