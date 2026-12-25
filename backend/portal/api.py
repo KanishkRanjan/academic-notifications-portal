@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
@@ -1071,20 +1073,7 @@ def handle(request, route):
         chosen = audiences.plan(request.user, "poll", data.get("audience"))
         words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
         deadline = polls.clean_deadline(moment(data.get("deadline")))
-        with transaction.atomic():
-            access.lock_portal()
-            poll = Poll.objects.create(
-                **words,
-                area=chosen.area,
-                author=request.user,
-                audience_keys=chosen.keys,
-                audience_label=chosen.label,
-                deadline=deadline,
-                opened=True,
-                threshold=5,
-            )
-            poll.audience.set(audiences.recipients(chosen.keys).keys())
-            access.audit(request.user, "poll.open", poll.pk)
+        poll = polls.create(request.user, words, deadline, chosen, uuid.UUID(str(data.get("operation"))))
         return Response({"id": poll.pk}, status=201)
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])

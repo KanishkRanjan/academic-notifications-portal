@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
+from . import audiences
 from .access import audit, lock_portal, require
 from .models import AnonymousAnswer, IdentifiedAnswer, Participation, Poll
 
@@ -34,6 +35,29 @@ def clean_deadline(deadline):
     if not deadline or deadline <= timezone.now():
         raise ValidationError("Choose a future deadline.")
     return deadline
+
+
+@transaction.atomic
+def create(user, words, deadline, chosen, operation):
+    """Open a poll. The same operation again, such as a second click, gives the poll it opened before."""
+    lock_portal()
+    details = {**words, "deadline": deadline, "audience_keys": chosen.keys, "author_id": user.pk}
+    old = Poll.objects.filter(operation=operation).first()
+    if old:
+        if any(getattr(old, field) != value for field, value in details.items()):
+            raise ValidationError("This operation was already used for different poll details.")
+        return old
+    poll = Poll.objects.create(
+        **details,
+        area=chosen.area,
+        audience_label=chosen.label,
+        opened=True,
+        threshold=5,
+        operation=operation,
+    )
+    poll.audience.set(audiences.recipients(chosen.keys).keys())
+    audit(user, "poll.open", poll.pk)
+    return poll
 
 
 def _open_poll(user, poll):

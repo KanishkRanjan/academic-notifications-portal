@@ -2957,13 +2957,17 @@ pre {
 .move-form h2 {
   padding-inline-end: 24px;
 }
+.lost-classes,
 .move-changes,
 .move-warnings {
   display: grid;
   gap: 8px;
   margin: 0;
-  padding: 12px;
   font-size: var(--text-14);
+}
+.move-changes,
+.move-warnings {
+  padding: 12px;
   border-radius: 8px;
   background: var(--neutral-100);
 }

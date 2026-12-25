@@ -1710,6 +1710,20 @@ function ManageBatchDialog({
             </p>
           </div>
         )}
+        {result && result.classes.length > 0 && (
+          <div className="lost-classes" aria-live="polite">
+            <p>
+              <strong>This batch will lose these classes.</strong> Only the lab
+              you are removing has them. After you save, change the timetable
+              and choose who has them.
+            </p>
+            <ul className="move-warnings">
+              {result.classes.map((text) => (
+                <li key={text}>{text}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {error && (
           <p className="field-error" role="alert">
             {error}

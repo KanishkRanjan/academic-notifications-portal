@@ -569,22 +569,36 @@ function PollCreator({ created }: { created: () => void }) {
   const [audience, setAudience] = useState<string[]>([]);
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  /** Sending the same poll again, after a lost reply, must not open a second one. */
+  const attempt = useRef({ key: "", id: "" });
   return (
     <form
       className="panel editor poll-creator"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        setMessage("");
         try {
-          await api("polls", z.object({ id: z.number() }), {
+          const poll = {
             title,
             options: lines(options),
             mode,
             audience,
             deadline: new Date(deadline).toISOString(),
+          };
+          const key = JSON.stringify(poll);
+          if (attempt.current.key !== key)
+            attempt.current = { key, id: crypto.randomUUID() };
+          await api("polls", z.object({ id: z.number() }), {
+            ...poll,
+            operation: attempt.current.id,
           });
           created();
         } catch (e) {
           setMessage(e instanceof Error ? e.message : "Create failed.");
+          setBusy(false);
         }
       }}
     >
@@ -620,7 +634,9 @@ function PollCreator({ created }: { created: () => void }) {
         After the first vote only the deadline can change. Students see the
         chosen privacy before they vote.
       </p>
-      <button className="button primary">Open poll</button>
+      <button className="button primary" disabled={busy}>
+        {busy ? "Opening…" : "Open poll"}
+      </button>
       {message && (
         <p role="alert" className="error">
           {message}

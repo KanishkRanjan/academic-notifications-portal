@@ -37,7 +37,7 @@ MONTHS = {
     )
 }
 RANGE = re.compile(
-    r"\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:([A-Za-z]{3,9})\s*)?[-–to]+\s*(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})"
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:([A-Za-z]{3,9})\s*(?:,?\s*\d{4}\s*)?)?[-–to]+\s*(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})"
     r",?\s+(\d{4})\b"
 )
 
@@ -47,11 +47,14 @@ def week_from_text(*texts):
     for text in texts:
         for m in RANGE.finditer(text or ""):
             first, first_month, _, month, year = m.groups()
-            name = (first_month or month).lower()
-            number = next((v for k, v in MONTHS.items() if k.startswith(name[:3])), None)
-            if number and FIRST <= int(year) <= LAST:
+            number, last = (
+                next((v for k, v in MONTHS.items() if k.startswith(name[:3].lower())), None)
+                for name in (first_month or month, month)
+            )
+            if number and last and FIRST <= int(year) <= LAST:
                 try:
-                    return datetime.date(int(year), number, int(first))
+                    # A week from December to January carries the year in which it ends.
+                    return datetime.date(int(year) - (number > last), number, int(first))
                 except ValueError:
                     continue
     return None
@@ -91,69 +94,158 @@ def describe(text, room_pattern):
     return {"subject": subject, "kind": kind, "rooms": rooms, "named_group": named, "text": flat}
 
 
-def parse(grid, filename="", room_pattern=None):
-    room_pattern = re.compile(room_pattern or DEFAULT_ROOM)
-    issues = Issues()
-    tol = grid.tolerance
-    bands = grid.bands()
-    header = None
-    for band in bands:
-        if sum(1 for c in band if SLOT.match(c.text)) >= 2:
-            header = band
-            break
-    if header is None:
-        issues.block("no_time_header", "No row of time slots such as “09:00-09:30” was found.")
-        return {"week_start": None, "slots": [], "rows": [], "sessions": [], "issues": issues.items}
-    page = header[0].page
-    slots = []
-    label_columns = {}
-    for cell in header:
-        m = SLOT.match(cell.text)
-        if not m:
-            key = normal(cell.text)
-            if "sub" in key:
-                label_columns["group"] = cell
-            elif "batch" in key or "section" in key or "class" in key:
-                label_columns["batch"] = cell
-            elif "day" in key:
-                label_columns["day"] = cell
-            continue
-        h1, m1, h2, m2 = m.groups()
-        start, end = minutes(h1, m1), minutes(h2, m2)
-        if len(h1) > 2 or len(h2) > 2:
-            issues.warn("time_typo", f"Read the heading “{cell.text}” as {clock(start)}–{clock(end)}.", cell)
-        if not (0 <= start < end <= 24 * 60) or int(m1) > 59 or int(m2) > 59:
-            issues.block("bad_time", f"The heading “{cell.text}” is not a valid time range.", cell)
-            continue
-        slots.append({"x0": cell.x0, "x1": cell.x1, "start": start, "end": end, "label": cell.text})
-    for previous, slot in zip(slots, slots[1:]):
-        if slot["start"] != previous["end"]:
-            issues.warn(
-                "slot_gap",
-                f"Time headings jump from {clock(previous['end'])} to {clock(slot['start'])}.",
-                page=page,
-            )
-    for need in ("day", "batch"):
-        if need not in label_columns:
-            issues.block(
-                "missing_column", f"The timetable has no “{need.title()}” column heading.", page=page
-            )
-    if any(i["level"] == "blocking" for i in issues.items) or not slots:
-        return {"week_start": None, "slots": [], "rows": [], "sessions": [], "issues": issues.items}
+class Columns:
+    """The headings of one page: its day and batch columns, and its time slots."""
 
-    def column_of(cell):
-        for key, heading in label_columns.items():
+    def __init__(self, header, issues):
+        self.page, self.labels, self.slots = header[0].page, {}, []
+        for cell in header:
+            m = SLOT.match(cell.text)
+            if not m:
+                key = normal(cell.text)
+                if "sub" in key:
+                    self.labels["group"] = cell
+                elif "batch" in key or "section" in key or "class" in key:
+                    self.labels["batch"] = cell
+                elif "day" in key:
+                    self.labels["day"] = cell
+                continue
+            h1, m1, h2, m2 = m.groups()
+            start, end = minutes(h1, m1), minutes(h2, m2)
+            if len(h1) > 2 or len(h2) > 2:
+                issues.warn(
+                    "time_typo", f"Read the heading “{cell.text}” as {clock(start)}–{clock(end)}.", cell
+                )
+            if not (0 <= start < end <= 24 * 60) or int(m1) > 59 or int(m2) > 59:
+                issues.block("bad_time", f"The heading “{cell.text}” is not a valid time range.", cell)
+                self.usable = False
+                continue
+            self.slots.append({"x0": cell.x0, "x1": cell.x1, "start": start, "end": end, "label": cell.text})
+        for previous, slot in zip(self.slots, self.slots[1:]):
+            if slot["start"] != previous["end"]:
+                issues.warn(
+                    "slot_gap",
+                    f"Time headings jump from {clock(previous['end'])} to {clock(slot['start'])}.",
+                    page=self.page,
+                )
+        for need in ("day", "batch"):
+            if need not in self.labels:
+                self.usable = False
+                issues.block(
+                    "missing_column", f"The timetable has no “{need.title()}” column heading.", page=self.page
+                )
+        self.usable = self.usable and bool(self.slots)
+
+    usable = True
+
+    def of(self, cell):
+        for key, heading in self.labels.items():
             if heading.x0 < cell.cx < heading.x1:
                 return key
         return None
 
+    def carry_on(self, cells, tol):
+        """Whether these cells of a page without headings stand under the same columns."""
+        return all(
+            any(abs(c.x0 - h.x0) <= tol and abs(c.x1 - h.x1) <= tol for c in cells)
+            for h in self.labels.values()
+        )
+
+
+def parse(grid, filename="", room_pattern=None):
+    """Read every page or tab. One without headings of its own can only be the rest of the page before."""
+    room_pattern = re.compile(room_pattern or DEFAULT_ROOM)
+    issues = Issues()
+    headers = {}
+    for band in grid.bands():
+        if band[0].page not in headers and sum(1 for c in band if SLOT.match(c.text)) >= 2:
+            headers[band[0].page] = band
+    nothing = {"week_start": None, "slots": [], "rows": [], "sessions": []}
+    if not headers:
+        issues.block("no_time_header", "No row of time slots such as “09:00-09:30” was found.")
+        return {**nothing, "issues": issues.items}
+    columns, slots, rows, days, sessions = None, [], [], [], []
+    for number in sorted({c.page for c in grid.cells if c.text}):
+        cells = [c for c in grid.cells if c.page == number]
+        header = headers.get(number)
+        if header:
+            columns = Columns(header, issues)
+            if not columns.usable:
+                continue
+            slots += [s for s in columns.slots if s not in slots]
+        elif not (
+            grid.format == "pdf" and columns and columns.usable and columns.carry_on(cells, grid.tolerance)
+        ):
+            issues.warn(
+                "page_not_read",
+                f"{_page_name(grid, number)} has no row of time slots, so no classes were read from it.",
+                page=number,
+            )
+            continue
+        top = header[0].bottom if header else 0
+        page_rows, page_days = _read_page(grid, number, top, columns, room_pattern, sessions, issues)
+        taught = {(normal(r["batch"]), normal(r["group"]), r["day"]) for r in rows}
+        if any((normal(r["batch"]), normal(r["group"]), r["day"]) in taught for r in page_rows if r["day"]):
+            issues.block(
+                "page_repeats",
+                f"{_page_name(grid, number)} has a batch and day that an earlier one has too, and the classes "
+                "of both were read. If it is another week or an old copy, upload a file without it.",
+                page=number,
+            )
+        rows += page_rows
+        days += page_days
+    if not slots:
+        return {**nothing, "issues": issues.items}
+    week = week_from_text(grid.title, filename)
+    for page_number, text, box in grid.loose:
+        issues.warn(
+            "loose_text",
+            f"Text “{text}” on page {page_number} is outside every cell.",
+            page=page_number,
+            box=box,
+        )
+    for page_number, text, box in grid.overflow:
+        issues.note(
+            "overflow",
+            f"Text “{text}” runs across a cell border; it was read with its main cell.",
+            page=page_number,
+            box=box,
+        )
+    _check(sessions, issues)
+    if week and days and week.weekday() != min(d["index"] for d in days):
+        issues.warn(
+            "week_mismatch",
+            f"The title gives a week starting {week:%A %d %B %Y}, but the first day listed is "
+            f"{min(days, key=lambda d: d['index'])['label']}.",
+        )
+    for session in sessions:
+        session["date"] = (
+            (week + datetime.timedelta(days=session["day"] - week.weekday())).isoformat() if week else None
+        )
+    return {
+        "week_start": week.isoformat() if week else None,
+        "slots": [{"start": clock(s["start"]), "end": clock(s["end"]), "label": s["label"]} for s in slots],
+        "rows": [{"batch": r["batch"], "group": r["group"]} for r in rows],
+        "sessions": sessions,
+        "issues": issues.items,
+    }
+
+
+def _page_name(grid, number):
+    name = grid.pages[number - 1].get("name") if number <= len(grid.pages) else None
+    return f"The tab “{name}”" if name else f"Page {number}"
+
+
+def _read_page(grid, page, top, columns, room_pattern, sessions, issues):
+    """Add the classes of one page to `sessions`. Returns its rows and days."""
+    slots, tol = columns.slots, grid.tolerance
     first_slot = slots[0]["x0"]
-    below = [c for c in grid.cells if c.page == page and c.top >= header[0].bottom - tol]
+    below = [c for c in grid.cells if c.page == page and c.top >= top - tol]
     labels = defaultdict(list)
     blocks = []
     for cell in below:
         if cell.x1 <= first_slot + tol:
-            key = column_of(cell)
+            key = columns.of(cell)
             if key and cell.text:
                 labels[key].append(cell)
             elif cell.text:
@@ -183,18 +275,16 @@ def parse(grid, filename="", room_pattern=None):
         return best["start" if edge == "x0" else "end"] if abs(best[edge] - x) <= tol else None
 
     boundaries = sorted({s["x0"] for s in slots} | {s["x1"] for s in slots})
-    for number, x0, top, x1, bottom, shade in grid.fills:
-        if number != page or x0 < first_slot - tol or top < header[0].bottom - tol:
+    for number, x0, y0, x1, bottom, _ in grid.fills:
+        if number != page or x0 < first_slot - tol or y0 < top - tol:
             continue
         if not any(abs(x0 - b) <= tol for b in boundaries) or not any(abs(x1 - b) <= tol for b in boundaries):
             issues.block(
                 "fill_misaligned",
                 "A coloured block does not line up with the time columns; a cell border may be missing.",
                 page=number,
-                box=[round(v, 1) for v in (x0, top, x1, bottom)],
+                box=[round(v, 1) for v in (x0, y0, x1, bottom)],
             )
-    week = week_from_text(grid.title, filename)
-    sessions = []
     for cell in sorted(blocks, key=lambda c: (c.top, c.x0)):
         if not cell.text:
             if cell.fill:
@@ -267,38 +357,10 @@ def parse(grid, filename="", room_pattern=None):
                     f"{', '.join(g['group'] or g['batch'] for g in groups)}.",
                     session=session,
                 )
-    for page_number, text, box in grid.loose:
-        issues.warn(
-            "loose_text",
-            f"Text “{text}” on page {page_number} is outside every cell.",
-            page=page_number,
-            box=box,
-        )
-    for page_number, text, box in grid.overflow:
-        issues.note(
-            "overflow",
-            f"Text “{text}” runs across a cell border; it was read with its main cell.",
-            page=page_number,
-            box=box,
-        )
-    _check(sessions, issues)
-    if week and days and week.weekday() != min(d["index"] for d in days):
-        issues.warn(
-            "week_mismatch",
-            f"The title gives a week starting {week:%A %d %B %Y}, but the first day listed is "
-            f"{min(days, key=lambda d: d['index'])['label']}.",
-        )
-    for session in sessions:
-        session["date"] = (
-            (week + datetime.timedelta(days=session["day"] - week.weekday())).isoformat() if week else None
-        )
-    return {
-        "week_start": week.isoformat() if week else None,
-        "slots": [{"start": clock(s["start"]), "end": clock(s["end"]), "label": s["label"]} for s in slots],
-        "rows": [{"batch": r["batch"], "group": r["group"]} for r in rows],
-        "sessions": sessions,
-        "issues": issues.items,
-    }
+    for row in rows:
+        inside = [d for d in days if d["cell"].top - tol <= row["cell"].cy <= d["cell"].bottom + tol]
+        row["day"] = inside[0]["label"][:3].casefold() if len(inside) == 1 else None
+    return rows, days
 
 
 def _overlap(a, b):
