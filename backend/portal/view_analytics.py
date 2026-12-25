@@ -5,8 +5,10 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Sum, Min
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from . import publishing
 from .account_recovery import client_address
 from .models import GuestViewDaily, Revision
 
@@ -26,6 +28,8 @@ def record_guest_view(request, revision_id):
         effective_at__lte=timezone.now(),
         item__withdrawn=False,
     )
+    if publishing.replaced(revision):
+        raise Http404
     if (
         request.user.is_authenticated
         or not settings.ANONYMOUS_VIEWS_ENABLED

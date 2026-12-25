@@ -25,7 +25,7 @@ x-app: &app
   volumes:
     - ${PORTAL_DATA_ROOT:?Set an absolute data path}/static:/app/.runtime/static
     - ${PORTAL_DATA_ROOT}/mail:/app/.runtime/mail
-  networks: [inside, outside]
+  networks: [inside, cloud]
 
 services:
   db:
@@ -70,28 +70,48 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
+  # Fetches the waiting files and records the results. It never opens a file itself.
   scanner:
     <<: *app
     profiles: [scanning]
+    restart: unless-stopped
+    environment:
+      DEBUG: '0'
+      DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
+      UPLOAD_SCAN_COMMAND: /app/scripts/clamav-ask
+      CLAMAV_SOCKET: /app/.runtime/scan/socket
+      TMPDIR: /app/.runtime/tmp
+    volumes:
+      - scan:/app/.runtime/scan
+    command: [python, backend/manage.py, scan_uploads, --watch]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_started
+  # Opens files from strangers. So it has no network, no secret and no database: only the file it is given.
+  clamav:
+    <<: *safe
+    cap_drop: [ALL]
+    init: true
+    pids_limit: 50
     mem_limit: 2500m
+    network_mode: none
     image: campus-portal-scanner:local
     build:
       context: ..
       dockerfile: deploy/backend.Dockerfile
       target: scanner
+    profiles: [scanning]
     restart: unless-stopped
     environment:
-      DEBUG: '0'
-      DATABASE_URL: postgresql://portal:${POSTGRES_PASSWORD}@db:5432/academic_portal
-      UPLOAD_SCAN_COMMAND: /app/scripts/clamav-scan
+      CLAMAV_SOCKET: /app/.runtime/scan/socket
       CLAMAV_TMPDIR: /app/.runtime/tmp
-      TMPDIR: /app/.runtime/tmp
     volumes:
       - signatures:/var/lib/clamav:ro
-    command: [python, backend/manage.py, scan_uploads, --watch]
+      - scan:/app/.runtime/scan
+    command: [python, scripts/clamav-service]
     depends_on:
-      init:
-        condition: service_completed_successfully
       signatures:
         condition: service_started
   signatures:
@@ -144,11 +164,14 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
-# The database and the page server have no way out to the internet.
+# The database and the page server have no way out to the internet. On AWS only the containers on "cloud"
+# reach the rights of the server, see guard-rights.
 networks:
   inside:
     internal: true
   outside:
+  cloud:
 volumes:
   signatures:
+  scan:
   caddy-data:

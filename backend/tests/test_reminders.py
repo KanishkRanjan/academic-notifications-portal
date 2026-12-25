@@ -1,6 +1,6 @@
 """Reminders: the right students, once a day, on schedule, and only while they are still needed."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -47,6 +47,17 @@ class ReminderTests(ReportData, TestCase):
     def run_daily(self, days=0, hours=0):
         with self.at(days, hours):
             return reminders.queue_automatic()
+
+    def test_a_post_with_a_problem_does_not_stop_the_reminders_of_the_others(self):
+        broken, fine = self.publish("Broken", deadline=1), self.publish("Fine", deadline=1)
+        Revision.objects.filter(pk=broken.pk).update(deadline=datetime(9999, 12, 31, 23, tzinfo=UTC))
+        with self.assertLogs("portal.reminders") as log:
+            self.run_daily()
+        self.assertEqual(
+            log.output, [f"ERROR:portal.reminders:Reminders for version {broken.pk} failed: OverflowError"]
+        )
+        self.assertTrue(Reminder.objects.filter(revision=fine).exists())
+        self.assertFalse(Reminder.objects.filter(revision=broken).exists())
 
     def test_staff_remind_only_students_who_still_miss_it(self):
         post = self.publish()

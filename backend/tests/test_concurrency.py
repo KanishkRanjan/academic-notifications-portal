@@ -390,3 +390,62 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
                 upload = Upload.objects.get()
                 self.assertEqual(upload.scan_attempts, 1)
                 self.assertEqual(upload.scan, "clean")
+
+    def test_nobody_waits_while_a_file_is_stored_or_read(self):
+        """While a file is on its way, another connection can still take the lock of the portal."""
+        from unittest.mock import patch
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.db import transaction
+        from django.utils import timezone
+
+        from portal import files, forms, upload_storage
+        from portal.models import FormVersion, PortalState, Upload
+        from s3_test_support import mock_upload_bucket
+
+        def lock():
+            with transaction.atomic():
+                PortalState.objects.select_for_update(nowait=True).get(pk=1)
+            return True
+
+        def pdf():
+            return SimpleUploadedFile("file.pdf", b"%PDF-1.4 text")
+
+        used = []
+
+        def watched(name, work):
+            def run(*args):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(self.worker, lock).result()
+                used.append(name)
+                return work(*args)
+
+            return patch.object(upload_storage, name, run)
+
+        student, publisher = (User.objects.get(username=name) for name in ("student", "publisher"))
+        version = FormVersion.objects.first()
+        FormVersion.objects.filter(pk=version.pk).update(
+            schema={"fields": [{"id": "proof", "type": "upload", "label": "Proof", "required": True}]}
+        )
+        version.refresh_from_db()
+        post = {"kind": "general", "title": "T", "body": "B", "summary": "S", "effective_at": timezone.now()}
+        with (
+            mock_upload_bucket(),
+            watched("put", upload_storage.put),
+            watched("read", upload_storage.read),
+        ):
+            proof = files.store(student, pdf(), form_version=version)
+            Upload.objects.filter(pk=proof.pk).update(scan="clean")
+            forms.submit(student, version, {"proof": str(proof.pk)})
+            self.assertEqual(used, ["put", "read"])
+            draft = publishing.write_revision(publisher, {**post, "audience": ["college"]})
+            for _ in range(2):
+                files.store(publisher, pdf(), revision=draft)
+            Upload.objects.filter(revision=draft).update(scan="clean")
+            publishing.transition(publisher, draft, "publish")
+            used.clear()
+            correction = publishing.new_version(publisher, post, draft.item)
+            self.assertEqual((used, correction.attachments.count()), (["read", "put"] * 2, 2))
+            used.clear()
+            documents.create(User.objects.get(username="owner"), "seating", "Plan", [pdf()])
+            self.assertEqual(used, ["put"])

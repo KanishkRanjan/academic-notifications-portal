@@ -9,6 +9,7 @@ emails for that type of post. A phone that is turned on rings too. It is not pro
 """
 
 import datetime
+import logging
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -18,6 +19,8 @@ from django.utils import timezone
 
 from . import access, phones, post_requests, reports
 from .models import Outbox, Recipient, Reminder, Revision
+
+logger = logging.getLogger(__name__)
 
 PREFIX = "reminder:"
 WEEK = datetime.timedelta(days=7)
@@ -146,15 +149,25 @@ def _due(revision, now, asks):
 
 @transaction.atomic
 def queue_automatic():
-    """Send the automatic reminders due today. Running it again the same day sends nothing more."""
+    """Send the automatic reminders due today. Running it again the same day sends nothing more.
+
+    A post with a problem is left out and named in the log, so that the others still get theirs.
+    """
     access.lock_portal()
     now, total = timezone.now(), 0
     revisions = [r for r in reports.current_versions(now) if post_requests.asked(r)]
     for revision in revisions:
-        asks = post_requests.Asks([revision], now)
-        for kind, deadline, recipients in _due(revision, now, asks):
-            if recipients:
-                total += len(_send(revision, recipients, kind, now, deadline=deadline))
+        try:
+            with transaction.atomic():
+                asks = post_requests.Asks([revision], now)
+                total += sum(
+                    len(_send(revision, recipients, kind, now, deadline=deadline))
+                    for kind, deadline, recipients in _due(revision, now, asks)
+                    if recipients
+                )
+        except Exception as error:
+            # Only the kind: the text of an error can hold an address or a name.
+            logger.error("Reminders for version %s failed: %s", revision.pk, type(error).__name__)
     return total
 
 

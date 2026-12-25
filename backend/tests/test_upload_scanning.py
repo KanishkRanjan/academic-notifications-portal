@@ -1,7 +1,11 @@
 import io
 import os
+import socket
+import subprocess
+import sys
 import tempfile
 import textwrap
+import time
 import zipfile
 from datetime import timedelta
 from pathlib import Path
@@ -10,7 +14,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 from portal import files, forms, publishing, upload_scanning, upload_storage
@@ -464,3 +468,83 @@ class RealClamAVTests(TestCase):
         client = Client()
         client.force_login(self.student)
         self.assertEqual(client.get(f"/api/files/{upload.pk}").status_code, 403)
+
+
+class ScanServiceTests(SimpleTestCase):
+    """The part that opens files from strangers runs apart, and answers the portal over a socket."""
+
+    SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+    def setUp(self):
+        runtime = self.SCRIPTS.parent / ".runtime"
+        runtime.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=runtime, prefix="s")
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        # Stands in for ClamAV: the file itself says how its scan ends.
+        clamscan = self.folder / "clamscan"
+        clamscan.write_text(
+            f"#!{sys.executable}\nimport os, sys, time\n"
+            "word = open(sys.argv[-1]).read().strip()\n"
+            "open(os.environ['PIDS'], 'a').write(f'{os.getpid()}\\n')\n"
+            "time.sleep(60) if word == 'slow' else sys.exit({'good': 0, 'bad': 1}.get(word, 2))\n"
+        )
+        clamscan.chmod(0o700)
+        self.pids = self.folder / "pids"
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "CLAMAV_BINARY": str(clamscan),
+            "CLAMAV_DATABASE": temp.name,
+            "CLAMAV_TMPDIR": temp.name,
+            "CLAMAV_SOCKET": str(self.folder / "socket"),
+            "PIDS": str(self.pids),
+        }
+
+    def serve(self):
+        service = subprocess.Popen([sys.executable, self.SCRIPTS / "clamav-service"], env=self.env)
+        self.addCleanup(service.wait)
+        self.addCleanup(service.kill)
+        self.until(lambda: (self.folder / "socket").exists())
+
+    def until(self, ready):
+        for _ in range(200):
+            if ready():
+                return
+            time.sleep(0.05)
+        self.fail("It took too long.")
+
+    def ask(self, text, **options):
+        file = self.folder / "file"
+        file.write_text(text)
+        command = [sys.executable, self.SCRIPTS / "clamav-ask", file]
+        return subprocess.run(command, env=self.env, **options).returncode
+
+    def test_only_a_finished_scan_lets_a_file_through(self):
+        self.assertEqual(self.ask("good"), 2)  # nobody answers yet
+        self.serve()
+        self.assertEqual([self.ask(word) for word in ("good", "bad", "odd", "", "good")], [0, 1, 2, 2, 0])
+        self.assertEqual(list(self.folder.glob("scan-*")), [])
+
+    def test_a_scan_that_nobody_waits_for_ends_and_the_next_one_runs(self):
+        self.serve()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.ask("slow", timeout=2)
+        self.assertEqual(self.ask("good"), 0)
+        slow = int(self.pids.read_text().split()[0])
+
+        def gone():
+            try:
+                os.kill(slow, 0)
+            except ProcessLookupError:
+                return True
+
+        self.until(gone)
+
+    def test_a_message_cut_off_or_too_large_is_an_error(self):
+        self.serve()
+        for size, sent in ((10, b"good"), (13 * 1024 * 1024, b""), (0, b"")):
+            with self.subTest(size), socket.socket(socket.AF_UNIX) as asker:
+                asker.connect(self.env["CLAMAV_SOCKET"])
+                asker.sendall(size.to_bytes(8, "big") + sent)
+                asker.shutdown(socket.SHUT_WR)
+                self.assertEqual(asker.recv(1), b"2")

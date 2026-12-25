@@ -4,6 +4,7 @@ import datetime
 import re
 from collections import defaultdict
 
+from ..dates import FIRST, LAST
 from .issues import Issues
 
 SLOT = re.compile(r"^\s*(\d{1,3})\s*[:.]\s*(\d{2})\s*[-–—to]+\s*(\d{1,3})\s*[:.]\s*(\d{2})\s*$", re.I)
@@ -48,7 +49,7 @@ def week_from_text(*texts):
             first, first_month, _, month, year = m.groups()
             name = (first_month or month).lower()
             number = next((v for k, v in MONTHS.items() if k.startswith(name[:3])), None)
-            if number:
+            if number and FIRST <= int(year) <= LAST:
                 try:
                     return datetime.date(int(year), number, int(first))
                 except ValueError:

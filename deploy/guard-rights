@@ -1,0 +1,9 @@
+#!/bin/sh
+# Only containers on one network may ask for the server's own AWS rights. Run as root, any number of times.
+#   deploy/guard-rights ADDRESS BRIDGE
+# Whatever another container sends to ADDRESS is dropped. The server itself is not affected: what it sends
+# never passes this chain.
+set -eu
+rule="PREROUTING --destination $1 ! --in-interface $2 --jump DROP"
+# shellcheck disable=SC2086
+iptables --table raw --check $rule 2>/dev/null || iptables --table raw --append $rule

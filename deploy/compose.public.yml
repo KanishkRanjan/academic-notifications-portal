@@ -6,3 +6,8 @@ services:
     volumes:
       - ./Caddyfile.public:/etc/caddy/Caddyfile:ro
       - ./Caddyfile.rules:/etc/caddy/Caddyfile.rules:ro
+# deploy/server-setup lets only this network reach the rights of the server, by the name of its bridge.
+networks:
+  cloud:
+    driver_opts:
+      com.docker.network.bridge.name: portal-cloud

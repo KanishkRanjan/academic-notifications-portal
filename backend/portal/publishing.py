@@ -10,7 +10,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 from django.utils.text import slugify
 from . import audiences, phones, post_requests
-from .access import audit, clean_reason, has_global, lock_portal, require, require_content
+from .access import audit, clean_reason, content_allowed, has_global, lock_portal, require, require_content
 from .models import (
     AnnouncementTopic,
     Approval,
@@ -97,6 +97,26 @@ def operative_revisions(items, at=None):
         .order_by("item_id", "-effective_at", "-number")
         .distinct("item_id")
     }
+
+
+# Anybody may read the old versions of a policy. A timetable's notice is never public.
+KEEPS_OLD = ("policy", "timetable")
+
+
+def replaced(revision, at=None):
+    """Whether another version has taken the place of this one, so that the public no longer reads it."""
+    if revision.item.kind in KEEPS_OLD or revision.state != "published":
+        return False
+    at = at or timezone.now()
+    return revision.effective_at <= at and operative(revision.item, at).pk != revision.pk
+
+
+def reads_old(user, item):
+    """Staff who work with a post, or read its reports, may still read the versions that were replaced."""
+    return any(
+        content_allowed(user, action, item.area, item.kind)
+        for action in ("write", "review", "approve", "publish", "reports")
+    )
 
 
 def fingerprint(revision):
@@ -376,7 +396,6 @@ def _unpublished(actor, revision):
     return revision
 
 
-@transaction.atomic
 def new_version(actor, data, item, remove_files=(), base=None):
     """Start a correction of a published version: `base`, or the one that starts last.
 
@@ -384,15 +403,29 @@ def new_version(actor, data, item, remove_files=(), base=None):
     """
     from . import files
 
-    lock_portal()
+    if data.get("kind", item.kind) != item.kind:
+        raise ValidationError(FIXED_AUDIENCE)
+    require_content(actor, "write", item.area, item.kind)
+    _not_taken_down(item)
+    base = base or latest_published([item.pk]).get(item.pk)
+    # A published version never changes, so its files can be copied before the lock.
+    copies = files.copy_files(files.kept_files(base, remove_files)) if base else []
+    try:
+        with transaction.atomic():
+            lock_portal()
+            _not_taken_down(item)
+            revision = write_revision(actor, data, item)
+            files.attach_copies(actor, copies, revision)
+    except Exception:
+        files.discard(copies)
+        raise
+    return revision
+
+
+def _not_taken_down(item):
     item.refresh_from_db(fields=["withdrawn"])
     if item.withdrawn:
         raise ValidationError("This post is taken down. Put it back before you change it.")
-    base = base or latest_published([item.pk]).get(item.pk)
-    revision = write_revision(actor, data, item)
-    if base:
-        files.carry_over(actor, base, revision, remove_files)
-    return revision
 
 
 @transaction.atomic

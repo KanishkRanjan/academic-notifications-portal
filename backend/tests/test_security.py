@@ -727,6 +727,18 @@ class SmallerTests(Seeded):
         deep = '{"title": ' + "[" * 600 + "]" * 600 + "}"
         self.assertEqual(send("posts", deep).status_code, 400)
 
+    def test_a_message_that_is_no_set_of_values_is_refused(self):
+        for user in (None, self.student, self.owner):
+            client = Client(raise_request_exception=False)
+            if user:
+                client.force_login(user)
+            for route in ("posts", "login", "forms", "polls", "roles", "inbox/read", "phones", "meetings"):
+                for body in ("[]", "[1]", "5", "true", "null", '"text"'):
+                    with self.subTest(user=str(user), route=route, body=body):
+                        answer = client.post(f"/api/{route}", body, content_type="application/json")
+                        self.assertEqual(answer.status_code, 400)
+                        self.assertIn("with their names", answer.json()["detail"][0])
+
     def test_only_staff_receive_the_list_of_sections(self):
         client = Client()
         visitor = client.get("/api/session").json()

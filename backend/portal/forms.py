@@ -8,7 +8,7 @@ from .account_recovery import allowed
 from .models import Submission, SubmissionRevision, Upload, FormVersion
 
 LARGEST = 1e15  # beyond this a number loses digits, and a report cannot add it up
-CHANGES = 30  # times that one person may change the answers to one form in a day
+CHANGES = 30  # times that one person may change the answers to one form in a day, after the first send
 FIELD_TYPES = {"text", "textarea", "number", "date", "select", "radio", "checkbox", "multi", "upload"}
 
 
@@ -91,10 +91,6 @@ def validate_answers(version, data, user):
                     scan="clean",
                 ).exists()
             )
-        if kind == "upload" and valid:
-            from .files import verified_bytes
-
-            verified_bytes(Upload.objects.get(pk=value))
         if not valid:
             if kind == "upload":
                 raise ValidationError(
@@ -116,9 +112,8 @@ def latest(submissions):
     ]
 
 
-@transaction.atomic
-def submit(user, version, data):
-    lock_portal()
+def _check(user, version, data):
+    """Refuse answers that cannot be saved now. Returns what this person sent before, if anything."""
     if (
         not version.published
         or version.deadline <= timezone.now()
@@ -131,14 +126,33 @@ def submit(user, version, data):
     previous = Submission.objects.filter(version=version, user=user).first()
     if previous and not version.editable:
         raise ValidationError("A response has already been recorded. This form does not allow changes.")
-    if previous:
-        if next(iter(latest([previous])))["data"] == data:
+    return previous
+
+
+def _unchanged(previous, data):
+    return bool(previous) and next(iter(latest([previous])))["data"] == data
+
+
+def submit(user, version, data):
+    from .files import verified_bytes
+
+    previous = _check(user, version, data)
+    if _unchanged(previous, data):
+        return previous
+    # Every send that gets this far counts, also a first one: it reads the files from the storage.
+    if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES + 1, 86400):
+        raise ValidationError("You sent these answers many times today. Try again tomorrow.")
+    files = [data[f["id"]] for f in version.schema["fields"] if f["type"] == "upload" and data.get(f["id"])]
+    # Before the lock of the portal, because storage can take many seconds and everybody would wait.
+    for upload in Upload.objects.filter(pk__in=files):
+        verified_bytes(upload)
+    with transaction.atomic():
+        lock_portal()
+        version = FormVersion.objects.get(pk=version.pk)
+        previous = _check(user, version, data)
+        if _unchanged(previous, data):
             return previous
-        if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES, 86400):
-            raise ValidationError("You changed these answers many times today. Try again tomorrow.")
-    submission = previous or Submission.objects.create(version=version, user=user)
-    SubmissionRevision.objects.create(submission=submission, data=data)
-    for field in version.schema["fields"]:
-        if field["type"] == "upload" and data.get(field["id"]):
-            Upload.objects.filter(pk=data[field["id"]], owner=user).update(submission=submission)
+        submission = previous or Submission.objects.create(version=version, user=user)
+        SubmissionRevision.objects.create(submission=submission, data=data)
+        Upload.objects.filter(pk__in=files, owner=user).update(submission=submission)
     return submission

@@ -25,6 +25,8 @@ prepare_target() {
 cleanup() {
     status=$?
     trap - EXIT
+    docker logs rehearsal-clamav >&2 || true
+    docker rm --force rehearsal-clamav >/dev/null 2>&1 || true
     for target in source restored; do
         select_target "$target"
         if [ "$status" -ne 0 ]; then
@@ -33,6 +35,7 @@ cleanup() {
         fi
         compose --profile scanning down --volumes --remove-orphans || true
     done
+    docker network rm rehearsal-cloud rehearsal-other >/dev/null 2>&1 || true
     exit "$status"
 }
 trap cleanup EXIT
@@ -43,6 +46,7 @@ docker run --rm -e PORTAL_HOST=portal.example -v "$PWD/deploy/Caddyfile.public:/
 PORTAL_DATA_ROOT="$work" docker compose -f deploy/compose.yml -f deploy/compose.public.yml config --quiet
 sh -n deploy/server-setup
 sh -n deploy/aws-server
+sh -n deploy/guard-rights
 verify() {
     attempt=0
     until compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$work/ca.crt" 2>/dev/null &&
@@ -56,9 +60,51 @@ verify() {
 select_target source
 prepare_target
 compose config --quiet
-compose --profile scanning build init frontend scanner
-# Exercise the scanner image and adapter without a CDN dependency.
-compose --profile scanning run --rm --no-deps -T scanner sh -ec 'clamscan --version; test -x /app/scripts/clamav-scan; freshclam --version'
+compose --profile scanning build init frontend clamav
+# Only containers on the chosen network reach an address that stands in for the one with the server's rights.
+mkdir "$work/empty"
+sudo ip address add 192.0.2.80/32 dev lo
+python3 -m http.server 8099 --bind 192.0.2.80 --directory "$work/empty" >/dev/null 2>&1 &
+docker network create --opt com.docker.network.bridge.name=rehearsal-cloud rehearsal-cloud >/dev/null
+docker network create rehearsal-other >/dev/null
+reach() { docker run --rm --network "$1" caddy:2 wget -q -T 5 -O /dev/null http://192.0.2.80:8099/; }
+reach rehearsal-cloud
+reach rehearsal-other
+sudo deploy/guard-rights 192.0.2.80 rehearsal-cloud
+sudo deploy/guard-rights 192.0.2.80 rehearsal-cloud
+test "$(sudo iptables --table raw --list-rules PREROUTING | grep -c 192.0.2.80)" = 1
+reach rehearsal-cloud
+if reach rehearsal-other; then
+    echo 'A container that does not need the rights of the server still reaches them.' >&2
+    exit 1
+fi
+# The whole way of a scan, with one invented signature and no CDN. Such a signature has no date, so a small
+# script leaves out the one option that asks for its age.
+compose --profile scanning run --rm --no-deps -T signatures sh -ec '
+    freshclam --version
+    echo "$(printf bad-file | md5sum | cut -d" " -f1):8:Rehearsal.Test" > /var/lib/clamav/rehearsal.hdb'
+compose --profile scanning run --rm --no-deps -T scanner sh -ec 'cat > .runtime/scan/clamscan; chmod 755 .runtime/scan/clamscan' <<'EOF'
+#!/bin/sh
+for option; do
+    shift
+    case "$option" in --fail-if-cvd-older-than=*) ;; *) set -- "$@" "$option" ;; esac
+done
+exec /usr/bin/clamscan "$@"
+EOF
+compose --profile scanning run --detach --name rehearsal-clamav --no-deps -e CLAMAV_BINARY=/app/.runtime/scan/clamscan clamav
+compose --profile scanning run --rm --no-deps -T scanner sh -ec '
+    cd .runtime/tmp && printf good-file > good && printf bad-file > bad
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do test -S "$CLAMAV_SOCKET" && break; sleep 1; done
+    /app/scripts/clamav-ask good
+    code=0; /app/scripts/clamav-ask bad || code=$?
+    test "$code" = 1'
+# Whoever breaks out of ClamAV finds no network and no secret.
+docker exec rehearsal-clamav python -c '
+import os
+assert os.listdir("/sys/class/net") == ["lo"], os.listdir("/sys/class/net")
+found = [name for name in os.environ if any(word in name for word in ("SECRET", "PASSWORD", "DATABASE_URL"))]
+assert not found, found'
+docker rm --force rehearsal-clamav >/dev/null
 compose up -d --wait --wait-timeout 150
 compose run --rm --no-deps -T backend python backend/manage.py bootstrap_college --owner-username rehearsal.owner --owner-email owner@example.invalid --credentials-file /app/.runtime/mail/initial-owner.txt
 # Use a separate fresh database for the synthetic dataset so empty-college bootstrap stays tested.

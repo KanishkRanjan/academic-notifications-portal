@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from .dates import sensible
 from .models import (
     Area,
     Assignment,
@@ -102,7 +103,9 @@ CATALOGUE = (
     _entry("notification.retry", "Notifications", "Retry failed deliveries", "Resend failed notice emails."),
     _entry("form.manage", "Forms", "Manage forms", "Create, edit and publish form versions."),
     _entry("form.responses", "Forms", "Read responses", "Read submitted responses and their files."),
-    _entry("form.export", "Forms", "Export responses", "Download responses as CSV."),
+    _entry(
+        "form.export", "Forms", "Export responses", "Download responses as CSV. Needs Read responses too."
+    ),
     _entry("poll.manage", "Polls", "Manage polls", "Create, publish and close polls."),
     _entry("poll.participation", "Polls", "See participation", "See who has and has not voted."),
     _entry(
@@ -111,7 +114,12 @@ CATALOGUE = (
         "See identified answers",
         "See each person's answer in identified polls. Anonymous answers are never linked to people.",
     ),
-    _entry("poll.export", "Polls", "Export poll reports", "Download poll reports as CSV."),
+    _entry(
+        "poll.export",
+        "Polls",
+        "Export poll reports",
+        "Download poll reports as CSV. Needs See participation too.",
+    ),
     _entry("files.scan", "Files", "Inspect attachment scans", "See scan status and retry failed scans."),
     _entry(
         "files.scan.skip",
@@ -990,7 +998,7 @@ def college_time(value, field, default=None):
         raise ValidationError({field: "Enter a valid date and time."})
     if timezone.is_naive(result):
         result = timezone.make_aware(result, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-    return result
+    return sensible(result)
 
 
 def assignment_status(assignment, now=None):

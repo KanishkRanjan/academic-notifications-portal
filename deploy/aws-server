@@ -82,8 +82,9 @@ apt-get update -q && apt-get install -qy git
 git clone --depth 1 --branch "${PORTAL_VERSION:-main}" https://github.com/KanishkRanjan/academic-notifications-portal.git /opt/portal
 /opt/portal/deploy/server-setup $host $region $bucket $sender $demo
 EOF
-    # Two hops let the containers use the server's rights too. Building needs more than the small share
-    # of processor time that this type has by default; AWS bills only the extra time used.
+    # Two hops let the containers use the server's rights too; server-setup keeps them from those that need
+    # none. Building needs more than the small share of processor time that this type has by default; AWS
+    # bills only the extra time used.
     tries=0
     until server=$(aws ec2 run-instances --image-id "$image" --instance-type "${INSTANCE_TYPE:-t4g.small}" \
         --iam-instance-profile Name=$name --security-group-ids "$group" --user-data "file://$start" \

@@ -2,12 +2,13 @@ import hashlib
 import io
 from pathlib import Path
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import FileResponse
 from django.db import transaction
 from PIL import Image
 from django.utils import timezone
-from . import account_recovery, upload_storage
+from . import account_recovery, publishing, upload_storage
 from .access import require, content_allowed, lock_portal, audit
 from .models import Audit, Upload, AccountSecurity, Revision, FormVersion
 
@@ -65,64 +66,76 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
                 img.verify()
         except Exception as exc:
             raise ValidationError("Invalid image.") from exc
-    stored = None
+    revision, form_version = _may_add(user, revision, form_version, scan_override_reason)
+    upload = Upload(
+        owner=user,
+        filename=name[:150],
+        mime=TYPES[ext],
+        size=len(raw),
+        digest=hashlib.sha256(raw).hexdigest(),
+        revision=revision,
+        form_version=form_version,
+        scan="bypassed" if scan_override_reason is not None else "quarantined",
+        scan_detail="An authorized publisher skipped the malware scan."
+        if scan_override_reason is not None
+        else "",
+    )
+    # Storage can take many seconds, and whoever holds the lock of the portal makes everybody wait.
+    # So the file goes there first, and what allowed it is checked again under the lock.
+    upload_storage.put(upload, raw)
     try:
         with transaction.atomic():
             lock_portal()
-            if (
-                not user.is_authenticated
-                or not user.is_active
-                or AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
-            ):
-                raise PermissionDenied("Use an active account with its password set.")
-            if revision:
-                revision = Revision.objects.get(pk=revision.pk)
-                require_write(user, revision)
-            if scan_override_reason is not None:
-                if not revision or revision.item.kind != "general" or form_version:
-                    raise PermissionDenied("Scan overrides are available only for announcement attachments.")
-                require(user, "files.scan.skip", revision.item.area)
-                if (
-                    not isinstance(scan_override_reason, str)
-                    or not 1 <= len(scan_override_reason.strip()) <= 500
-                ):
-                    raise ValidationError("Enter a reason for skipping the scan, up to 500 characters.")
-            if form_version:
-                form_version = FormVersion.objects.get(pk=form_version.pk)
-                if (
-                    not form_version.published
-                    or form_version.deadline <= timezone.now()
-                    or not form_version.audience.filter(pk=user.pk).exists()
-                ):
-                    raise PermissionDenied("You cannot upload to this form.")
-                asked = sum(field["type"] == "upload" for field in form_version.schema["fields"])
-                unsent = Upload.objects.filter(owner=user, form_version=form_version, submission=None)
-                if unsent.count() >= max(UNSENT, 3 * asked):
-                    raise ValidationError("You have added many files to this form. Send it first.")
-            upload = Upload.objects.create(
-                owner=user,
-                filename=name[:150],
-                mime=TYPES[ext],
-                size=len(raw),
-                digest=hashlib.sha256(raw).hexdigest(),
-                revision=revision,
-                form_version=form_version,
-                scan="bypassed" if scan_override_reason is not None else "quarantined",
-                scan_detail="An authorized publisher skipped the malware scan."
-                if scan_override_reason is not None
-                else "",
+            upload.revision, upload.form_version = _may_add(
+                user, revision, form_version, scan_override_reason
             )
-            upload_storage.put(upload, raw)
-            stored = upload
+            upload.save(force_insert=True)
             if revision:
                 audit(user, "revision.file.add", revision.pk, details={"file": upload.filename})
             if scan_override_reason is not None:
                 audit(user, "upload.scan_bypassed", upload.pk, scan_override_reason.strip())
-            return upload
     except Exception:
-        if stored is not None:
-            upload_storage.delete(stored)
+        upload_storage.delete(upload)
         raise
+    return upload
+
+
+def forget(upload):
+    """Remove a stored file that nothing uses yet."""
+    upload_storage.delete(upload)
+    Upload.objects.filter(pk=upload.pk).delete()
+
+
+def _may_add(user, revision, form_version, scan_override_reason):
+    """Refuse a file that this person may not add here now. Returns both records as they are now."""
+    if (
+        not user.is_authenticated
+        or not User.objects.filter(pk=user.pk, is_active=True).exists()
+        or AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
+    ):
+        raise PermissionDenied("Use an active account with its password set.")
+    if revision:
+        revision = Revision.objects.get(pk=revision.pk)
+        require_write(user, revision)
+    if scan_override_reason is not None:
+        if not revision or revision.item.kind != "general" or form_version:
+            raise PermissionDenied("Scan overrides are available only for announcement attachments.")
+        require(user, "files.scan.skip", revision.item.area)
+        if not isinstance(scan_override_reason, str) or not 1 <= len(scan_override_reason.strip()) <= 500:
+            raise ValidationError("Enter a reason for skipping the scan, up to 500 characters.")
+    if form_version:
+        form_version = FormVersion.objects.get(pk=form_version.pk)
+        if (
+            not form_version.published
+            or form_version.deadline <= timezone.now()
+            or not form_version.audience.filter(pk=user.pk).exists()
+        ):
+            raise PermissionDenied("You cannot upload to this form.")
+        asked = sum(field["type"] == "upload" for field in form_version.schema["fields"])
+        unsent = Upload.objects.filter(owner=user, form_version=form_version, submission=None)
+        if unsent.count() >= max(UNSENT, 3 * asked):
+            raise ValidationError("You have added many files to this form. Send it first.")
+    return revision, form_version
 
 
 def require_write(user, revision):
@@ -246,17 +259,19 @@ def detach(user, upload):
     audit(user, "upload.detached", upload.pk, "Removed from draft; stored record retained")
 
 
-@transaction.atomic
-def carry_over(user, source, target, leave_out=()):
-    """Give a new draft the files of the version it corrects. A scan result belongs to the bytes, so it
-    stays valid, and so does a recorded reason for skipping the scan."""
+def kept_files(source, leave_out=()):
+    """The files of a published version that its correction starts with."""
+    kept = source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS).order_by("pk")
+    return [upload for upload in kept if str(upload.pk) not in leave_out]
+
+
+def copy_files(uploads):
+    """Store these files once more, for another version. Call it without the lock of the portal, because
+    storage can take many seconds. The caller deletes the copies when it does not use them."""
     copies = []
     try:
-        for upload in source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS).order_by("pk"):
-            if str(upload.pk) in leave_out:
-                continue
-            copy = Upload.objects.create(
-                revision=target,
+        for upload in uploads:
+            copy = Upload(
                 **{
                     field: getattr(upload, field)
                     for field in (
@@ -270,17 +285,30 @@ def carry_over(user, source, target, leave_out=()):
                         "scanned_at",
                         "alt",
                     )
-                },
+                }
             )
             upload_storage.put(copy, verified_bytes(upload))
-            copies.append(copy)
-            skipped = Audit.objects.filter(action="upload.scan_bypassed", target=str(upload.pk)).first()
-            if skipped:
-                audit(user, skipped.action, copy.pk, skipped.reason, {"copied_from": str(upload.pk)})
+            copies.append((upload, copy))
     except Exception:
-        for copy in copies:
-            upload_storage.delete(copy)
+        discard(copies)
         raise
+    return copies
+
+
+def discard(copies):
+    for _, copy in copies:
+        upload_storage.delete(copy)
+
+
+def attach_copies(user, copies, target):
+    """Give a new draft its files. A scan result belongs to the bytes, so it stays valid, and so does a
+    recorded reason for skipping the scan."""
+    for upload, copy in copies:
+        copy.revision = target
+        copy.save(force_insert=True)
+        skipped = Audit.objects.filter(action="upload.scan_bypassed", target=str(upload.pk)).first()
+        if skipped:
+            audit(user, skipped.action, copy.pk, skipped.reason, {"copied_from": str(upload.pk)})
 
 
 def publish_files(revision):
@@ -294,12 +322,13 @@ def download(user, upload):
     )
     if upload.removed_at or (upload.scan != "clean" and not bypassed_announcement):
         raise PermissionDenied("File is quarantined or rejected.")
-    published = bool(
+    begun = bool(
         upload.revision_id
         and upload.revision.state == "published"
         and upload.revision.effective_at <= timezone.now()
         and not upload.revision.item.withdrawn
     )
+    published = begun and not publishing.replaced(upload.revision)
     if (
         not published
         and user.is_authenticated
@@ -308,12 +337,16 @@ def download(user, upload):
         raise PermissionDenied("Change your initial password before accessing private files.")
     if upload.revision_id:
         rev = upload.revision
-        if not published:
-            if not any(
-                content_allowed(user, action, rev.item.area, rev.item.kind)
-                for action in ["write", "review", "approve", "publish"]
-            ):
-                raise PermissionDenied("You cannot inspect this draft attachment.")
+        if begun:
+            if not published and not publishing.reads_old(user, rev.item):
+                raise PermissionDenied(
+                    "This file belongs to a version that was replaced. Open the post again."
+                )
+        elif not any(
+            content_allowed(user, action, rev.item.area, rev.item.kind)
+            for action in ["write", "review", "approve", "publish"]
+        ):
+            raise PermissionDenied("You cannot inspect this draft attachment.")
     elif upload.submission_id:
         if not user.is_authenticated:
             raise PermissionDenied("Sign in to access this file.")
