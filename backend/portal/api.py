@@ -1016,6 +1016,8 @@ def handle(request, route):
                     audience_label=chosen.label,
                 )
             access.require(request.user, "form.manage", form.area)
+            if data.get("deadline") is None:
+                raise ValidationError("Choose a deadline.")
             previous = form.versions.order_by("-number").first()
             version = FormVersion.objects.create(
                 form=form,
@@ -1047,9 +1049,10 @@ def handle(request, route):
                     version.audience.set(audiences.recipients(version.form.audience_keys).keys())
                     version.published = True
                     version.save()
+                    access.audit(request.user, "form.publish", version.pk)
             return Response({"ok": True})
         if parts[2] == "submit":
-            result = forms.submit(request.user, version, data.get("answers"))
+            result = forms.submit(request.user, version, data.get("answers"), data.get("seen"))
             return Response(
                 {"receipt": str(result.pk), "updated_at": result.revisions.latest("at").at.isoformat()}
             )
@@ -1081,6 +1084,7 @@ def handle(request, route):
                 threshold=5,
             )
             poll.audience.set(audiences.recipients(chosen.keys).keys())
+            access.audit(request.user, "poll.open", poll.pk)
         return Response({"id": poll.pk}, status=201)
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])

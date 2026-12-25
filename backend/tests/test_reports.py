@@ -116,7 +116,7 @@ class ReportData:
     def rows(self, user, route):
         response = self.client_for(user).get(f"/api/export/{route}")
         self.assertEqual(response.status_code, 200, response.content[:300])
-        return list(csv.DictReader(io.StringIO(response.content.decode())))
+        return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
 
 
 @override_settings(DEBUG=True)
@@ -422,6 +422,41 @@ class FormAndPollReportTests(ReportData, TestCase):
         submission = Submission.objects.create(version=version, user=self.people[name])
         submission.revisions.create(data=data, at=self.now - timedelta(hours=2))
         return submission
+
+    def test_the_download_has_a_column_for_each_question_that_excel_can_read(self):
+        version = self.form()
+        labels = {
+            "text": "Which hostel?",
+            "number": "Change",
+            "many": "Days",
+            "tick": "Agreed",
+            "file": "Proof",
+        }
+        for field in version.schema["fields"]:
+            field["label"] = labels.get(field["id"], field["label"])
+        version.save()
+        User.objects.filter(pk=self.people["a1"].pk).update(first_name="नमिता")
+        sent = self.answer(
+            version,
+            "a1",
+            {"text": "=1+1", "long": "घर", "number": -4, "many": ["X", "Y"], "tick": True, "file": "abc"},
+        )
+        self.answer(version, "a2", {"text": "  "})
+        response = self.client_for(self.owner).get(f"/api/export/form/{version.pk}")
+        self.assertTrue(response.content.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("utf-8", response["Content-Type"])
+        rows = {r["Username"]: r for r in self.rows(self.owner, f"form/{version.pk}")}
+        row = rows["syn.a1"]
+        self.assertEqual((row["Name"], row["Roll number"]), ("नमिता A1", "ROLL-A1"))
+        self.assertEqual(row["Batch"], reports.batch_label(self.a))
+        self.assertEqual(row["Receipt"], str(sent.pk))
+        self.assertEqual(row["Sent"], reports._when(self.now - timedelta(hours=2)))
+        self.assertEqual(row["Last changed"], "")
+        self.assertEqual(row["Which hostel?"], "'=1+1")
+        self.assertEqual((row["long"], row["Change"], row["Days"]), ("घर", "-4", "X, Y"))
+        self.assertEqual(row["Agreed"], "Yes")
+        self.assertTrue(row["Proof"].endswith("/api/files/abc"))
+        self.assertEqual(rows["syn.a2"]["Which hostel?"], "")
 
     def test_every_question_counts_blanks_and_uses_the_latest_answers(self):
         version = self.form()

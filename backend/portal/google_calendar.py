@@ -12,6 +12,7 @@ the status says so: the portal never reports a sync that did not happen.
 
 import hashlib
 import json
+import logging
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -25,6 +26,8 @@ from django.utils import timezone
 
 from . import documents
 from .models import CalendarEvent, CalendarShare, LabGroup, Membership, Seat
+
+logger = logging.getLogger(__name__)
 
 SCOPE = "https://www.googleapis.com/auth/calendar"
 API = "https://www.googleapis.com/calendar/v3"
@@ -162,6 +165,27 @@ def _queue_dates(batches, first, last):
         batch_size=1000,
     )
     return _remove(CalendarEvent.objects.filter(pk__in=stale)) + len(wanted)
+
+
+def queue_members():
+    """Queue every class calendar whose readers are no longer the current members of its lab group.
+
+    People move, leave and come back in many places, and some of it is planned ahead. So each run
+    compares, instead of every one of those places having to tell. A calendar that failed is tried
+    again only while somebody still has to lose it, and no more often than any other job.
+    """
+    shares = CalendarShare.objects.filter(
+        Q(status="synced") | Q(status="failed", attempts__lt=MAX_ATTEMPTS)
+    ).exclude(calendar_id="")
+    current, due, now = members(), [], timezone.now()
+    for share in shares:
+        wanted, has = current.get(share.lab_group_id, set()), set(share.shared_with)
+        if has - wanted or (share.status == "synced" and wanted != has):
+            share.attempts = 0 if share.status == "synced" else share.attempts
+            share.status, share.next_attempt = "queued", now
+            due.append(share)
+    CalendarShare.objects.bulk_update(due, ["status", "attempts", "next_attempt"])
+    return len(due)
 
 
 def _class_key(lab_id, session):
@@ -338,19 +362,24 @@ def sync_event(event):
     event.status = "synced"
 
 
-def members(lab_group):
-    now = timezone.now()
-    return set(
+def members(**only):
+    """The addresses that may read each lab group's calendar, by lab group."""
+    now, found = timezone.now(), {}
+    for lab_group, email in (
         Membership.objects.filter(
-            lab_group=lab_group,
+            lab_group__isnull=False,
             cancelled_at=None,
             starts__lte=now,
             status__in=["active", "repeat"],
             student__user__is_active=True,
+            **only,
         )
         .filter(Q(ends__isnull=True) | Q(ends__gt=now))
-        .values_list("student__user__email", flat=True)
-    )
+        .values_list("lab_group", "student__user__email")
+    ):
+        if in_domain(email):
+            found.setdefault(lab_group, set()).add(email.lower())
+    return found
 
 
 def sync_share(share):
@@ -370,7 +399,16 @@ def sync_share(share):
         share.calendar_id = made["id"]
         share.save(update_fields=["calendar_id"])
     calendar = quote(share.calendar_id, safe="")
-    wanted = {e.lower() for e in members(share.lab_group) if in_domain(e)}
+    wanted = members(lab_group=share.lab_group_id).get(share.lab_group_id, set())
+    # Whoever left goes first: a problem with a new member must not keep the calendar open to them.
+    for email in sorted(set(share.shared_with) - wanted):
+        try:
+            call("DELETE", f"{API}/calendars/{calendar}/acl/{quote('user:' + email, safe='')}", owner)
+        except ProviderError as error:
+            if error.status not in {404, 410}:
+                raise
+        share.shared_with = sorted(set(share.shared_with) - {email})
+        share.save(update_fields=["shared_with"])
     for email in sorted(wanted - set(share.shared_with)):
         call(
             "POST",
@@ -385,14 +423,6 @@ def sync_share(share):
             if error.status != 409:  # already in the list
                 raise
         share.shared_with = sorted(set(share.shared_with) | {email})
-        share.save(update_fields=["shared_with"])
-    for email in sorted(set(share.shared_with) - wanted):
-        try:
-            call("DELETE", f"{API}/calendars/{calendar}/acl/{quote('user:' + email, safe='')}", owner)
-        except ProviderError as error:
-            if error.status not in {404, 410}:
-                raise
-        share.shared_with = sorted(set(share.shared_with) - {email})
         share.save(update_fields=["shared_with"])
     share.status = "synced"
 
@@ -423,9 +453,13 @@ def _finish(row, work):
         work(row)
         if row.status != "skipped":
             row.error = ""
-    except ProviderError as error:
-        row.error = str(error)[:300]
-        if error.retryable and row.attempts < MAX_ATTEMPTS:
+    except Exception as error:
+        known = isinstance(error, ProviderError)
+        if not known:
+            # Only the kind: the text of an error can hold an address or a name.
+            logger.error("Calendar job failed: %s", type(error).__name__)
+        row.error = str(error)[:300] if known else "This job stopped because of an unexpected problem."
+        if (not known or error.retryable) and row.attempts < MAX_ATTEMPTS:
             row.status = "queued"
             row.next_attempt = timezone.now() + timedelta(seconds=30 * 2**row.attempts)
         else:

@@ -12,7 +12,6 @@ call a missing open "unread".
 import csv
 import datetime
 import io
-import json
 from collections import Counter
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -26,6 +25,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from . import access, audiences, documents, polls, post_requests, view_analytics
+from .forms import is_empty
 from .forms import latest as latest_answers
 from .models import (
     AcademicPeriod,
@@ -897,14 +897,10 @@ def _people(users, deadline, now):
     return sorted(found, key=lambda p: (p["batch"], p["name"], p["user_id"]))
 
 
-def _empty(field, value):
-    return value is None or value == "" or value == [] or (field["type"] == "checkbox" and value is False)
-
-
 def _question(field, answers):
     """How one question was answered. `blank` counts submitted responses that left it empty."""
     given = [a.get(field["id"]) for a in answers]
-    given = [value for value in given if not _empty(field, value)]
+    given = [value for value in given if not is_empty(field, value)]
     row = {
         "id": field["id"],
         "label": field["label"],
@@ -966,7 +962,7 @@ def form(viewer, version_id):
                 uploads.get(entry["data"].get(f["id"]))
                 if f["type"] == "upload"
                 else None
-                if _empty(f, entry["data"].get(f["id"]))
+                if is_empty(f, entry["data"].get(f["id"]))
                 else entry["data"][f["id"]]
                 for f in fields
             ]
@@ -1026,14 +1022,21 @@ def poll(viewer, poll_id):
 # --- downloads -----------------------------------------------------------------------------------
 
 
+def _cell(value):
+    """A text that Excel would calculate as a formula gets a mark in front. A number stays a number."""
+    text = str(value)
+    if isinstance(value, (int, float)) or not text.lstrip().startswith(("=", "+", "-", "@")):
+        return text
+    return "'" + text
+
+
 def safe_csv(rows, name="report"):
     stream = io.StringIO()
     writer = csv.writer(stream)
     for row in rows:
-        writer.writerow(
-            ["'" + str(v) if str(v).lstrip().startswith(("=", "+", "-", "@")) else str(v) for v in row]
-        )
-    response = HttpResponse(stream.getvalue(), content_type="text/csv")
+        writer.writerow([_cell(value) for value in row])
+    # Without the mark at the start Excel takes the file for an old encoding, and garbles Hindi names.
+    response = HttpResponse("\ufeff" + stream.getvalue(), content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = f'attachment; filename="{name}.csv"'
     return response
 
@@ -1140,15 +1143,39 @@ def export_views(viewer, revision_id):
     return _download(viewer, "Signed-out views", revision.pk, rows)
 
 
+def _answer_cell(field, value):
+    """One answer as somebody reads it in a spreadsheet. A file is its address in the portal."""
+    if is_empty(field, value):
+        return ""
+    if field["type"] == "checkbox":
+        return "Yes"
+    if field["type"] == "multi":
+        return ", ".join(value)
+    if field["type"] == "upload":
+        return f"{settings.ACCOUNT_PUBLIC_ORIGIN.rstrip('/')}/api/files/{value}"
+    return value
+
+
 def export_form(viewer, version_id):
     version = get_object_or_404(FormVersion, pk=version_id)
     _require_export(viewer, "form", version.form.area)
-    rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
-    saved = {row["submission_id"]: row for row in latest_answers(version.submission_set.all())}
-    for s in version.submission_set.select_related("user").order_by("user__username"):
-        row = saved[s.pk]
-        edited = row["at"].isoformat() if row["at"] != row["first"] else ""
-        rows.append([s.user.username, s.pk, row["first"].isoformat(), edited, json.dumps(row["data"])])
+    fields = version.schema["fields"]
+    saved = {row["submission__user_id"]: row for row in latest_answers(version.submission_set.all())}
+    people = _people(
+        list(User.objects.filter(pk__in=saved).select_related("student")), version.deadline, viewer.now
+    )
+    rows = [
+        ["Name", "Username", "Roll number", "Batch", "Sent", "Last changed", "Receipt"]
+        + [field["label"] for field in fields]
+    ]
+    for p in people:
+        row = saved[p["user_id"]]
+        changed = _when(row["at"]) if row["at"] != row["first"] else ""
+        rows.append(
+            [p["name"], p["username"], p["registration"], p["batch"], _when(row["first"]), changed]
+            + [row["submission_id"]]
+            + [_answer_cell(field, row["data"].get(field["id"])) for field in fields]
+        )
     return _download(viewer, "Form responses", version.pk, rows)
 
 

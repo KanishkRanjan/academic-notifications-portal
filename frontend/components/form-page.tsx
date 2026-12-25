@@ -56,9 +56,12 @@ export function FormPage({
   const heading = useId();
   const { offline } = useConnection();
   const fields = form.schema.fields;
+  const sent = form.updated_at ?? "";
+  // When the answers that the draft started from were sent. Django compares it before it saves.
+  const [seen, setSeen] = useState(sent);
   const [draft, setDraft] = useState(() =>
     form.eligible && !isClosed(form) && (!form.submitted || form.editable)
-      ? draftOf(form.version_id, person)
+      ? draftOf(form.version_id, person, sent)
       : null,
   );
   const [changing, setChanging] = useState(form.submitted && !!draft);
@@ -86,14 +89,15 @@ export function FormPage({
 
   function answer(key: string, value: unknown) {
     setSaved(false);
+    if (!draft) setSeen(sent);
     setDraft((current) => ({
       ...(current ?? form.answers ?? {}),
       [key]: value,
     }));
   }
   useEffect(() => {
-    if (open && draft) setKept(keepDraft(form.version_id, person, draft));
-  }, [open, draft, form.version_id, person]);
+    if (open && draft) setKept(keepDraft(form.version_id, person, draft, seen));
+  }, [open, draft, seen, form.version_id, person]);
   function stop() {
     keepDraft(form.version_id, person, null);
     setDraft(null);
@@ -122,6 +126,7 @@ export function FormPage({
     try {
       await api(`forms/${form.version_id}/submit`, sentSchema, {
         answers: values,
+        seen: draft ? seen : sent,
       });
       keepDraft(form.version_id, person, null);
       await changed();

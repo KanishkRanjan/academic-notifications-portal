@@ -103,6 +103,24 @@ def operative_revisions(items, at=None):
 KEEPS_OLD = ("policy", "timetable")
 
 
+def told_newer(recipient):
+    """Whether this person also has a later version of the post, whose message says what counts now."""
+    revision = recipient.revision
+    return (
+        Recipient.objects.filter(
+            user=recipient.user_id,
+            revision__item=revision.item_id,
+            revision__state="published",
+            revision__effective_at__lte=timezone.now(),
+        )
+        .filter(
+            Q(revision__effective_at__gt=revision.effective_at)
+            | Q(revision__effective_at=revision.effective_at, revision__number__gt=revision.number)
+        )
+        .exists()
+    )
+
+
 def replaced(revision, at=None):
     """Whether another version has taken the place of this one, so that the public no longer reads it."""
     if revision.item.kind in KEEPS_OLD or revision.state != "published":

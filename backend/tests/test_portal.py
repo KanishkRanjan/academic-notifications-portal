@@ -1086,13 +1086,14 @@ class PortalTests(TestCase):
 
         export = self.client_for(self.owner).get(f"/api/export/form/{version.pk}")
         self.assertEqual(export.status_code, 200)
-        rows = list(csv.reader(io.StringIO(export.content.decode())))
-        self.assertEqual(rows[0], ["Student", "Receipt", "Submitted at", "Last edited at", "Answers"])
-        row = next(r for r in rows[1:] if r[0] == "student")
-        self.assertEqual(row[1], first.json()["receipt"])
-        self.assertEqual(row[2], mine["submitted_at"])
-        self.assertEqual(row[3], mine["updated_at"])
-        self.assertIn("Final", row[4])
+        row = next(
+            r
+            for r in csv.DictReader(io.StringIO(export.content.decode("utf-8-sig")))
+            if r["Username"] == "student"
+        )
+        self.assertEqual(row["Receipt"], first.json()["receipt"])
+        self.assertTrue(row["Sent"] and row["Last changed"])
+        self.assertIn("Final", row.values())
         self.assertNotIn("Draft", export.content.decode())
 
         version.deadline = timezone.now() - timedelta(seconds=1)
@@ -1101,6 +1102,74 @@ class PortalTests(TestCase):
         self.assertEqual(late.status_code, 400)
         latest = Submission.objects.get(version=version, user=self.student).revisions.latest("at").data
         self.assertEqual(latest["project_name"], "Final")
+
+    def test_answers_sent_elsewhere_are_not_replaced_by_a_page_that_never_showed_them(self):
+        version = self.editable_version()
+
+        def send(name, seen):
+            return self.client_for(self.student).post(
+                f"/api/forms/{version.pk}/submit",
+                {"answers": {"project_name": name, "progress": "Research"}, "seen": seen},
+                content_type="application/json",
+            )
+
+        laptop = send("Laptop", "")
+        self.assertEqual(laptop.status_code, 200)
+        phone = send("Old draft", "")
+        self.assertEqual(phone.status_code, 400)
+        self.assertIn("another device", str(phone.json()["detail"]))
+        # The same answers again, after a lost connection, are no conflict.
+        self.assertEqual(send("Laptop", "").json(), laptop.json())
+        changed = send("Changed", laptop.json()["updated_at"])
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(send("Old draft", laptop.json()["updated_at"]).status_code, 400)
+        saved = Submission.objects.get(version=version, user=self.student)
+        self.assertEqual(saved.revisions.latest("at").data["project_name"], "Changed")
+
+    def test_spaces_and_impossible_dates_are_no_answers(self):
+        version = self.editable_version()
+        version.schema = {
+            "fields": [
+                {"id": "why", "type": "text", "label": "Why", "required": True},
+                {"id": "born", "type": "date", "label": "Born", "required": False},
+            ]
+        }
+        version.save()
+        for answers, words in (
+            ({"why": "   "}, "Why is required"),
+            ({"why": "x", "born": "0001-01-01"}, "Born: Choose a year from 1900"),
+            ({"why": "x", "born": "2026-02-30"}, "Invalid answer for Born"),
+        ):
+            response = self.submit_via_api(self.student, version, answers)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(words, str(response.json()["detail"]))
+        self.assertEqual(
+            self.submit_via_api(self.student, version, {"why": "x", "born": "1975-05-01"}).status_code, 200
+        )
+
+    def test_publishing_a_form_and_opening_a_poll_are_in_the_activity_log(self):
+        def post(route, body):
+            return self.client_for(self.owner).post(f"/api/{route}", body, content_type="application/json")
+
+        form = {
+            "title": "Trip",
+            "audience": ["college"],
+            "schema": {"fields": [{"id": "why", "type": "text", "label": "Why", "required": True}]},
+        }
+        refused = post("forms", form)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Choose a deadline", str(refused.json()["detail"]))
+        deadline = (timezone.now() + timedelta(days=2)).isoformat()
+        version = post("forms", {**form, "deadline": deadline}).json()["version_id"]
+        for _ in range(2):  # the second time changes nothing
+            self.assertEqual(post(f"forms/{version}/publish", {}).status_code, 200)
+        poll = {"title": "Day", "options": ["A", "B"], "mode": "anonymous", "audience": ["college"]}
+        poll = post("polls", {**poll, "deadline": deadline}).json()["id"]
+        logged = Audit.objects.filter(actor=self.owner, action__in=["form.publish", "poll.open"])
+        self.assertEqual(
+            sorted(logged.values_list("action", "target")),
+            [("form.publish", str(version)), ("poll.open", str(poll))],
+        )
 
     def test_non_editable_response_cannot_be_changed_through_the_api(self):
         version = self.editable_version(False)

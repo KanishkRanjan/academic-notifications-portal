@@ -6,11 +6,11 @@ The connector has been tested with PostgreSQL against a fake Calendar API served
 
 ## What it does
 
-- **Classes.** Each lab group (sub-batch) gets one calendar owned by a Workspace account the college chooses. It is shared read-only with the group's current members and added to their calendar list. One event per class and date goes into that calendar, not one per student. When membership changes, the next sync of that calendar adds and removes readers.
+- **Classes.** Each lab group (sub-batch) gets one calendar owned by a Workspace account the college chooses. It is shared read-only with the group's current members and added to their calendar list. One event per class and date goes into that calendar, not one per student. Each run of the worker compares the readers with the group's current members. Whoever moved, left or was deactivated loses the calendar within a minute, and new members get it.
 - **Exams.** Each matched student gets one event in their own primary calendar, with the room as the location, the seat in the description and a 60-minute reminder.
 - **Changes.** Publishing or taking down a timetable queues only the difference, from today on: classes that stay the same keep their events, and past ones are left alone. A replaced seating plan deletes the previous version's events and creates the new ones.
 - **Idempotency.** Every event carries the portal's id in `extendedProperties.private.portal`. Before creating an event, the connector looks for one with that id, so a create whose answer was lost is found on retry instead of repeated. Unchanged events are not rewritten.
-- **Retries.** Rate limits and 5xx answers are retried with exponential backoff (30 s, 60 s, 120 s …) up to six attempts; other errors fail the job. **Retry failed** in the status panel requeues failed work. A job whose worker stopped in the middle is done again after 15 minutes, with the same limit of six attempts.
+- **Retries.** Rate limits and 5xx answers are retried with exponential backoff (30 s, 60 s, 120 s …) up to six attempts; an unexpected problem counts as such an error and does not hold up the other jobs; other errors fail the job. A failed class calendar is still tried again when somebody has to lose access to it, up to the same limit. **Retry failed** in the status panel requeues failed work. A job whose worker stopped in the middle is done again after 15 minutes, with the same limit of six attempts.
 - Students whose email is outside `GOOGLE_CALENDAR_DOMAIN` are skipped and counted as such.
 
 ## Configure

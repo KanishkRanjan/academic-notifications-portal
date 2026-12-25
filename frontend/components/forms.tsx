@@ -31,6 +31,7 @@ import {
   type Session,
   api,
 } from "../lib/api";
+import { dateTimeInput, typedMoment } from "../lib/documents";
 
 import { AudiencePicker } from "./audience-picker";
 import { PageHeading } from "./interaction";
@@ -75,7 +76,7 @@ export const answered = (value: unknown) =>
   !(
     value === undefined ||
     value === null ||
-    value === "" ||
+    (typeof value === "string" && !value.trim()) ||
     value === false ||
     (Array.isArray(value) && !value.length)
   );
@@ -236,9 +237,7 @@ export function FormBuilder({
   const [description, setDescription] = useState(initial?.description ?? "");
   const [icon, setIcon] = useState<PostIconName | "">(initial?.icon ?? "");
   const [audience, setAudience] = useState<string[]>([]);
-  const [deadline, setDeadline] = useState(
-    initial ? initial.deadline.slice(0, 16) : "",
-  );
+  const [deadline, setDeadline] = useState(dateTimeInput(initial?.deadline));
   const [editable, setEditable] = useState(initial?.editable ?? false);
   const [fields, setFields] = useState<Field[]>(initial?.schema.fields ?? []);
   const [selected, setSelected] = useState("");
@@ -507,7 +506,7 @@ export function FormBuilder({
                   description,
                   icon: icon || suggestIcon(title, "form"),
                   schema: { fields },
-                  deadline: new Date(deadline).toISOString(),
+                  deadline: typedMoment(deadline, initial?.deadline),
                   editable,
                   ...(initial ? { form_id: initial.id } : { audience }),
                 },

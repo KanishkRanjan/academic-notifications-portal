@@ -156,6 +156,32 @@ class EmailTests(RequestData, TestCase):
         sent = [m for m in mail.outbox if m.to == [self.people["a1"].email]]
         self.assertEqual([m.subject for m in sent], ["Fees Bcc: other@example.edu"], post.pk)
 
+    def test_only_the_newest_version_that_somebody_has_is_sent(self):
+        first = self.publish("Fee is 500", days=1)
+        only_first = self.people["b1"]
+        newer = publishing.write_revision(
+            self.publisher,
+            {
+                "kind": "general",
+                "title": "Fee is 600",
+                "body": "Synthetic body.",
+                "summary": "Synthetic",
+                "effective_at": self.now,
+            },
+            first.item,
+        )
+        publishing.transition(self.publisher, newer, "publish")
+        Outbox.objects.filter(recipient__revision=newer, recipient__user=only_first).delete()
+        Recipient.objects.filter(revision=newer, user=only_first).delete()
+        call_command("deliver_notifications", verbosity=0)
+        subjects = {m.to[0]: [] for m in mail.outbox}
+        for message in mail.outbox:
+            subjects[message.to[0]].append(message.subject)
+        self.assertEqual(subjects[self.people["a1"].email], ["Fee is 600"])
+        self.assertEqual(subjects[only_first.email], ["Fee is 500"])
+        old = Outbox.objects.filter(recipient__revision=first).exclude(recipient__user=only_first)
+        self.assertEqual(set(old.values_list("status", flat=True)), {"skipped"})
+
     def test_what_is_delivered_is_plain_text_with_one_address(self):
         self.ask(question="Stay?", deadline=3)
         call_command("deliver_notifications", verbosity=0)
