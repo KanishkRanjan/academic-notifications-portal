@@ -6,11 +6,12 @@ split can be undone like any other move.
 
 import hashlib
 import json
+import re
 import uuid
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
@@ -136,6 +137,12 @@ def update(actor, data):
 # Lab groups ---------------------------------------------------------------------------------------
 
 
+def roll_order(registration):
+    """Sorts roll numbers as people count them: 9 before 10."""
+    parts = re.split(r"(\d+)", registration.casefold())
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)], registration
+
+
 def _placements(batch):
     """The students in this batch, or planned into it when its academic year has not started.
 
@@ -147,7 +154,9 @@ def _placements(batch):
     )
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     found = found.filter(starts__gt=now) if batch.period.starts > day else found.filter(starts__lte=now)
-    return list(found.select_related("student__user", "lab_group").order_by("student__registration"))
+    return sorted(
+        found.select_related("student__user", "lab_group"), key=lambda m: roll_order(m.student.registration)
+    )
 
 
 class LabPlan:
@@ -248,6 +257,16 @@ class LabPlan:
             ],
             "without": without,
             "moving": len({m.student_id for m in [*self.moving, *self.coming]}),
+            # Everyone in a lab that goes, also those who are away, deactivated or join later.
+            "leaving": [
+                {
+                    "id": pk,
+                    "students": len(
+                        {m.student_id for m in [*self.placements, *self.coming] if m.lab_group_id == pk}
+                    ),
+                }
+                for pk in self.removed
+            ],
             "subjects": sorted(set(taught)),
             "classes": documents.classes_only_for(self.batch, self.removed),
             "reviewed": self.reviewed(),
@@ -271,8 +290,10 @@ def save_labs(actor, data):
     moving, coming = plan.moving, plan.coming
     if (moving or coming) and data["reviewed"] != plan.reviewed():
         raise ValidationError("This batch's students changed since you checked. Look at the split again.")
-    if moving or coming:
-        academic.require(actor, "roster.manage")
+    if (moving or coming) and not access.has_global(actor, "roster.manage"):
+        raise PermissionDenied(
+            "This gives students another lab group. Somebody whose role includes Manage roster has to do it."
+        )
     before = sorted(lab.name for lab in plan.existing.values())
     # Another lab may take the name of one being removed, so those go first.
     for pk in plan.removed:
@@ -401,13 +422,28 @@ def _delete_unused_lab(lab):
 
 def _staying(batch):
     now = timezone.now()
-    return (
-        Membership.objects.filter(batch=batch, cancelled_at=None, status__in=STUDYING | AWAY)
-        .filter(Q(ends=None) | Q(ends__gt=now))
-        .values("student")
-        .distinct()
-        .count()
+    return Membership.objects.filter(batch=batch, cancelled_at=None, status__in=STUDYING | AWAY).filter(
+        Q(ends=None) | Q(ends__gt=now)
     )
+
+
+def _overlooked(batch):
+    """Those who hold up the removal though the batch's own count leaves them out, by name."""
+    now = timezone.now()
+    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    hidden = Q(student__user__is_active=False)
+    if batch.period.starts <= day:
+        hidden |= Q(starts__gt=now)
+    found = _staying(batch).filter(hidden)
+    return [
+        {
+            "name": roster.person(m.student),
+            "registration": m.student.registration,
+            "active": m.student.user.is_active,
+            "starts": m.starts.isoformat() if m.starts > now else None,
+        }
+        for m in found.select_related("student__user").order_by("student__registration")[:20]
+    ]
 
 
 def _keys(batch):
@@ -422,7 +458,9 @@ def check_removal(actor, batch):
         match |= Q(audience_keys__icontains=f'{key}"')
     offerings = Offering.objects.filter(Q(batches=batch) | Q(labs__batch=batch)).distinct()
     return {
-        "students": _staying(batch),
+        "students": _staying(batch).values("student").distinct().count(),
+        # Names are for staff who may see the students.
+        "overlooked": _overlooked(batch) if access.has_global(actor, "roster.manage") else [],
         "posts": sum(model.objects.filter(match).count() for model in ADDRESSED),
         "subjects": sorted(set(offerings.values_list("subject__code", flat=True))),
         "roles": Assignment.objects.filter(scope__batch=batch, revoked_at=None)
@@ -436,7 +474,7 @@ def remove(actor, batch, reason):
     """Delete a batch nothing refers to. One with any history is archived, so that history stays whole."""
     batch = _open(actor, batch)
     reason = access.clean_reason(reason)
-    if staying := _staying(batch):
+    if staying := _staying(batch).values("student").distinct().count():
         students = "1 student is" if staying == 1 else f"{staying} students are"
         raise ValidationError(f"{students} still in this batch or planned into it. Move them first.")
     details = {"batch": placement_label(batch), "period": batch.period.name}

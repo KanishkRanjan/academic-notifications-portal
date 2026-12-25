@@ -499,6 +499,7 @@ def confirm(actor, operation_id, reason):
                         "batch_id": batch.pk,
                         "lab_group_id": lab.pk if lab else None,
                         "status": row["status"],
+                        "after": roster.placement_label(batch, lab),
                         # As on the Batches page, a move planned for later stays planned.
                         "keep_later": student.membership_set.filter(
                             starts__gt=at, cancelled_at=None
