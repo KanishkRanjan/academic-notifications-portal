@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { z } from "zod";
 import { Plus, Save, Download, Tags, X } from "lucide-react";
 import {
@@ -20,6 +21,7 @@ import {
 
 import { collegeMoment, dateTimeInput, typedMoment } from "../lib/documents";
 import { useConnection } from "../lib/saved";
+import { useUnsaved } from "../lib/unsaved";
 import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
 import { InstallBand } from "./install";
@@ -40,6 +42,7 @@ import {
   SectionTabs,
   FileField,
   PageHeading,
+  RestoredNote,
 } from "./interaction";
 import { addTimetablePath, Timetables } from "./timetables";
 import {
@@ -228,6 +231,49 @@ export function Workspace({
   const [removed, setRemoved] = useState<string[]>([]);
   const [skipCheck, setSkipCheck] = useState(false);
   const [skipReason, setSkipReason] = useState("");
+  // The version that the text on the screen was written over. The list may show a newer one since.
+  const [base, setBase] = useState({ id: 0, version: "" });
+  const typed = {
+    title,
+    body,
+    summary,
+    description,
+    audience,
+    topics,
+    mandatory,
+    reason,
+    asks,
+    effective,
+    links,
+    deadline,
+    includeAction,
+    icon,
+    actionLabel,
+    actionUrl,
+    removed,
+    files: chosen.map(({ name }) => name),
+    base,
+  };
+  const work = useUnsaved(open ? `post-${editorKey}` : "", typed, (kept) => {
+    setTitle(kept.title);
+    setBody(kept.body);
+    setSummary(kept.summary);
+    setDescription(kept.description);
+    setAudience(kept.audience);
+    setTopics(kept.topics);
+    setMandatory(kept.mandatory);
+    setReason(kept.reason);
+    setAsks(kept.asks);
+    setEffective(kept.effective);
+    setLinks(kept.links);
+    setDeadline(kept.deadline);
+    setIncludeAction(kept.includeAction);
+    setIcon(kept.icon);
+    setActionLabel(kept.actionLabel);
+    setActionUrl(kept.actionUrl);
+    setRemoved(kept.removed);
+    setBase(kept.base);
+  });
   const editorTitle = useRef<HTMLInputElement>(null);
   const editorToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -299,11 +345,13 @@ export function Workspace({
       source && (editsDraft || source.kind === "general") ? source.summary : "",
     );
     setDescription(source?.description ?? "");
+    // A new version starts when it is published, unless the one before still waits for its start.
     setEffective(
-      source && Date.parse(source.effective_at) > Date.now()
-        ? dateTimeInput(source.effective_at)
-        : "",
+      dateTimeInput(
+        editsDraft || source?.upcoming ? source?.starts : undefined,
+      ),
     );
+    setBase({ id: source?.revision_id ?? 0, version: source?.version ?? "" });
     setChosen([]);
     setRemoved([]);
     setSkipCheck(false);
@@ -327,21 +375,28 @@ export function Workspace({
         .getElementById(`workspace-draft-${draftId}`)
         ?.scrollIntoView({ block: "nearest" });
   }, [category, draftId, workspace]);
-  const refresh = useCallback(async () => {
-    setWorkspace(await api("workspace", workspaceSchema));
-    setWorkspaceReady(true);
-  }, []);
-  async function reload() {
-    setLoadError("");
+  /** Reads the posts again. `moved` leads to another address in the same step, so that the page never
+   * looks for a version where it is not any more. */
+  const refresh = useCallback(async (moved?: () => void) => {
+    let found: z.infer<typeof workspaceSchema> | undefined;
+    let problem = "";
     try {
-      await refresh();
+      found = await api("workspace", workspaceSchema);
     } catch (err) {
-      setLoadError(errorText(err));
+      problem = errorText(err);
     }
-  }
-  useEffect(() => {
-    void reload();
+    flushSync(() => {
+      if (found) {
+        setWorkspace(found);
+        setWorkspaceReady(true);
+      }
+      setLoadError(problem);
+      moved?.();
+    });
   }, []);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
   if (opened && !open && !editorKey)
     return (
       <OpenedPost
@@ -359,6 +414,13 @@ export function Workspace({
   const files = (source?.attachments ?? []).filter(
     ({ id }) => !removed.includes(id),
   );
+  // Whoever may not decide this still sees it on a draft of somebody who did.
+  const mayRequire =
+    !!source?.mandatory_set ||
+    session.areas.some((area) =>
+      area.permissions.includes("notification.mandatory"),
+    );
+  const hasDeadline = kind === "general" || asksAnything(asks);
   const maySkipCheck =
     kind === "general" &&
     session.areas.some((area) => area.permissions.includes("files.scan.skip"));
@@ -430,7 +492,7 @@ export function Workspace({
         </p>
       )}
       {loadError && (
-        <LoadError message={loadError} retry={() => void reload()} />
+        <LoadError message={loadError} retry={() => void refresh()} />
       )}
       {showTopicMenu && topicManagerOpen && (
         <Categories
@@ -505,22 +567,24 @@ export function Workspace({
                   mandatory,
                   mandatory_reason: reason,
                   ...fields(asks),
-                  deadline: typedMoment(
-                    deadline,
-                    (source ?? reminder)?.deadline,
-                  ),
+                  deadline: hasDeadline
+                    ? typedMoment(deadline, (source ?? reminder)?.deadline)
+                    : null,
                   action_label: includeAction ? actionLabel : "",
                   action_url: includeAction ? actionUrl : "",
-                  effective_at:
-                    typedMoment(effective, source?.effective_at) ??
-                    new Date().toISOString(),
+                  // Left empty, Django starts it at the moment it is published.
+                  effective_at: typedMoment(effective, source?.starts),
                   links: links.split("\n").filter(Boolean),
                   ...(editsDraft
-                    ? { revision_id: draftId, remove_files: removed }
+                    ? {
+                        revision_id: draftId,
+                        version: base.version,
+                        remove_files: removed,
+                      }
                     : source
                       ? {
                           item_id: source.id,
-                          base_revision: source.revision_id,
+                          base_revision: base.id,
                           remove_files: removed,
                           reminder_of: source.reminder_of,
                         }
@@ -530,6 +594,7 @@ export function Workspace({
                     : {}),
                 },
               );
+              work.saved();
               const failed: string[] = [];
               for (const file of chosen)
                 try {
@@ -545,9 +610,10 @@ export function Workspace({
                 }
               const address = `${workspacePath(category, "drafts")}?draft=${result.revision_id}`;
               say(["Draft saved.", ...failed].join(" "), address);
-              await reload();
-              if (editsDraft) updatePortalParams({ compose: null }, true);
-              else updatePortalLocation(address, true, 0);
+              await refresh(() => {
+                if (editsDraft) updatePortalParams({ compose: null }, true);
+                else updatePortalLocation(address, true, 0);
+              });
               window.scrollTo(0, 0);
             } catch (e) {
               setDraftError(errorText(e));
@@ -565,6 +631,11 @@ export function Workspace({
                   ? `New ${editorLabel} version`
                   : `New ${editorLabel}`}
           </h2>
+          {work.restored && (
+            <RestoredNote startAgain={work.startAgain}>
+              If you had chosen new files, choose them again.
+            </RestoredNote>
+          )}
           {source && !editsDraft && (
             <p className="notice">
               Students keep the published version until you publish this one.
@@ -797,7 +868,9 @@ export function Workspace({
                   <p>{summary}</p>
                 </div>
               </div>
-              {deadline && <p>Deadline {dateLabel(collegeMoment(deadline))}</p>}
+              {hasDeadline && deadline && (
+                <p>Deadline {dateLabel(collegeMoment(deadline))}</p>
+              )}
               {includeAction && actionLabel && (
                 <p className="muted">{actionLabel}</p>
               )}
@@ -831,18 +904,22 @@ export function Workspace({
               />
             </label>
           )}
-          <label className="choice">
-            <input
-              type="checkbox"
-              checked={mandatory}
-              onChange={(e) => setMandatory(e.target.checked)}
-            />
-            Mandatory notification
-          </label>
+          {mayRequire && (
+            <label className="choice">
+              <input
+                type="checkbox"
+                checked={mandatory}
+                onChange={(e) => setMandatory(e.target.checked)}
+              />
+              Mandatory notification
+            </label>
+          )}
           {mandatory && (
             <label className="field">
-              Mandatory override reason
+              Why is it mandatory?
               <input
+                required
+                maxLength={500}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
               />

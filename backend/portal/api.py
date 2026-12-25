@@ -232,6 +232,8 @@ def revision_rows(revisions, request, detail=False, editing=False):
                 if request_row["kind"] in {"form", "poll"}:
                     request_row["title"] = row["asks"]["target_title"]
             row["saved_at"] = saved[revision.pk].isoformat() if revision.pk in saved else row["effective_at"]
+            if revision.effective_at is None:
+                row["effective_at"] = row["saved_at"]
             # Empty while nobody chose a start, so that it starts when it is published.
             row["starts"] = revision.effective_at and revision.effective_at.isoformat()
             row["mandatory_reason"] = revision.mandatory_reason

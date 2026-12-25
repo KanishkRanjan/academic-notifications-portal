@@ -462,6 +462,8 @@ class CorrectionTests(ReportData, TestCase):
         planned = self.correct(post, title="Two", effective_at=(self.now + timedelta(days=1)).isoformat())
         self.send(self.publisher, f"revisions/{planned.pk}/publish")
         now = self.correct(post, title="Three", base_revision=post.pk)
+        asked = self.row(self.publisher, now)["correction"]
+        self.assertEqual((asked["students"], asked["begun"], len(asked["waiting"])), (10, True, 1))
         self.send(self.publisher, f"revisions/{now.pk}/publish", {"waiting": "keep"})
         student = self.people["a1"]
         rows = lambda: [r for r in self.read(student, "inbox") if r["id"] == post.item_id]  # noqa: E731
@@ -560,6 +562,13 @@ class CorrectionTests(ReportData, TestCase):
         self.assertIn("taken down", str(refused))
         self.send(self.publisher, f"posts/{post.item_id}/put-back")
         self.send(self.publisher, f"revisions/{reminder.pk}/publish")
+
+    def test_a_category_that_is_used_elsewhere_comes_back_to_its_posts(self):
+        topic = publishing.create_announcement_topic(self.owner, "Library")
+        post = self.publish(topics=[topic.slug])
+        for usage, shown in (("policies", 0), ("both", 1)):
+            self.send(self.owner, f"announcement-topics/{topic.slug}", {"label": "Library", "usage": usage})
+            self.assertEqual(len(self.read(None, f"public/posts/{post.item_id}")["topics"]), shown)
 
     def test_a_mandatory_notification_needs_its_reason_when_it_is_saved(self):
         values = self.values(audience=["college"], mandatory=True)

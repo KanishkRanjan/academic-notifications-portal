@@ -87,6 +87,13 @@ function CategoryForm({
           the new name too.
         </p>
       )}
+      {!!topic?.posts && usage !== "both" && usage !== topic.usage && (
+        <p className="notice" role="status">
+          {usage === "policies"
+            ? "Announcements that have this category lose it. They get it back if you choose Both again."
+            : "Policies that have this category lose it. They get it back if you choose Both again."}
+        </p>
+      )}
     </FormDialog>
   );
 }

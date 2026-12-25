@@ -10,7 +10,9 @@ import {
   type GoogleStatus,
   type MeetingPlan,
 } from "../lib/meetings";
+import { useUnsaved } from "../lib/unsaved";
 import { AudiencePicker } from "./audience-picker";
+import { RestoredNote } from "./interaction";
 
 const MINUTE = 60_000;
 type Entry = "open" | "invited";
@@ -165,6 +167,35 @@ export function CreateMeeting({
   const [problem, setProblem] = useState("");
   // The same id for a second try, so that a lost answer never makes two meetings.
   const [operation, setOperation] = useState("");
+  const work = useUnsaved(
+    "meeting:new",
+    {
+      title,
+      audience,
+      starts,
+      entry,
+      own,
+      uri,
+      divide,
+      together,
+      minutes,
+      gap,
+      times,
+    },
+    (kept) => {
+      setTitle(kept.title);
+      setAudience(kept.audience);
+      setStarts(kept.starts);
+      setEntry(kept.entry);
+      setOwn(kept.own);
+      setUri(kept.uri);
+      setDivide(kept.divide);
+      setTogether(kept.together);
+      setMinutes(kept.minutes);
+      setGap(kept.gap);
+      setTimes(kept.times);
+    },
+  );
   const change =
     <T,>(set: (value: T) => void, keepTimes = false) =>
     (value: T) => {
@@ -249,10 +280,12 @@ export function CreateMeeting({
                   times: many ? plan.calls.map((call) => call.starts) : null,
                 }),
           });
+          work.saved();
           await created(made.id);
         });
       }}
     >
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <label className="field">
         Title
         <input

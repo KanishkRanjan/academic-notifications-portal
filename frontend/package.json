@@ -9,6 +9,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test:contracts": "node scripts/check-api-contracts.mjs",
     "test:times": "node scripts/check-times.mjs",
+    "test:pages": "node --no-warnings --experimental-strip-types scripts/check-post-text.mjs && node --no-warnings --experimental-strip-types scripts/check-unsaved.mjs",
     "postinstall": "node scripts/copy-pdf-assets.mjs"
   },
   "dependencies": {

@@ -38,9 +38,11 @@ A new version can start only from a version that counts or waits. When another v
 
 When a new version of a published post is published, staff choose whether students are told again. A quiet fix sends nothing, keeps the dates, and moves the recipients with their opens, confirmations, replies, reminders and waiting messages to the new version. Django refuses it for a policy, and when the deadline, start time, mandatory setting, what students must do, or the link or file they must open changed.
 
+Leaving an editor with changes that are not saved asks first: with its own button, a link, the browser's Back, a reload or signing out. This covers posts, forms, polls, meetings, roles and the note of a timetable. What was typed in a post, form, poll or meeting also stays on that device for up to 14 days, so that it is back after a reload or after the session ended. Signing out, saving, or leaving without saving removes it.
+
 Whoever may publish a post may take it down with a reason. It disappears from every list, page, file link, inbox, report and reminder, waiting emails stay unsent, and nobody is told. Staff find it at the end of the published list and can put it back; only messages that never went out are then sent. The notice of a seating plan is taken down only with its plan, and still shows every student their own seat after staff correct its words. Each of these actions is in the activity log.
 
-Staff who manage categories may add, rename and delete them. Posts keep a renamed category. Posts of a deleted category stay, without one. An approved policy keeps its approval in both cases.
+Staff who manage categories may add, rename and delete them. Posts keep a renamed category. When a category is no longer used for one kind of post, those posts are shown without it until it is used there again, and the window says so before saving. Posts of a deleted category stay, without one. An approved policy keeps its approval in both cases.
 
 ## Overview
 The overview answers what a person has to do and what happens today. Django decides which sections each person gets.

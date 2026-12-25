@@ -31,6 +31,7 @@ import {
   type TimetableSummary,
 } from "../lib/documents";
 import {
+  guard,
   updatePortalLocation,
   updatePortalParams,
   usePortalLocation,
@@ -49,6 +50,7 @@ import {
 import { Dialog, LoadError, SectionTabs, FileField } from "./interaction";
 import { Picker, type PickerNode } from "./picker";
 import { moment } from "../lib/reports";
+import { useGuard } from "../lib/unsaved";
 
 const listSchema = z.array(timetableSummarySchema);
 const tabs = [
@@ -1553,6 +1555,7 @@ function Publish({
   );
   const [note, setNote] = useState(doc.context.note);
   const [problem, setProblem] = useState("");
+  useGuard(note.trim() !== doc.context.note);
   if (error) return <LoadError message={error} retry={retry} />;
   if (!data) return <p role="status">Checking who is affected…</p>;
   const { plan } = data;
@@ -1578,6 +1581,7 @@ function Publish({
         }
       }
       await run("publish", { fingerprint: current.fingerprint });
+      guard(null);
       done(told);
     } catch {
       // The reason is shown above; the draft may have moved on, so read it again.

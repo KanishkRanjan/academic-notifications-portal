@@ -688,15 +688,15 @@ def _why_not_quietly(revision, last, current, now):
 def corrections(revisions):
     """What publishing each unpublished version of an already published post would mean.
 
-    `students` is how many have the version that starts last, `begun` whether that one has started, and
-    `problem` why it cannot be replaced without telling them. `waiting` are the versions that would
+    `students` is how many have the version that counts now, or that starts later while `begun` is false.
+    `problem` says why it cannot be replaced without telling them. `waiting` are the versions that would
     start after this one and take its place, and `newer` was published after this draft was started.
     """
     now, drafts = timezone.now(), [r for r in revisions if r.state in UNPUBLISHED]
     last = latest_published({r.item_id for r in drafts})
     current = operative_revisions(list(last), now)
     students = dict(
-        Recipient.objects.filter(revision__in=last.values())
+        Recipient.objects.filter(revision__in=[*{**last, **current}.values()])
         .values_list("revision")
         .annotate(count=Count("pk"))
         .order_by()
@@ -707,8 +707,8 @@ def corrections(revisions):
     newer = _published_since(drafts, versions)
     return {
         r.pk: {
-            "students": students.get(last[r.item_id].pk, 0),
-            "begun": last[r.item_id].effective_at <= now,
+            "students": students.get(current.get(r.item_id, last[r.item_id]).pk, 0),
+            "begun": r.item_id in current,
             "problem": _why_not_quietly(r, last[r.item_id], r.item_id in current, now),
             "waiting": [v for v in versions if v.item_id == r.item_id and _starts_later(v, r, now)],
             "newer": newer.get(r.pk),

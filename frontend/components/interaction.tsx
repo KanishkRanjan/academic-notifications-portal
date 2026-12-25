@@ -169,6 +169,25 @@ export function FormDialog({
   );
 }
 
+/** Says that an editor shows what was typed before the page was left. */
+export function RestoredNote({
+  startAgain,
+  children,
+}: {
+  startAgain: () => void;
+  /** What could not be kept. */
+  children?: ReactNode;
+}) {
+  return (
+    <p className="notice" role="status">
+      What you typed before is back. It is not saved yet. {children}{" "}
+      <button type="button" className="text-button" onClick={startAgain}>
+        Start again without it
+      </button>
+    </p>
+  );
+}
+
 /** The time, moving on while the page stays open, so “Now” and “Next” stay right. */
 export function useNow() {
   const [now, setNow] = useState(() => Date.now());

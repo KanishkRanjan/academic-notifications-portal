@@ -190,7 +190,8 @@ export async function save(path: string, data: unknown, asked: number | null) {
       const before = await cache?.match(key(path));
       if (!before || meta(before)?.owner !== next) await clear();
       owner = next;
-      dropDrafts(next);
+      // A session that ended by itself keeps what was typed until its owner signs in again.
+      if (next) dropDrafts(next);
       student = user?.category === "student";
       asked = next;
       void tidy();
@@ -248,7 +249,7 @@ export async function copyOf(path: string) {
   }
 }
 
-// --- a form that is not sent yet ----------------------------------------------------------------
+// --- a form that is not sent yet, and work in an editor that is not saved ------------------------
 
 const DRAFT = "campus-form-";
 const draftSchema = z.object({
@@ -286,7 +287,11 @@ function dropDrafts(keep?: number) {
  * The answers this person gave to a form before leaving its page, or null. `sent` is when their
  * answers that count were sent: a draft from before that, perhaps on another device, is out of date.
  */
-export function draftOf(version: number, person: number, sent: string) {
+export function draftOf(
+  version: number | string,
+  person: number,
+  sent: string,
+) {
   try {
     const draft = readDraft(DRAFT + version);
     return draft?.owner === person && draft.seen === sent ? draft.values : null;
@@ -297,7 +302,7 @@ export function draftOf(version: number, person: number, sent: string) {
 
 /** Keeps the answers given so far. Says whether they are kept. Null removes them. */
 export function keepDraft(
-  version: number,
+  version: number | string,
   person: number,
   values: Record<string, unknown> | null,
   seen = "",

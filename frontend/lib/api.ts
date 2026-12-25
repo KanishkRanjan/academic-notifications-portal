@@ -492,8 +492,23 @@ const workspacePostSchema = detailSchema.extend({
   seating_plan: z.boolean(),
   /** For an unpublished version of a published post. `problem` says why it cannot be a quiet fix. */
   correction: z
-    .object({ students: z.number(), problem: z.string() })
+    .object({
+      students: z.number(),
+      /** Whether the published version that starts last has started. */
+      begun: z.boolean(),
+      problem: z.string(),
+      /** Planned versions that would later take the place of this one. */
+      waiting: z.array(
+        z.object({ title: z.string(), effective_at: z.string() }),
+      ),
+      /** Published after this draft was started, so the draft may lack its changes. */
+      newer: z
+        .object({ title: z.string(), effective_at: z.string() })
+        .nullable(),
+    })
     .nullable(),
+  /** The start somebody chose, or null when it starts on publication. */
+  starts: z.string().nullable(),
   /** Names this content, so that nobody approves or publishes something they have not seen. */
   version: z.string(),
   /** This person wrote it or changed its text or files, and so cannot approve it. */

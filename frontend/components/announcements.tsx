@@ -7,6 +7,7 @@ import {
   type PostIconName,
 } from "../lib/api";
 import { plainClick, updatePortalParams } from "../lib/portal-location";
+import { opening } from "../lib/post-text";
 import { portalPaths } from "../lib/content-navigation";
 import { addDays, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { moment } from "../lib/reports";
@@ -34,16 +35,6 @@ const hrefOf = (post: Post, onPolicies = false) =>
           ? `&revision=${post.revision_id}&source=notice`
           : ""
       }`;
-
-/** The start of a message as plain words, without its headings, list marks and links. */
-export const opening = (body: string) =>
-  body
-    .replace(/^\s*#+\s.*$/gm, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s*-\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
 
 /** One or two lines about a post: its summary, or the start of its message. */
 export function excerpt(post: Post) {

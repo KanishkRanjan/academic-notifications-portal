@@ -23,7 +23,9 @@ import {
 import { Dialog, LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ScopeSection, scopeNodes, type Place } from "./audience-picker";
 import { Picker, groupedOptions, singleValue } from "./picker";
+import { mayLeave } from "../lib/portal-location";
 import { moment } from "../lib/reports";
+import { useGuard } from "../lib/unsaved";
 
 type Role = RolesData["roles"][number];
 type Assignment = RolesData["assignments"][number];
@@ -139,7 +141,7 @@ export function RolesManager() {
           label="Permission tools"
           items={tabs}
           selected={tab}
-          onSelect={setTab}
+          onSelect={(next) => mayLeave() && setTab(next)}
         >
           {tab === "roles" && <RolesTab data={data} refresh={refresh} />}
           {tab === "people" && <PeopleTab data={data} refresh={refresh} />}
@@ -202,7 +204,7 @@ function RolesTab({
               className="icon-button"
               aria-label="Create role"
               title="Create role"
-              onClick={() => setSelected("new")}
+              onClick={() => mayLeave() && setSelected("new")}
             >
               <Plus size={18} />
             </button>
@@ -217,7 +219,7 @@ function RolesTab({
                   "roles-list-item" + (selected === r.id ? " selected" : "")
                 }
                 aria-current={selected === r.id ? "true" : undefined}
-                onClick={() => setSelected(r.id)}
+                onClick={() => mayLeave() && setSelected(r.id)}
               >
                 <ShieldCheck size={16} aria-hidden />
                 <span className="roles-list-name">{r.name}</span>
@@ -329,6 +331,7 @@ function RoleEditor({
   const [deleting, setDeleting] = useState(false);
   const editable = role ? role.can_edit : data.can_manage;
   const dirty = !sameDraft(draft, initial);
+  useGuard(editable && dirty);
   const capabilityKey = draft.capabilities.join();
   const savedCapabilities = initial.capabilities.join();
 
