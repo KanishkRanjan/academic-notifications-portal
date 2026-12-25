@@ -301,9 +301,10 @@ def create_batch(actor, data):
 def enable_batch_areas(actor, data):
     require(actor)
     access.lock_portal()
-    batch_areas(data["batch"])
-    access.audit(actor, "academic.batch.areas", data["batch"].pk)
-    return data["batch"]
+    [batch] = still_open([data["batch"]])
+    batch_areas(batch)
+    access.audit(actor, "academic.batch.areas", batch.pk)
+    return batch
 
 
 @transaction.atomic
@@ -358,6 +359,19 @@ def sync_enrolments(membership):
             Enrolment.objects.create(student=student, offering_id=offering_id, starts=at)
 
 
+def still_open(chosen):
+    """These batches or lab groups as they are under the lock. Somebody may have removed one meanwhile."""
+    if not chosen:
+        return []
+    model = type(chosen[0])
+    related = ("year", "period") if model is Batch else ("batch__year", "batch__period")
+    found = model.objects.open().select_related(*related).in_bulk([row.pk for row in chosen])
+    if any(row.pk not in found for row in chosen):
+        what = "batch" if model is Batch else "lab group"
+        raise ValidationError(f"Somebody removed this {what} a moment ago. Load the page again.")
+    return [found[row.pk] for row in chosen]
+
+
 def reduced_audience(years, batches, labs):
     """A whole year or batch already includes its descendants."""
     batches = {batch for batch in batches if batch.year not in years}
@@ -369,7 +383,7 @@ def reduced_audience(years, batches, labs):
 def create_offering(actor, data):
     require(actor)
     access.lock_portal()
-    period = data["period"]
+    period = AcademicPeriod.objects.get(pk=data["period"].pk)
     batches, years, labs = (data.get(key, []) for key in ("batches", "years", "labs"))
     if not (batches or years or labs):
         raise ValidationError("Select at least one study year, batch, or lab.")
@@ -381,7 +395,7 @@ def create_offering(actor, data):
     ):
         raise ValidationError("Choose distinct batches and labs from the offering’s academic period.")
 
-    years, batches, labs = reduced_audience(years, batches, labs)
+    years, batches, labs = reduced_audience(years, still_open(batches), still_open(labs))
     for existing in Offering.objects.filter(subject=data["subject"], period=period).prefetch_related(
         "batches", "years", "labs"
     ):
@@ -427,7 +441,7 @@ def create_student(actor, data):
 
     require(actor, "accounts.provision")
     state = access.lock_portal()
-    batch = data["batch"]
+    [batch] = still_open([data["batch"]])
     cohort = data["admission_cohort"]
     if not batch.period.starts <= today() <= batch.period.ends:
         raise ValidationError("Choose a batch from the current academic period.")

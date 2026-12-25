@@ -5,6 +5,7 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.core.management import call_command, CommandError
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
@@ -280,6 +281,27 @@ class AcademicAdministrationTests(TestCase):
         )
         self.assertFalse(Offering.objects.exists())
 
+    def test_a_batch_or_lab_removed_a_moment_ago_gets_nobody(self):
+        """The page sent it while it was there. It went before this change had its turn."""
+        lab = LabGroup.objects.create(batch=self.batch, name="Lambda")
+        empty = Batch.objects.create(name="Empty", year=self.batch.year, period=self.period)
+        account = self.account(starts=timezone.now())
+        account["admission_cohort"] = Student.objects.first().admission_cohort
+        subject = Subject.objects.create(code="LATE", name="Late")
+        for row in (lab, empty):
+            type(row).objects.filter(pk=row.pk).update(archived_at=timezone.now())
+        before = Student.objects.count(), Offering.objects.count()
+        for work, values in (
+            (academic.create_student, {**account, "batch": empty}),
+            (academic.create_offering, {"subject": subject, "period": self.period, "batches": [empty]}),
+            (academic.create_offering, {"subject": subject, "period": self.period, "labs": [lab]}),
+            (academic.enable_batch_areas, {"batch": empty}),
+        ):
+            with self.subTest(work.__name__), self.assertRaisesMessage(ValidationError, "a moment ago"):
+                work(self.owner, values)
+        self.assertEqual((Student.objects.count(), Offering.objects.count()), before)
+        self.assertFalse(Scope.objects.filter(batch=empty).exists())
+
     def test_scheduled_membership_gets_subject_enrolment(self):
         student = self.student.student
         Membership.objects.filter(student=student).update(starts=timezone.now() + timedelta(days=1))
@@ -507,7 +529,6 @@ class AcademicAdministrationTests(TestCase):
         )
 
     def test_transfer_rejects_subject_enrolment_added_after_preview(self):
-        from django.core.exceptions import ValidationError
         import uuid
 
         target = Batch.objects.filter(period=self.period).exclude(pk=self.batch.pk).first()

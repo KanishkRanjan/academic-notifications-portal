@@ -39,14 +39,14 @@ class Fake:
 
 
 def using(service):
-    ses_mail.rate.cache_clear()
+    ses_mail._rates.clear()
     return patch.object(ses_mail, "client", return_value=service)
 
 
 @ON
 class SesBackendTests(SimpleTestCase):
     def tearDown(self):
-        ses_mail.rate.cache_clear()
+        ses_mail._rates.clear()
 
     def test_the_request_fits_the_service_and_holds_the_whole_message(self):
         real = boto3.client(
@@ -86,6 +86,25 @@ class SesBackendTests(SimpleTestCase):
                 send_mail("Hello", "Body", None, ["a1@example.invalid"])
         self.assertEqual((len(service.sent), now[0]), (5, 102.0))
 
+    def test_a_rate_that_ses_did_not_tell_is_asked_for_again(self):
+        service, now, answers = Fake(), [100.0], []
+
+        def account():
+            if (answer := answers.pop(0)) is None:
+                raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "GetAccount")
+            return {"SendQuota": {"MaxSendRate": answer}}
+
+        service.get_account = account
+        with using(service), patch.object(ses_mail.time, "monotonic", side_effect=lambda: now[0]):
+            for first, wait, rates in ((None, 60, [1, 28.0]), (14.0, 3600, [14.0, 14.0])):
+                with self.subTest(first), self.assertLogs("portal.ses_mail"):
+                    ses_mail._rates.clear()
+                    answers[:] = [None, 28.0] if first is None else [first, None]
+                    found = [ses_mail.rate("r"), ses_mail.rate("r")]
+                    self.assertEqual((found, len(answers)), ([rates[0]] * 2, 1))
+                    now[0] += wait
+                    self.assertEqual((ses_mail.rate("r"), answers), (rates[1], []))
+
     def test_a_refusal_is_logged_without_the_address(self):
         for code, error in (("MessageRejected", ClientError), ("LimitExceededException", ses_mail.Postponed)):
             with self.subTest(code), using(Fake(0, code)), self.assertLogs("portal.ses_mail") as log:
@@ -99,7 +118,7 @@ class SesBackendTests(SimpleTestCase):
 class SesDeliveryTests(ReportData, TestCase):
     def setUp(self):
         Outbox.objects.all().delete()
-        self.addCleanup(ses_mail.rate.cache_clear)
+        self.addCleanup(ses_mail._rates.clear)
 
     def states(self):
         return sorted(Outbox.objects.filter(channel="email").values_list("status", "attempts"))

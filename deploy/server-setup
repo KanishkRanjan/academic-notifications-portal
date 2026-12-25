@@ -78,7 +78,11 @@ compose() {
 for service in backend frontend clamav; do compose build "$service"; done
 # "up" keeps the images that are here already, and with them every hole that was closed since.
 compose pull db gateway
-compose up -d --wait --wait-timeout 300
+compose up -d --wait --wait-timeout 300 || {
+    # Why it stopped, such as a database from another version (docs/OPERATIONS.md).
+    compose logs --no-log-prefix --tail 5 init >&2
+    exit 1
+}
 # An update replaces the files with the gateway's rules, but a running gateway keeps the ones it started with.
 compose up -d --wait --no-deps --force-recreate gateway
 if [ "$demo" = --demo ] && [ ! -e "$data/demo" ]; then

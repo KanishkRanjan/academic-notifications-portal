@@ -289,6 +289,12 @@ class RoleTests(TestCase):
         self.assertNotIn(held.pk, [r["id"] for r in roles["roles"]])
         self.assertIn("Publishing team", [a["role"] for a in roles["assignments"]])
 
+    def test_a_role_deleted_a_moment_ago_cannot_move(self):
+        role = Role.objects.create(name="Gone", rank=8, capabilities=[])
+        Role.objects.filter(pk=role.pk).update(archived_at=timezone.now())
+        with self.assertRaisesMessage(ValidationError, "a moment ago"):
+            access.move_role(self.owner, role, "up", "Order")
+
     def test_move_swaps_neighbours_within_the_managers_rank(self):
         manager, _ = self.person("order.manager", ["roles.manage", "content.write"], rank=20)
         upper = Role.objects.create(name="Upper", rank=10, capabilities=["content.write"])

@@ -722,7 +722,9 @@ def move_role(actor, role, direction, reason):
     if direction not in {"up", "down"}:
         raise ValidationError("Move a role up or down.")
     ordered = list(Role.objects.select_for_update().filter(archived_at=None).order_by("-rank", "name", "pk"))
-    index = next(i for i, r in enumerate(ordered) if r.pk == role.pk)
+    index = next((i for i, r in enumerate(ordered) if r.pk == role.pk), None)
+    if index is None:
+        raise ValidationError("Somebody deleted this role a moment ago. Load the page again.")
     other_index = index - 1 if direction == "up" else index + 1
     if not 0 <= other_index < len(ordered):
         raise ValidationError("This role is already at the end of the list.")

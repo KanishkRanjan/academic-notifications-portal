@@ -67,6 +67,8 @@ Do not put real student email addresses in a demo database configured to use SES
 
 This runs every job on time until it is stopped: account mail, notifications, Calendar and Meet jobs every minute; reminders and the cleanup of old limits once a day, from seven in the morning at the college. A daily job that fails is tried again every minute until midnight. The production containers start it as the `jobs` service. Each job can also be run alone, such as `./scripts/manage deliver_notifications`. A job with a problem is logged by its name and does not hold up the others.
 
+Account mail goes out every 20 seconds or so, also while a long job is under way, because somebody waits for a sign-in link. When the service is stopped, the running job ends the email or call that it is at; the rest waits for the next start. Compose gives it 60 seconds for that. A mail server that does not answer is given up after 15 seconds, and the email is tried again.
+
 `queue_reminders` first asks students who joined after a policy was published for the current policies; signing in does the same for one student at once. `queue_reminders` finds posts that ask students for something: to open a link or file, confirm reading, reply, or fill in a form or poll. It reminds the students who have not done it the day before the deadline and once after it, or weekly without a deadline. A form or poll is reminded by its own deadline and only the day before, because it cannot be answered late. A missed day is caught up on the next run. A student is never reminded about the same post twice in a day, whether staff or the portal sent it. Staff reminders use the same delivery command. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies. A post with a problem is named in the log by its version, and the other posts still get their reminders.
 
 Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under supervision and schedule official ClamAV signature updates. The adapter distinguishes clean, rejected and operational-error outcomes. Local real-engine verification passed; production scanner service deployment remains separate. See [upload operations](UPLOADS.md).
@@ -83,7 +85,7 @@ SES uses the same AWS sign-in as the file storage, so there is no mail password.
 
 A new SES account is in the sandbox: 200 emails in 24 hours, one a second, and only to confirmed addresses. That cannot serve a college. An operator asks for production access in the SES console, after confirming the domain, and AWS decides on the limits. Count one email for each student, post and reminder: 1,000 students and three posts a day are 3,000 emails.
 
-`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
+`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. They ask for it again every hour, and a minute after SES did not answer; without an answer they send one email a second. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
 
 Try it with `./scripts/manage sendtestemail name@college.example`.
 
@@ -178,7 +180,7 @@ docker compose -f deploy/compose.yml run --rm backend python backend/manage.py b
   --credentials-file /app/.runtime/mail/initial-owner.txt
 ```
 
-Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider.
+Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider. A page that fails leaves one line in the log of `backend`, with its address, the kind of error and where in the code it was. The text of the error is left out, because it can repeat an answer or an email address.
 
 Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV and the FreshClam updater. The worker reads uploads from S3. ClamAV gets each file over a socket, mounts the signatures read-only and has no network and no secrets. Failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. The `jobs` service runs the email, reminder, account mail, Calendar and Meet jobs. Keep the demo seed and test credentials confined to isolated rehearsal environments.
 
@@ -198,7 +200,29 @@ Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV 
 
 The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. `--demo` fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Leave it out for a real college and create the owner with `bootstrap_college`.
 
-To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The gateway starts anew each time, because it reads its rules only then. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
+To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The gateway starts anew each time, because it reads its rules only then. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`.
+
+#### A database from another version
+
+While the portal is in development it has one database migration, which is made anew whenever the tables change. `migrate` does not notice that, so an older database stays as it was. The `init` service therefore runs `check_tables` after `migrate`. When the tables are not the ones that this version needs, the start stops and nothing is changed. The log of `init` names them; `deploy/server-setup` shows it.
+
+There is no way to keep the data of such a database. The owner of the portal decides what happens to it. Until then, stay on the version that made it. Portals with real students need real migrations first.
+
+A demonstration can be made again. This **erases everything in its database**: people, posts, answers and sign-ins. Run it as root on the server, after `deploy/server-setup` has built the new version and stopped:
+
+```sh
+cd /opt/portal
+umask 077
+portal() { docker compose --env-file /srv/portal/compose.env -f deploy/compose.yml -f deploy/compose.public.yml --profile scanning "$@"; }
+portal stop backend jobs scanner
+portal run --rm --no-deps -T -e DEBUG=1 backend sh -ec 'python backend/manage.py seed_demo --reset >&2 && python backend/manage.py fill_demo >&2 && cat .runtime/demo-credentials.txt' > /srv/portal/logins
+aws ssm put-parameter --region REGION --name /campus/logins --type SecureString --overwrite --value file:///srv/portal/logins
+rm /srv/portal/logins
+```
+
+Then run `deploy/server-setup` again. The new sign-ins of the demo staff are in `/campus/logins`. Files of the old demonstration stay in the bucket.
+
+On your own computer, `./scripts/manage check_tables` tells whether the database fits, and `./scripts/manage seed_demo --reset` makes it again.
 
 `deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
 
