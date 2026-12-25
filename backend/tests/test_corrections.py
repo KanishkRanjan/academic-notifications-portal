@@ -455,3 +455,70 @@ class CorrectionTests(ReportData, TestCase):
         self.assertTrue(self.row(self.publisher, notice, "published")["seating_plan"])
         answer = self.send(self.publisher, f"posts/{notice.item_id}/take-down", {"reason": "No"}, status=400)
         self.assertIn("Replace the plan", json.dumps(answer))
+
+    # What was replaced
+
+    def opened(self, user, post, file=None):
+        """The version that this person gets at the address of `post`, the versions listed there, and
+        the answer for `file`."""
+        client = self.client_for(user)
+        page = client.get(f"/api/public/posts/{post.item_id}?revision={post.pk}").json()
+        listed = [version["number"] for version in page["history"]]
+        return page["number"], listed, client.get(f"/api/files/{file.pk}").status_code if file else None
+
+    def replaced(self, kind, tell):
+        post = self.draft(kind=kind, acknowledgement=False, body="The secret was here.")
+        file = self.attach(post)
+        self.send(self.publisher, f"revisions/{post.pk}/publish")
+        self.assertEqual(self.opened(None, post, file), (1, [1], 200))
+        fixed = self.correct(post, body="Corrected.", remove_files=[str(file.pk)])
+        self.send(self.publisher, f"revisions/{fixed.pk}/publish", {"tell": tell})
+        return post, fixed, file
+
+    def test_the_public_no_longer_reads_what_a_correction_replaced(self):
+        for kind in ("general", "exam"):
+            for tell in (True, False):
+                with self.subTest(kind=kind, tell=tell):
+                    post, fixed, file = self.replaced(kind, tell)
+                    for user in (
+                        None,
+                        self.people["a1"],
+                        self.staff(f"other.{kind}.{tell}", ["form.manage"]),
+                    ):
+                        self.assertEqual(self.opened(user, post, file), (2, [2], 403))
+                    reader = self.staff(f"reports.{kind}.{tell}", [f"content.{kind}.reports"])
+                    for user in (self.publisher, reader):
+                        self.assertEqual(self.opened(user, post, file), (1, [2, 1], 200))
+                    notices = [n["revision_id"] for n in self.read(None, "public/announcements")]
+                    self.assertNotIn(post.pk, notices)
+                    self.assertEqual(fixed.pk in notices, kind == "exam")
+                    for version, status in ((post, 404), (fixed, 200)):
+                        self.send(None, f"public/revisions/{version.pk}/view", {}, status)
+
+    def test_a_correction_that_starts_later_replaces_nothing_yet(self):
+        post = self.draft(kind="exam", acknowledgement=False)
+        file = self.attach(post)
+        self.send(self.publisher, f"revisions/{post.pk}/publish")
+        later = self.correct(post, effective_at=(self.now + timedelta(days=2)).isoformat())
+        self.send(self.publisher, f"revisions/{later.pk}/publish")
+        self.assertEqual(self.opened(None, post, file), (1, [1], 200))
+        notices = {n["revision_id"] for n in self.read(None, "public/announcements")}
+        self.assertLessEqual({post.pk, later.pk}, notices)
+
+    def test_every_version_of_a_policy_stays_public(self):
+        def publish(policy):
+            for user, step in (
+                (self.publisher, "review"),
+                (self.owner, "approve"),
+                (self.publisher, "publish"),
+            ):
+                self.send(user, f"revisions/{policy.pk}/{step}")
+
+        post = self.draft(kind="policy")
+        file = self.attach(post)
+        publish(post)
+        publish(self.correct(post, body="Closes at 19:00."))
+        self.assertEqual(self.opened(None, post, file), (1, [2, 1], 200))
+        notices = [n["revision_id"] for n in self.read(None, "public/announcements")]
+        self.assertIn(post.pk, notices)
+        self.send(None, f"public/revisions/{post.pk}/view")

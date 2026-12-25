@@ -928,6 +928,16 @@ def _question(field, answers):
     return row
 
 
+def _may_export(viewer, kind, area):
+    """A download shows the same as the page, so it needs the right to see that too."""
+    return all(viewer.resolver.allows(right, area) for right in post_requests.MAY_EXPORT[kind])
+
+
+def _require_export(viewer, kind, area):
+    for right in post_requests.MAY_EXPORT[kind]:
+        access.require(viewer.user, right, area)
+
+
 def form(viewer, version_id):
     version = get_object_or_404(
         FormVersion.objects.select_related(
@@ -970,7 +980,7 @@ def form(viewer, version_id):
         "audience": version.form.audience_label,
         "deadline": version.deadline.isoformat(),
         "open": version.deadline > viewer.now,
-        "can_export": viewer.resolver.allows("form.export", version.form.area),
+        "can_export": _may_export(viewer, "form", version.form.area),
         "questions": [_question(f, [e["data"] for e in saved.values()]) for f in fields],
         "people": people,
     }
@@ -1007,7 +1017,7 @@ def poll(viewer, poll_id):
         "audience": found.audience_label,
         "deadline": found.deadline.isoformat(),
         "open": found.opened and found.deadline > viewer.now,
-        "can_export": viewer.resolver.allows("poll.export", found.area),
+        "can_export": _may_export(viewer, "poll", found.area),
         "results": polls.aggregate(found) if sees_answers else None,
         "people": people,
     }
@@ -1132,7 +1142,7 @@ def export_views(viewer, revision_id):
 
 def export_form(viewer, version_id):
     version = get_object_or_404(FormVersion, pk=version_id)
-    access.require(viewer.user, "form.export", version.form.area)
+    _require_export(viewer, "form", version.form.area)
     rows = [["Student", "Receipt", "Submitted at", "Last edited at", "Answers"]]
     saved = {row["submission_id"]: row for row in latest_answers(version.submission_set.all())}
     for s in version.submission_set.select_related("user").order_by("user__username"):
@@ -1144,7 +1154,7 @@ def export_form(viewer, version_id):
 
 def export_poll(viewer, poll_id):
     found = get_object_or_404(Poll, pk=poll_id)
-    access.require(viewer.user, "poll.export", found.area)
+    _require_export(viewer, "poll", found.area)
     # Anonymous exports contain participation only, never answer-level records.
     voters = set(found.participation_set.values_list("user_id", flat=True))
     people = _people(list(found.audience.select_related("student")), found.deadline, viewer.now)

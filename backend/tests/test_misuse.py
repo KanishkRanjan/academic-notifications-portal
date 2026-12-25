@@ -456,3 +456,115 @@ class UnreadableDocumentTests(Misuse):
         documents.discard(self.owner, broken, "Not readable")
         broken.refresh_from_db()
         self.assertEqual(broken.status, "discarded")
+
+
+class DateTests(Misuse):
+    def test_a_year_that_no_college_means_is_refused_everywhere(self):
+        form = {"schema": {"fields": [{"id": "a", "type": "text", "label": "A"}]}, "title": "Form"}
+        post = {
+            "kind": "general",
+            "title": "Post",
+            "body": "Text",
+            "summary": "Text",
+            "audience": ["college"],
+        }
+        poll = {"title": "Poll", "options": ["1", "2"], "mode": "anonymous", "audience": ["college"]}
+        meeting = {
+            "operation": "6f0c2a52-0d0c-4d7e-9a3c-0a1b2c3d4e5f",
+            "title": "Meeting",
+            "audience": ["college"],
+            "mode": "link",
+            "join_uri": "https://meet.google.com/abc-defg-hij",
+        }
+        soon = (self.now + timedelta(days=2)).isoformat()
+        opened = self.send(self.owner, "polls", {**poll, "deadline": soon}, 201)["id"]
+        made = self.send(self.owner, "meetings", {**meeting, "starts": soon})["id"]
+        role = Role.objects.create(name="Helper", rank=1, capabilities=["form.manage"])
+        why, area = {"reason": "Test"}, Area.objects.first().pk
+        person = self.staff("helper", []).pk
+        far = (
+            ("posts", post, "deadline"),
+            ("posts", post, "effective_at"),
+            ("forms", {**form, "audience": ["college"]}, "deadline"),
+            ("polls", poll, "deadline"),
+            (f"polls/{opened}/change", {}, "deadline"),
+            ("meetings", {**meeting, "operation": "6f0c2a52-0d0c-4d7e-9a3c-0a1b2c3d4e60"}, "starts"),
+            (f"meetings/{made}/change", {"title": "Meeting"}, "starts"),
+            ("assignments", {"user_id": person, "role_id": role.pk, "scope_id": 1, **why}, "ends"),
+            ("overwrites", {"area_id": area, "role_id": role.pk, "allow": ["form.manage"], **why}, "expires"),
+        )
+        days = (
+            ("academic/periods", {"name": "Period", "starts": "2031-01-01"}, "ends"),
+            ("academic/holidays", {"name": "Holiday", "starts": "2031-01-01"}, "ends"),
+        )
+        for route, values, field in far + days:
+            for year in (9999, 2100, 1):
+                with self.subTest(route=route, field=field, year=year):
+                    when = f"{year:04}-12-30" + ("" if (route, values, field) in days else "T20:00:00Z")
+                    answer = self.send(self.owner, route, {**values, field: when}, 400)
+                    self.assertIn("Choose a year from 2000 to 2099", json.dumps(answer))
+        self.read(self.owner, "meetings")
+
+    def test_a_timetable_cannot_run_in_such_a_year(self):
+        with self.assertRaisesMessage(ValidationError, "Choose a year"):
+            documents.create(
+                self.owner, "timetable", "Week", [], None,
+                {"batches": [self.a.pk], "starts_on": "2031-01-01", "ends_on": "9999-12-31"},
+            )  # fmt: skip
+
+
+class DownloadTests(Misuse):
+    def test_a_download_needs_the_right_to_see_what_is_in_it(self):
+        version = FormVersion.objects.filter(published=True).first()
+        poll = Poll.objects.first()
+        for route, see, export in (
+            (f"form/{version.pk}", "form.responses", "form.export"),
+            (f"poll/{poll.pk}", "poll.participation", "poll.export"),
+        ):
+            with self.subTest(route):
+                kind = route.split("/")[0]
+                for name, rights, page, download in (
+                    ("export", [export], 403, 403),
+                    ("see", [see], 200, 403),
+                    ("both", [see, export], 200, 200),
+                ):
+                    user = self.staff(f"{kind}.{name}", rights)
+                    shown = self.read(user, f"reports/{route.replace('/', 's/')}", page)
+                    self.read(user, f"export/{route}", download)
+                    if page == 200:
+                        self.assertEqual(shown["can_export"], download == 200)
+
+
+class RepeatedAnswerTests(Misuse):
+    def test_sending_answers_reads_their_files_only_so_often(self):
+        student = self.people["a1"]
+        form = Form.objects.create(title="Proof", area=Area.objects.first(), author=self.owner)
+        version = FormVersion.objects.create(
+            form=form,
+            title="Proof",
+            number=1,
+            schema={
+                "fields": [
+                    {"id": "proof", "type": "upload", "label": "Proof", "required": True},
+                    {"id": "why", "type": "text", "label": "Why", "required": True},
+                ]
+            },
+            published=True,
+            deadline=timezone.now() + timedelta(days=1),
+            editable=True,
+        )
+        version.audience.set([student])
+        file = files.store(student, SimpleUploadedFile("proof.pdf", b"%PDF-1.4 proof"), form_version=version)
+        Upload.objects.filter(pk=file.pk).update(scan="clean")
+        route, proof = f"forms/{version.pk}/submit", {"proof": str(file.pk)}
+        with patch("portal.files.verified_bytes") as read:
+            for _ in range(5):  # refused for the other question, before the file is read
+                self.send(student, route, {"answers": proof}, 400)
+            self.assertEqual(read.call_count, 0)
+            for _ in range(5):  # sent again unchanged
+                self.send(student, route, {"answers": {**proof, "why": "0"}})
+            self.assertEqual(read.call_count, 1)
+            for number in range(1, forms.CHANGES + 5):
+                status = 200 if number <= forms.CHANGES else 400
+                self.send(student, route, {"answers": {**proof, "why": str(number)}}, status)
+            self.assertEqual(read.call_count, forms.CHANGES + 1)

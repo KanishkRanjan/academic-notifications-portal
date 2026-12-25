@@ -394,7 +394,9 @@ class PortalTests(TestCase):
         self.assertEqual(guest.get("/api/public/posts?topic=clubs").json(), [])
         current = guest.get("/api/public/posts?topic=activities").json()
         self.assertEqual([entry["revision_id"] for entry in current], [draft.pk])
-        previous = guest.get(f"/api/public/posts/{first.item_id}?revision={first.pk}").json()
+        old = f"/api/public/posts/{first.item_id}?revision={first.pk}"
+        self.assertEqual(guest.get(old).json()["revision_id"], draft.pk)
+        previous = self.client_for(self.publisher).get(old).json()
         self.assertEqual({topic["id"] for topic in previous["topics"]}, {"clubs", "internships"})
         self.assertTrue(Recipient.objects.filter(revision=first, user=self.student).exists())
         self.assertTrue(Recipient.objects.filter(revision=draft, user=self.student).exists())

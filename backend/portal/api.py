@@ -43,6 +43,7 @@ from . import (
     overview,
     phones,
 )
+from .dates import sensible
 from .models import (
     AnnouncementTopic,
     GoogleIdentity,
@@ -78,7 +79,7 @@ def moment(value, default=None):
     result = parse_datetime(value)
     if result is None or timezone.is_naive(result):
         raise ValidationError("Use an ISO date and time with a timezone.")
-    return result
+    return sensible(result)
 
 
 def signed_in(request):
@@ -193,6 +194,13 @@ def revision_rows(revisions, request, detail=False, editing=False):
             .order_by("-number")
         ):
             histories.setdefault(version.item_id, []).append(version)
+        if not editing:
+            for item in {r.item_id: r.item for r in revisions}.values():
+                if item.kind not in publishing.KEEPS_OLD and not publishing.reads_old(request.user, item):
+                    current = max(
+                        histories.get(item.pk, []), key=lambda r: (r.effective_at, r.number), default=None
+                    )
+                    histories[item.pk] = [current] if current else []
     rows = [
         _revision_row(
             r,
@@ -427,6 +435,8 @@ def _has_null(value):
 @permission_classes([AllowAny])
 def dispatch(request, route=""):
     try:
+        if request.method == "POST" and not isinstance(request.data, dict):
+            raise ValidationError("Send the values with their names.")
         if _has_null(request.query_params) or (request.method == "POST" and _has_null(request.data)):
             raise ValidationError(
                 "The text has a hidden character that cannot be saved. Type it again, or paste it as plain text."
@@ -594,7 +604,19 @@ def handle(request, route):
             announce=True,
             item__kind__in=publishing.NOTICE_KINDS,
         ).select_related(*REVISION_FIELDS)
-        entries = revision_rows(notices, request)
+        now = timezone.now()
+        shown = publishing.operative_revisions(
+            current_items().filter(kind__in=publishing.NOTICE_KINDS).exclude(kind__in=publishing.KEEPS_OLD),
+            now,
+        )
+        entries = revision_rows(
+            (
+                notice
+                for notice in notices
+                if notice.effective_at > now or shown.get(notice.item_id, notice).pk == notice.pk
+            ),
+            request,
+        )
         for entry in entries:
             entry["topics"] = [topic for topic in entry["topics"] if topic["usage"] == "both"]
             entry["body"] = entry["summary"]
@@ -638,6 +660,8 @@ def handle(request, route):
             if rev_id
             else publishing.operative(item)
         )
+        if rev and publishing.replaced(rev) and not publishing.reads_old(request.user, item):
+            rev = publishing.operative(item)  # an old link still leads to the post
         if not rev:
             return Response({"detail": "No published revision."}, status=404)
         return Response(revision_data(rev, request, True))

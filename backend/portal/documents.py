@@ -23,6 +23,7 @@ from django.db.models.functions import Upper
 from django.utils import timezone
 
 from . import access, audiences, files, publishing
+from .dates import sensible
 from .document_import import PARSER_VERSION, apart, seating, timetable
 from .models import (
     Area,
@@ -178,15 +179,22 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
             raise ValidationError(
                 "A new version of that document is already uploaded. Publish or discard it first."
             )
-    with transaction.atomic():
-        document = DocumentImport.objects.create(kind=kind, title=title, author=actor, replaces=replaces)
-        if details:
-            _set_context(document, details)
-            document.save(update_fields=["context", "title"])
+    document = DocumentImport(kind=kind, title=title, author=actor, replaces=replaces)
+    if details:
+        _set_context(document, details)
+    stored = []
+    try:
+        # Each file is stored on its own, so that nobody waits for the storage behind the portal's lock.
         for upload in uploads:
-            stored = files.store(actor, upload)
-            DocumentFile.objects.create(document=document, upload=stored)
-        access.audit(actor, "document.upload", document.pk, details={"kind": kind, "files": len(uploads)})
+            stored.append(files.store(actor, upload))
+        with transaction.atomic():
+            document.save()
+            DocumentFile.objects.bulk_create(DocumentFile(document=document, upload=file) for file in stored)
+            access.audit(actor, "document.upload", document.pk, details={"kind": kind, "files": len(uploads)})
+    except Exception:
+        for file in stored:
+            files.forget(file)
+        raise
     refresh(document)
     return document
 
@@ -937,9 +945,10 @@ def _rights(actor, document):
 
 def _date(value):
     try:
-        return datetime.date.fromisoformat(value)
+        found = datetime.date.fromisoformat(value)
     except (TypeError, ValueError) as error:
         raise ValidationError("Enter a date.") from error
+    return sensible(found)
 
 
 def _choose_batches(document, value, rights):

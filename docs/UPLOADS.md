@@ -1,6 +1,6 @@
 # Upload scanning and protected attachments
 
-The portal stores every attachment and form response file in a private AWS S3 bucket under `uploads/<UUID>`. PostgreSQL stores the original filename, type, size, SHA-256 digest, ownership and scan state. The browser sends the file to Django, and Django validates its size and format before writing it to S3. The scan worker reads and verifies the object, runs ClamAV against a temporary file, and discards the temporary file. Django serves authorized downloads and previews after verifying the S3 bytes.
+The portal stores every attachment and form response file in a private AWS S3 bucket under `uploads/<UUID>`. PostgreSQL stores the original filename, type, size, SHA-256 digest, ownership and scan state. The browser sends the file to Django, and Django validates its size and format before writing it to S3. No request holds the lock of the portal while it waits for S3, so a slow store delays only the person who sends the file. The scan worker reads and verifies the object, runs ClamAV against a temporary file, and discards the temporary file. Django serves authorized downloads and previews after verifying the S3 bytes.
 
 ## Configure S3
 
@@ -50,7 +50,7 @@ Or supervise a continuing worker:
 ./scripts/manage scan_uploads --watch --interval 5
 ```
 
-`./scripts/dev` starts the watching scanner alongside Django and Next.js. Production must supervise the worker separately and schedule FreshClam updates. The Compose `scanning` profile defines the scanner and signature updater. Verify the official signature update and an actual scan in the target environment before allowing real uploads. Missing configuration leaves uploads quarantined. A configured but missing executable, timeout, invalid database or other scanner error never releases a file.
+`./scripts/dev` starts the watching scanner alongside Django and Next.js. Production must supervise the worker separately and schedule FreshClam updates. The Compose `scanning` profile defines three services. `scanner` fetches waiting files and records the results, and `signatures` updates the signatures. `clamav` alone opens the files: it runs `scripts/clamav-service`, which has no network, no database and no secret, and answers `scripts/clamav-ask` over a socket in a shared volume. So a file that breaks ClamAV reaches nothing else. Verify the official signature update and an actual scan in the target environment before allowing real uploads. Missing configuration leaves uploads quarantined. A configured but missing executable, timeout, invalid database or other scanner error never releases a file.
 
 The adapter passes resource limits and blocks encrypted/over-limit documents through ClamAV alerts. It rejects official databases older than three days. It uses no shell expansion, file removal, cloud upload or user-supplied scanner flags. It suppresses raw scanner output so document content, paths and signature details do not enter application logs. Operators should diagnose scanner/database availability separately using controlled test files.
 
@@ -83,7 +83,7 @@ The 10 MB limit is enforced against bytes read as well as reported size. Images 
 
 The worker verifies the stored size/digest before and after the scan. Downloads and form submissions verify the same stored bytes. Missing, replaced and symlinked files fail closed. Downloads stream the verified in-memory bytes, preventing a later path replacement from changing the response.
 
-Published, effective, nonwithdrawn content attachments are public, including deliberately opened historical versions. Draft and future-effective files remain permission protected. Response files remain private to their owner and authorized response staff, with initial-password restrictions intact. Word/Excel downloads use attachment disposition. Private file responses are not cached; the restrictive content security policy is retained.
+Published, effective, nonwithdrawn content attachments are public. When a correction replaces a version, its files are left to staff who work with that post or read its reports; only the old versions of a policy stay public. Draft and future-effective files remain permission protected. Response files remain private to their owner and authorized response staff, with initial-password restrictions intact. Word/Excel downloads use attachment disposition. Private file responses are not cached; the restrictive content security policy is retained.
 
 PDF.js 6.5.438 renders public post PDFs locally with page controls, responsive canvas rendering, readable page text and a direct-file fallback. Worker, font, CMap and codec assets come from the locked package through `npm postinstall`; they are served locally, not fetched from a CDN. PDF scripts and interactive forms are not executed by this preview component. Images display inline. Direct browser-native PDF handling varies by browser; the in-page PDF.js preview avoids that dependency.
 

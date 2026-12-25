@@ -48,16 +48,34 @@ EMAIL_SES_REGION=$region
 DEFAULT_FROM_EMAIL=Campus <$sender>
 GOOGLE_SIGNIN_REDIRECT_URI=https://$host/api/student-google/callback
 MEET_REDIRECT_URI=https://$host/api/google/callback
-UPLOAD_SCAN_COMMAND=/app/scripts/clamav-scan
+UPLOAD_SCAN_COMMAND=/app/scripts/clamav-ask
 EOF
 } > "$data/portal.env.new"
 mv "$data/portal.env.new" "$data/portal.env"
+
+# Files, emails and the parameter with the keys belong to the server's own rights. Only the containers of the
+# application may ask for them, not the gateway or the updater of the signatures.
+cat > /etc/systemd/system/portal-rights.service <<EOF
+[Unit]
+Description=Keep the AWS rights of this server from containers that do not need them
+Before=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$PWD/deploy/guard-rights 169.254.169.254 portal-cloud
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 644 /etc/systemd/system/portal-rights.service
+systemctl daemon-reload
+systemctl enable --quiet portal-rights
+systemctl restart portal-rights
 
 compose() {
     docker compose --env-file "$data/compose.env" -f deploy/compose.yml -f deploy/compose.public.yml --profile scanning "$@"
 }
 # One at a time: two builds together do not fit in the memory.
-for service in backend frontend scanner; do compose build "$service"; done
+for service in backend frontend clamav; do compose build "$service"; done
 # "up" keeps the images that are here already, and with them every hole that was closed since.
 compose pull db gateway
 compose up -d --wait --wait-timeout 300

@@ -1,14 +1,16 @@
 """DRF input schemas for academic administration; permissions live in the services."""
 
+from datetime import date
 from zoneinfo import ZoneInfo
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.conf import settings
 from django.utils import timezone
 from django.db.models import Count, Prefetch, Q
 from rest_framework import serializers
 from rest_framework.response import Response
 from . import academic, access
+from .dates import sensible
 from .models import (
     AcademicPeriod,
     Holiday,
@@ -31,7 +33,14 @@ class StrictInput(serializers.Serializer):
     def to_internal_value(self, data):
         if not isinstance(data, dict) or set(data) - set(self.fields):
             raise serializers.ValidationError("Unexpected input fields.")
-        return super().to_internal_value(data)
+        values = super().to_internal_value(data)
+        for field, value in values.items():
+            if isinstance(value, date):  # a datetime is one too
+                try:
+                    sensible(value)
+                except ValidationError as error:
+                    raise serializers.ValidationError({field: error.messages}) from None
+        return values
 
 
 class PeriodInput(StrictInput):
