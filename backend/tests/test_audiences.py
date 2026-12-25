@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
@@ -381,6 +382,22 @@ class AudienceTests(TestCase):
             ).status_code,
             400,
         )
+
+    def test_a_poll_for_a_batch_removed_a_moment_ago_is_not_opened(self):
+        def removed():
+            Batch.objects.filter(pk=self.batch_b.pk).update(archived_at=timezone.now())
+
+        poll = {
+            "operation": str(uuid.uuid4()),
+            "title": "Too late",
+            "audience": [f"batch:{self.batch_b.pk}"],
+            "mode": "identified",
+            "options": ["Yes", "No"],
+            "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+        }
+        with patch("portal.polls.lock_portal", removed):
+            self.assertEqual(self.post(self.owner, "polls", poll).status_code, 400)
+        self.assertFalse(Poll.objects.filter(title="Too late").exists())
 
     def test_existing_records_keep_the_audience_of_their_area(self):
         for item in ContentItem.objects.all():

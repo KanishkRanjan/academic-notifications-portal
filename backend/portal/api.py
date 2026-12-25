@@ -1056,10 +1056,10 @@ def handle(request, route):
     if route == "polls" and method == "GET":
         return Response(poll_rows(request.user))
     if route == "polls" and method == "POST":
-        chosen = audiences.plan(request.user, "poll", data.get("audience"))
         words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
         deadline = polls.clean_deadline(moment(data.get("deadline")))
-        poll = polls.create(request.user, words, deadline, chosen, uuid.UUID(str(data.get("operation"))))
+        operation = uuid.UUID(str(data.get("operation")))
+        poll = polls.create(request.user, words, deadline, data.get("audience"), operation)
         return Response({"id": poll.pk}, status=201)
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])

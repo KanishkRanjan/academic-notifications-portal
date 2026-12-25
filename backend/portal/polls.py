@@ -39,9 +39,10 @@ def clean_deadline(deadline):
 
 
 @transaction.atomic
-def create(user, words, deadline, chosen, operation):
+def create(user, words, deadline, audience, operation):
     """Open a poll. The same operation again, such as a second click, gives the poll it opened before."""
     lock_portal()
+    chosen = audiences.plan(user, "poll", audience)
     details = {**words, "deadline": deadline, "audience_keys": chosen.keys, "author_id": user.pk}
     old = Poll.objects.filter(operation=operation).first()
     if old:
