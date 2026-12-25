@@ -1111,11 +1111,11 @@ def handle(request, route):
         )
         return Response({"ok": True})
     if route == "notification-retry" and method == "POST":
-        reason = text(data, "reason", 500)
-        management_views.retry(
-            request.user, get_object_or_404(Outbox, pk=number(data.get("outbox_id"))), reason
-        )
-        return Response({"ok": True})
+        reason, everything = text(data, "reason", 500), data.get("all", False)
+        if type(everything) is not bool:
+            raise ValidationError("Choose one message or all of them.")
+        row = None if everything else get_object_or_404(Outbox, pk=number(data.get("outbox_id")))
+        return Response({"count": management_views.retry(request.user, reason, row)})
     if route == "roles" and method == "GET":
         return Response(management_views.role_overview(request.user))
     if route == "roles" and method == "POST":

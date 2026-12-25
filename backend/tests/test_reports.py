@@ -304,6 +304,84 @@ class PostReportTests(ReportData, TestCase):
 
 
 @override_settings(DEBUG=True)
+class RetryTests(ReportData, TestCase):
+    def setUp(self):
+        Outbox.objects.all().delete()
+
+    def failed(self, revision, *names, **extra):
+        return [
+            Outbox.objects.create(
+                recipient=Recipient.objects.get(revision=revision, user=self.people[name]),
+                channel=extra.get("channel", "email"),
+                reason=extra.get("reason", "reminder:1"),
+                status="failed",
+                attempts=5,
+            )
+            for name in names
+        ]
+
+    def retry(self, user, status=200, **data):
+        response = self.client_for(user).post(
+            "/api/notification-retry", {"reason": "Repaired", **data}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    def counts(self, user):
+        """What the start page and the list of deliveries ask this person to send again."""
+        waiting = self.read(user, "overview")["staff"]["waiting"]
+        emails = sum(row["count"] for row in waiting if row["type"] == "email")
+        return emails, self.read(user, "management/deliveries?status=failed")["failed"]
+
+    def test_messages_that_could_not_go_out_are_not_offered_and_say_why(self):
+        gone, old, plain = self.publish("Gone"), self.publish("Old"), self.publish("Plain")
+        newer = publishing.write_revision(
+            self.publisher, {"title": "Newer", "body": "Text", "summary": "Changed"}, old.item
+        )
+        publishing.transition(self.publisher, newer, "publish")
+        publishing.take_down(self.publisher, gone.item, "Wrong date")
+        Outbox.objects.all().delete()
+        User.objects.filter(pk=self.people["b1"].pk).update(is_active=False)
+        rows = {
+            "taken down": self.failed(gone, "a1")[0],
+            "newer version": self.failed(old, "a1")[0],
+            "turned off": self.failed(plain, "b1")[0],
+        }
+        # Someone the newer version did not go to still gets the first message, but no reminder of it.
+        Recipient.objects.filter(revision=newer, user=self.people["a2"]).delete()
+        first = self.failed(old, "a2", reason="publication")[0]
+        rows["newer version "] = self.failed(old, "a2")[0]
+        self.assertEqual(self.counts(self.owner), (1, 1))
+        listed = {r["id"]: r["blocked"] for r in self.read(self.owner, "management/deliveries")["rows"]}
+        self.assertEqual(listed[first.pk], "")
+        for why, row in rows.items():
+            self.assertIn(why.strip(), listed[row.pk])
+            self.assertIn(why.strip(), str(self.retry(self.owner, 400, outbox_id=row.pk)))
+        self.assertEqual(self.retry(self.owner, all=True), {"count": 1})
+        self.assertEqual(list(Outbox.objects.filter(status="retry")), [first])
+        self.assertEqual(self.counts(self.owner), (0, 0))
+        self.retry(self.owner, 400, all=True)
+        publishing.put_back(self.publisher, gone.item)
+        self.assertEqual(self.counts(self.owner), (1, 1))
+
+    def test_one_reason_sends_everything_a_person_may_send_again(self):
+        exam = self.publish(kind="exam", audience=[f"batch:{self.a.pk}"])
+        notice = self.publish(audience=[f"batch:{self.b.pk}"])
+        Outbox.objects.all().delete()
+        mine = self.failed(exam, "a1", "a2", "a3") + self.failed(exam, "a1", channel="phone")
+        other = self.failed(notice, "b1")[0]
+        mentor = self.staff("mentor", ["notification.retry"], academic.batch_areas(self.a))
+        self.assertEqual(self.counts(mentor), (3, 4))
+        self.retry(mentor, 403, outbox_id=other.pk)
+        self.retry(mentor, 400, all="yes")
+        self.assertEqual(self.retry(mentor, all=True), {"count": 4})
+        self.assertEqual(set(Outbox.objects.filter(status="retry")), set(mine))
+        entry = Audit.objects.filter(action="notification.retry").get()
+        self.assertEqual((entry.target, entry.reason, entry.details), ("all", "Repaired", {"count": 4}))
+        self.retry(self.staff("plain", ["content.reports"]), 403, all=True)
+
+
+@override_settings(DEBUG=True)
 class ReportAccessTests(ReportData, TestCase):
     def setUp(self):
         self.post_all = self.publish("College")

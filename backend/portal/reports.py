@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count, F, Max, Q
+from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, When
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1238,6 +1238,45 @@ def visible_deliveries(viewer):
     if private:
         found = found.exclude(reason__startswith="reminder:", recipient__revision__in=private)
     return found
+
+
+def with_replaced(deliveries):
+    """Mark the messages about a version that no longer counts: the worker would leave them out."""
+    later = Revision.objects.filter(
+        Q(effective_at__gt=OuterRef("recipient__revision__effective_at"))
+        | Q(
+            effective_at=OuterRef("recipient__revision__effective_at"),
+            number__gt=OuterRef("recipient__revision__number"),
+        ),
+        item=OuterRef("recipient__revision__item"),
+        state="published",
+        effective_at__lte=timezone.now(),
+    )
+    theirs = later.filter(recipients__user=OuterRef("recipient__user"))
+    return deliveries.annotate(
+        replaced=Case(When(reason__startswith="reminder:", then=Exists(later)), default=Exists(theirs))
+    )
+
+
+def failed_deliveries(viewer):
+    """The failed messages this person can send again with a chance that they go out."""
+    return with_replaced(visible_deliveries(viewer)).filter(
+        status="failed",
+        replaced=False,
+        recipient__revision__item__withdrawn=False,
+        recipient__user__is_active=True,
+    )
+
+
+def not_sendable(row):
+    """Why a failed message from `with_replaced` cannot be sent again, or nothing."""
+    if row.recipient.revision.item.withdrawn:
+        return "This post is taken down."
+    if row.replaced:
+        return "A newer version of this post took its place."
+    if not row.recipient.user.is_active:
+        return "This account is turned off."
+    return ""
 
 
 def open_class_card(user, week):

@@ -277,10 +277,10 @@ def posts_waiting(viewer):
 
 
 def failed_emails(viewer, allowed):
-    """One line for every email that failed and that this person may send again."""
+    """One line for every email that failed and that this person can send again."""
     if not allowed:
         return []
-    count = reports.visible_deliveries(viewer).filter(status="failed", channel=Outbox.Channel.EMAIL).count()
+    count = reports.failed_deliveries(viewer).filter(channel=Outbox.Channel.EMAIL).count()
     if not count:
         return []
     return [
