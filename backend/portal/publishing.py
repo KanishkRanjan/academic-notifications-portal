@@ -434,6 +434,9 @@ def new_version(actor, data, item, remove_files=(), base=None):
             _not_taken_down(item)
             revision = write_revision(actor, data, item)
             files.attach_copies(actor, copies, revision)
+            if base:
+                # The notice of a seating plan still shows every student their own seat.
+                revision.documents.set(base.documents.all())
     except Exception:
         files.discard(copies)
         raise

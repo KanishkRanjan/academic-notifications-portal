@@ -188,6 +188,17 @@ class StudentOverviewTests(OverviewData, TestCase):
         self.assertIsNone(self.classes_at(MONDAY + timedelta(days=1), "08:00")["date"])
         self.assertIsNotNone(self.classes_at(MONDAY + timedelta(days=2), "08:00")["date"])
 
+    def test_the_calls_of_a_divided_meeting_have_a_length_and_belong_together(self):
+        me, group = self.people["a1"], uuid.uuid4()
+        for people in ([me], [self.people["b1"]]):
+            call = self.meeting("Mentoring", people=people)
+            Meeting.objects.filter(pk=call.pk).update(minutes=15, group=group)
+        # A student has one call, and is not told of others.
+        [mine] = self.student()["meetings"]
+        self.assertEqual((mine["minutes"], mine["group"]), (15, None))
+        college = self.for_staff(self.owner)["today"]["meetings"]
+        self.assertEqual([(m["minutes"], m["group"]) for m in college], [(15, str(group))] * 2)
+
     def test_exam_seats_and_meetings_of_today_and_later_are_sent(self):
         me, now = self.people["a1"], timezone.now()
         for days, room in ((0, "Today"), (1, "Tomorrow")):
@@ -211,6 +222,7 @@ class StudentOverviewTests(OverviewData, TestCase):
         found = self.student()
         self.assertEqual([s["room"] for s in found["seats"]], ["Today", "Tomorrow"])
         self.assertEqual([m["title"] for m in found["meetings"]], ["Mine", "Tomorrow"])
+        self.assertEqual([m["minutes"] for m in found["meetings"]], [None, None])
         # The college's day has only the meetings of that day.
         college = self.for_staff(self.owner)["today"]["meetings"]
         self.assertEqual([m["title"] for m in college], ["Mine"])

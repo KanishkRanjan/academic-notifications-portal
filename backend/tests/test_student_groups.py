@@ -13,6 +13,7 @@ from openpyxl.styles import PatternFill
 from portal.models import (
     AcademicPeriod,
     Batch,
+    GroupSetupPreview,
     LabGroup,
     Membership,
     Minor,
@@ -84,6 +85,16 @@ class StudentGroupTests(TestCase):
             self.assertFalse(student.user.has_usable_password())
             self.assertEqual((placement.batch.name, placement.lab_group.name), (row["batch"], row["lab"]))
         self.assertEqual(current_membership(self.student, timezone.now()), old)
+
+    def test_old_previews_are_deleted_with_the_names_in_them(self):
+        data = self.group(file="Name,Email,Roll No.\nStudent,preview@example.invalid,Demo-1\n")
+        old, new = (self.post("student-groups/preview", data).json()["id"] for _ in range(2))
+        GroupSetupPreview.objects.filter(pk=old).update(created=timezone.now() - timedelta(hours=25))
+        call_command("prune_previews", verbosity=0, stdout=io.StringIO())
+        self.assertEqual([str(p.pk) for p in GroupSetupPreview.objects.all()], [new])
+        late = self.post("student-groups/confirm", {"operation_id": old, "reason": "Too late"})
+        self.assertEqual(late.status_code, 400)
+        self.assertIn("preview expired", str(late.json()))
 
     def test_imports_excel_with_optional_minor_group_and_leading_zero(self):
         minor = Minor.objects.create(name="Entrepreneurship")

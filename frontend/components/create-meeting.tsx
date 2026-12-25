@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { api } from "../lib/api";
 import { students } from "../lib/audiences";
-import { clockLabel, collegeToday } from "../lib/documents";
+import { clockLabel, collegeMoment, collegeToday } from "../lib/documents";
 import {
   meetingPlanSchema,
   shortAudience,
@@ -173,7 +173,7 @@ export function CreateMeeting({
       if (!keepTimes) setTimes(null);
     };
 
-  const moment = starts ? new Date(starts).toISOString() : null;
+  const moment = starts ? collegeMoment(starts) : null;
   const asked = JSON.stringify({
     audience,
     // The sizes are shown before a start is chosen. A morning always has room for many calls.

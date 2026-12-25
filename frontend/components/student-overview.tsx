@@ -94,6 +94,11 @@ function entries({ classes, seats, meetings }: Student, now: number): Entry[] {
       name: meeting.title,
       kind: "Meeting",
       starts: meeting.starts,
+      ends: meeting.minutes
+        ? new Date(
+            Date.parse(meeting.starts) + meeting.minutes * 60_000,
+          ).toISOString()
+        : undefined,
       place: "Google Meet",
       href: `${portalPaths.meetings}?meeting=${meeting.id}`,
     })),

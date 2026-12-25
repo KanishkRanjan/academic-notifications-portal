@@ -529,6 +529,7 @@ class RoleTests(TestCase):
             ({"starts": future.isoformat(), "ends": future.isoformat()}, "ends", "after"),
             ({"ends": (timezone.now() - timedelta(days=1)).isoformat()}, "ends", "future"),
             ({"starts": "next Tuesday"}, "starts", "valid date"),
+            ({"starts": (timezone.now() - timedelta(days=1)).isoformat()}, "starts", "past"),
             ({"ends": "2027-13-40T25:00"}, "ends", "valid date"),
         ]
         for values, field, words in cases:
@@ -539,6 +540,33 @@ class RoleTests(TestCase):
                 self.assertEqual(list(body["fields"]), [field])
                 self.assertIn(words, body["fields"][field][0])
         self.assertFalse(Assignment.objects.filter(user=person).exists())
+
+    def test_a_role_is_given_once_and_only_to_an_active_account(self):
+        role = Role.objects.create(name="Warden", rank=1, capabilities=["content.write"])
+        person = User.objects.create_user(username="warden", email="warden@example.invalid")
+        base = {"user_id": person.pk, "role_id": role.pk, "scope_id": 1, "reason": "Hostel"}
+        now = timezone.now()
+
+        def give(status=200, **values):
+            values = {k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in values.items()}
+            response = self.post(self.owner, "assignments", {**base, **values})
+            self.assertEqual(response.status_code, status, response.content)
+            return response.json()
+
+        give(ends=now + timedelta(days=5))
+        self.assertIn("already has this role", str(give(400)))
+        give(400, starts=now + timedelta(days=4))
+        # After it, or in another place, is something else. The person still counts once.
+        give(starts=now + timedelta(days=6), ends=now + timedelta(days=8))
+        give(400, starts=now + timedelta(days=5, hours=1), ends=now + timedelta(days=7))
+        give(scope_id=self.batch_scope.pk)
+        self.assertEqual(Assignment.objects.filter(user=person).count(), 3)
+        rows = self.client_for(self.owner).get("/api/roles").json()["roles"]
+        self.assertEqual(next(r["members"] for r in rows if r["id"] == role.pk), 1)
+        with self.assertRaisesMessage(ValidationError, "from 1 person before"):
+            access.delete_role(self.owner, role, "Test")
+        off = User.objects.create_user(username="gone", email="gone@example.invalid", is_active=False)
+        self.assertIn("deactivated", str(give(400, user_id=off.pk)))
 
     def test_scheduled_assignments_can_be_revoked_and_guards_still_apply(self):
         role = Role.objects.create(name="Semester lead", rank=1, capabilities=["content.write"])

@@ -570,3 +570,32 @@ class RepeatedAnswerTests(Misuse):
                 status = 200 if number <= forms.CHANGES else 400
                 self.send(student, route, {"answers": {**proof, "why": str(number)}}, status)
             self.assertEqual(read.call_count, forms.CHANGES + 1)
+
+    def test_no_file_goes_to_a_form_that_was_replaced(self):
+        student = self.people["a1"]
+        form = Form.objects.create(title="Proof", area=Area.objects.first(), author=self.owner)
+        schema = {"fields": [{"id": "proof", "type": "upload", "label": "Proof", "required": True}]}
+        old, new = (
+            FormVersion.objects.create(
+                form=form,
+                title="Proof",
+                number=number,
+                schema=schema,
+                published=number == 1,
+                deadline=timezone.now() + timedelta(days=1),
+            )
+            for number in (1, 2)
+        )
+
+        def add(version):
+            version.audience.add(student)
+            file = SimpleUploadedFile("proof.pdf", b"%PDF-1.4 proof")
+            return files.store(student, file, form_version=version)
+
+        add(old)  # The newer one is only a draft.
+        new.published = True
+        new.save()
+        with self.assertRaisesMessage(ValidationError, "This version was replaced"):
+            add(old)
+        add(new)
+        self.assertEqual(Upload.objects.filter(form_version__form=form).count(), 2)

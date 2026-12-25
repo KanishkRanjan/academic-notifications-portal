@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { POST_KINDS, type Post } from "../lib/api";
 import { inboxHref } from "../lib/content-navigation";
-import { clockLabel } from "../lib/documents";
+import { clockLabel, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { plainClick } from "../lib/portal-location";
 import { useConnection } from "../lib/saved";
 import { dayName, excerpt } from "./announcements";
@@ -101,12 +101,14 @@ const postedAt = (post: Post) =>
 /** "due 25 Dec", "due today, 17:00", "was due 22 Dec", or what is asked without a deadline. */
 function dueWords(due?: string | null) {
   if (!due) return "needs a response";
-  const at = new Date(due);
-  const today = at.toDateString() === new Date().toDateString();
-  return `${at.getTime() < Date.now() ? "was due" : "due"} ${
-    today
+  return `${Date.parse(due) < Date.now() ? "was due" : "due"} ${
+    collegeDate(due) === collegeToday()
       ? `today, ${clockLabel(due)}`
-      : at.toLocaleDateString("en-IN", { day: "numeric", month: "short" })
+      : new Date(due).toLocaleDateString("en-IN", {
+          day: "numeric",
+          month: "short",
+          timeZone: ZONE,
+        })
   }`;
 }
 

@@ -40,11 +40,11 @@ Staff with **Create meetings** enter a title, who it is for, a start and who can
 
 Campus asks Google for the link while the person waits, for up to four seconds. If Google does not answer, the minute job goes on with it: up to five attempts, each after a longer pause. A meeting without a link then says **No link yet** and offers **Try again** to whoever may change it, who can also enter a link of their own.
 
-Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others.
+Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others. When Google refuses because of the account itself, no address counts as refused: the job stops with that reason, and **Try again** goes on. The list goes on when whoever made the meeting has left.
 
 **Change meeting** can switch who can join. Until Google has done it, the page says who still gets in. If Google refuses, it offers **Try again**, and saving the same choice again also asks once more.
 
-A student who gets a new college address through account recovery is put on the guest lists of today's and later calls again. Google keeps the old address on the list, because Campus only adds addresses.
+A student who gets a new college address through account recovery is put on the guest lists of today's and later calls again. Google keeps the old address on the list, because Campus only adds addresses. A deactivated student is not added, and is once the account is active again; somebody already on the list stays on it.
 
 ## Large meetings
 
@@ -76,7 +76,7 @@ Only for links that Campus made.
 
 The minute job does the work and the page updates by itself. An import reads every page from Google and checks that the call belongs to the link and has ended, then replaces the earlier import in one transaction. A failure leaves the earlier one as it was, and importing twice does not double anything.
 
-Attendance finds a person by the Google account they connected under **Meetings → Get your attendance counted**, never by a display name. Guests, phones and accounts that nobody connected stay unmatched. Time on several devices is merged. A student who is missing from the report was not always absent, and being connected does not prove attention. A missing import is not an attendance of zero.
+Attendance finds a person by the Google account they connected under **Meetings → Get your attendance counted**, never by a display name. A Google account that a student used before account recovery still counts for them. Guests, phones and accounts that nobody connected stay unmatched. Time on several devices is merged. A student who is missing from the report was not always absent, and being connected does not prove attention. A missing import is not an attendance of zero.
 
 [Google keeps its records for 30 days after the call](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords). Decide how long the college keeps what was imported.
 

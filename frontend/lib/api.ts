@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ZONE } from "./documents";
 import {
   asking,
   copyOf,
@@ -459,6 +460,7 @@ export function dateLabel(value: string) {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: ZONE,
   });
 }
 

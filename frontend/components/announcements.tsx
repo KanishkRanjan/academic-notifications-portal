@@ -8,6 +8,7 @@ import {
 } from "../lib/api";
 import { plainClick, updatePortalParams } from "../lib/portal-location";
 import { portalPaths } from "../lib/content-navigation";
+import { addDays, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { moment } from "../lib/reports";
 import { FirstItem, PlainRow, restTitle } from "./first-item";
 import { usePage } from "./interaction";
@@ -74,17 +75,16 @@ export function dayName(
   value: string,
   length: "long" | "short" | "date" = "long",
 ) {
-  const day = new Date(value);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-  if (day.toDateString() === today.toDateString()) return "Today";
-  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return day.toLocaleDateString("en-IN", {
+  const day = collegeDate(value);
+  const today = collegeToday();
+  if (day === today) return "Today";
+  if (day === addDays(today, -1)) return "Yesterday";
+  return new Date(value).toLocaleDateString("en-IN", {
     weekday: length === "date" ? undefined : length,
     day: "numeric",
     month: length === "long" ? "long" : "short",
-    ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
+    ...(day.slice(0, 4) !== today.slice(0, 4) && { year: "numeric" }),
+    timeZone: ZONE,
   });
 }
 

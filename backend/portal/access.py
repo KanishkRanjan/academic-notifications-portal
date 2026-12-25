@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -770,7 +770,7 @@ def delete_role(actor, role, reason):
     reason = clean_reason(reason)
     role = Role.objects.select_for_update().get(pk=role.pk, archived_at=None)
     Delegation(actor).guard(role, college_scope())
-    holders = current_assignments(role).count()
+    holders = current_assignments(role).values("user").distinct().count()
     if holders:
         raise ValidationError(
             f"Remove this role from {holders} {'person' if holders == 1 else 'people'} before deleting it."
@@ -825,6 +825,8 @@ def assign_role(actor, data):
     target = User.objects.get(pk=data["user_id"])
     if target.pk == actor.pk and not is_owner(actor):
         raise PermissionDenied("Cannot change your own assignments.")
+    if not target.is_active:
+        raise ValidationError("This account is deactivated. Activate it before you give it a role.")
     delegation_guard(actor, role, scope)
     require_management_target(actor, target, scope)
     if role.google_required:
@@ -843,6 +845,19 @@ def assign_role(actor, data):
         raise ValidationError({"ends": "The end must be in the future."})
     if obj.ends and obj.ends <= obj.starts:
         raise ValidationError({"ends": "The end must be after the start."})
+    # A minute that was typed in is over by the time it arrives here.
+    if obj.starts < now - timedelta(minutes=5):
+        raise ValidationError({"starts": "The start must not be in the past."})
+    held = Assignment.objects.filter(user=target, role=role, scope=scope, revoked_at=None).filter(
+        Q(ends=None) | Q(ends__gt=obj.starts)
+    )
+    if obj.ends:
+        held = held.filter(starts__lt=obj.ends)
+    if held.exists():
+        raise ValidationError(
+            f"{target.get_full_name() or target.username} already has this role there at that time. "
+            "Remove it first to change its dates."
+        )
     obj.full_clean()
     obj.save()
     audit(

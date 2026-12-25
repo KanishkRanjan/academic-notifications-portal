@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { api, okSchema } from "../lib/api";
 import { errorMessage } from "../lib/academic";
+import { collegeClock, collegeMoment } from "../lib/documents";
 import { controlsSchema, ruleSchema, type Management } from "../lib/management";
 import { ScopeSection, type Place } from "./audience-picker";
 import { Picker } from "./picker";
@@ -247,14 +248,7 @@ function AreaControls({
         ]) ?? [],
       ),
     );
-    const date = current?.expires ? new Date(current.expires) : null;
-    setExpires(
-      date
-        ? new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-            .toISOString()
-            .slice(0, 19)
-        : "",
-    );
+    setExpires(current?.expires ? collegeClock(current.expires) : "");
   }
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -528,9 +522,7 @@ function AreaControls({
                               denies: Object.keys(effects).filter(
                                 (c) => effects[c] === "deny",
                               ),
-                              expires: expires
-                                ? new Date(expires).toISOString()
-                                : null,
+                              expires: expires ? collegeMoment(expires) : null,
                               reason,
                             },
                           );

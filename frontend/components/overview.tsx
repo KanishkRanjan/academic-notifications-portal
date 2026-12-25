@@ -271,10 +271,17 @@ function MeetingRows({
   meetings,
   navigate,
 }: {
-  meetings: { id: number; title: string; starts: string; audience: string }[];
+  meetings: Staff["today"]["meetings"];
   navigate: Navigate;
 }) {
-  return meetings.map((meeting) => (
+  // The calls of a divided meeting are one meeting, and its page lists them.
+  const first = meetings.filter(
+    ({ group }, index) =>
+      !group || meetings.findIndex((other) => other.group === group) === index,
+  );
+  const calls = ({ group }: (typeof meetings)[number]) =>
+    group ? meetings.filter((other) => other.group === group).length : 1;
+  return first.map((meeting) => (
     <div className="home-event" key={meeting.id}>
       <a
         href={`${portalPaths.meetings}?meeting=${meeting.id}`}
@@ -283,7 +290,8 @@ function MeetingRows({
         {meeting.title}
       </a>
       <span>
-        Meeting at {clockLabel(meeting.starts)} · {meeting.audience}
+        Meeting at {clockLabel(meeting.starts)} ·{" "}
+        {calls(meeting) > 1 ? plural(calls(meeting), "call") : meeting.audience}
       </span>
     </div>
   ));

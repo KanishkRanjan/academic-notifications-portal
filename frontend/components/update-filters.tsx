@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { ArrowDownUp, Search, SlidersHorizontal } from "lucide-react";
 import type { Post } from "../lib/api";
 import type { ReadingNode } from "../lib/audiences";
+import { collegeDate } from "../lib/documents";
 import {
   updatePortalLocation,
   updatePortalParams,
@@ -49,13 +50,6 @@ function readFilters(params: URLSearchParams, kind: string) {
       "newest",
   };
 }
-
-// Date inputs and the dates shown on posts both use the reader's local day.
-const localDate = new Intl.DateTimeFormat("sv-SE", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
 
 function updateDate(post: Listed, kind: string) {
   return listsByDay(kind)
@@ -128,8 +122,8 @@ export function filterUpdates<T extends Listed>(
   const term = query.trim().toLowerCase();
   return posts
     .filter((post) => {
-      const date =
-        from || to ? localDate.format(new Date(updateDate(post, kind))) : "";
+      // The day that the post shows.
+      const date = from || to ? collegeDate(updateDate(post, kind)) : "";
       const matchesTopic = post.topics.some(({ id }) => topics.includes(id));
       return (
         (!term ||

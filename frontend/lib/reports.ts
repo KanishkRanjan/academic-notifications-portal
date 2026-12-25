@@ -407,7 +407,9 @@ const homeMeetings = z.array(
     id: z.number(),
     title: z.string(),
     starts: z.string(),
+    minutes: z.number().nullable(),
     audience: z.string(),
+    group: z.string().nullable(),
   }),
 );
 const collegeClasses = z.array(

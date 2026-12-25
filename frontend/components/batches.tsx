@@ -13,6 +13,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { collegeMoment } from "../lib/documents";
 import {
   batchDirectorySchema,
   batchStudentsSchema,
@@ -810,7 +811,7 @@ function MoveDialog({
     status,
     batch: batch?.id ?? null,
     lab: labId || null,
-    starts: starts && !planned ? new Date(starts).toISOString() : null,
+    starts: starts && !planned ? collegeMoment(starts) : null,
     planned: !!planned,
   };
   const ready = !studying || (!!batch && (!needsLab || !!labId));

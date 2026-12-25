@@ -22,6 +22,7 @@ from .models import (
     AttendanceSession,
     Conference,
     ContentItem,
+    FormerGoogleIdentity,
     GoogleIdentity,
     MeetGuest,
     MeetJob,
@@ -281,9 +282,19 @@ def _links_now(meetings):
 NEW, MOVED, CANCELLED = "New meeting", "New meeting time", "Meeting cancelled"
 
 
+# One that starts late in the evening goes on after midnight.
+LONGEST = timedelta(hours=3)
+
+
+def not_over_since():
+    """A meeting has no end time. It is over when its day is, but never within some hours of its start."""
+    now = timezone.now()
+    today = datetime.combine(reports.local_day(now), datetime.min.time(), reports.zone())
+    return min(today, now - LONGEST)
+
+
 def over(meeting):
-    """A meeting has no end time, so it is over when its day is."""
-    return reports.local_day(meeting.starts) < reports.local_day(timezone.now())
+    return meeting.starts < not_over_since()
 
 
 def may_change(user, meeting, permissions=None):
@@ -645,6 +656,8 @@ def run_remote(job):
 
 # Google allows an account 10 new links and 100 other changes a minute. Some room is left for people who join.
 LINKS_A_MINUTE, GUESTS_A_MINUTE = 8, 80
+# So many addresses that Google does not allow, and none that it does, is about the account.
+TOO_MANY_REFUSED = 5
 
 
 def add_guests(meeting):
@@ -661,21 +674,32 @@ def add_guests(meeting):
     just_now = MeetGuest.objects.filter(
         meeting__account=meeting.account_id, tried_at__gt=timezone.now() - timedelta(minutes=1)
     ).count()
-    waiting = meeting.guests.filter(status="waiting").select_related("user").order_by("pk")
+    waiting = (
+        meeting.guests.filter(status="waiting", user__is_active=True).select_related("user").order_by("pk")
+    )
+    added, forbidden = 0, []
     for guest in waiting[: max(0, GUESTS_A_MINUTE - just_now)]:
         try:
             if not guest.user.email:
                 raise google.ProviderError("No address.", status=400)
             _add_guest(meeting, guest.user.email)
-            guest.status = "added"
+            guest.status, added = "added", added + 1
         except google.ProviderError as error:
             # Something about this one address. Anything else stops the round, and the others wait.
             if error.status not in {400, 403, 404}:
                 raise
+            if error.status == 403:
+                # This can also be about the account itself, and then nobody is to blame for their address.
+                if not forbidden:
+                    google.api(meeting.account_id, "GET", meeting.space)
+                forbidden.append(guest.pk)
+                if not added and len(forbidden) >= TOO_MANY_REFUSED:
+                    meeting.guests.filter(pk__in=forbidden).update(status="waiting")
+                    raise
             guest.status = "refused"
         guest.tried_at = timezone.now()
         guest.save(update_fields=["status", "tried_at"])
-    return meeting.guests.filter(status="waiting").exists()
+    return waiting.exists()
 
 
 def _claim(pk):
@@ -710,14 +734,23 @@ def _claim(pk):
     return job
 
 
+def _still_allowed(job, meeting):
+    """Refuse what somebody asked for who may no longer do so.
+
+    A guest list only carries out what the meeting itself says, so it goes on when whoever made the
+    meeting has left.
+    """
+    if job.kind != "guests" and not (job.actor.is_active and may_ask_google(job.actor, meeting, job.kind)):
+        raise PermissionDenied("A required permission is missing.")
+
+
 def process_one(pk=None):
     with transaction.atomic():
         job = _claim(pk)
     if not job:
         return False
     try:
-        if not job.actor.is_active or not may_ask_google(job.actor, job.meeting, job.kind):
-            raise PermissionDenied("A required permission is missing.")
+        _still_allowed(job, job.meeting)
         result = run_remote(job)
         with transaction.atomic():
             current = MeetJob.objects.select_for_update().get(pk=job.pk)
@@ -725,8 +758,7 @@ def process_one(pk=None):
                 return True
             meeting = Meeting.objects.select_for_update().get(pk=job.meeting_id)
             job.actor.refresh_from_db(fields=["is_active"])
-            if not job.actor.is_active or not may_ask_google(job.actor, meeting, job.kind):
-                raise PermissionDenied("A required permission is missing.")
+            _still_allowed(job, meeting)
             current.status, current.error = "succeeded", ""
             if job.kind == "create":
                 _use_space(job.actor, meeting, *result)
@@ -794,9 +826,8 @@ def _queue_guests(actor, meeting):
 
 def address_changed(user):
     """Invite somebody again, under their new address, to the calls they were on the guest list of."""
-    today = datetime.combine(reports.local_day(timezone.now()), datetime.min.time(), reports.zone())
     guests = MeetGuest.objects.filter(
-        user=user, meeting__cancelled_at=None, meeting__starts__gte=today
+        user=user, meeting__cancelled_at=None, meeting__starts__gte=not_over_since()
     ).select_related("meeting__organizer")
     # A co-host is added again when they press Join.
     guests.filter(cohost=True).delete()
@@ -804,6 +835,15 @@ def address_changed(user):
         guest.status = "waiting"
         guest.save(update_fields=["status"])
         _queue_guests(guest.meeting.organizer, guest.meeting)
+
+
+def came_back(user):
+    """Invite somebody whose account was off to the calls that nobody told Google about meanwhile."""
+    for meeting in Meeting.objects.filter(
+        audience=user, entry="invited", cancelled_at=None, starts__gte=not_over_since()
+    ).exclude(space=""):
+        if not meeting.guests.filter(user=user, status="added").exists():
+            _queue_guests(meeting.organizer, meeting)
 
 
 def _failed(job, error):
@@ -852,8 +892,11 @@ def report(user, conference):
     meeting = conference.meeting
     access.require(user, "meeting.attendance.read", meeting.area)
     groups = {}
+    # An account that somebody uses now counts before one that somebody used earlier.
     identities = {
-        identity.subject: identity.user for identity in GoogleIdentity.objects.select_related("user")
+        identity.subject: identity.user
+        for accounts in (FormerGoogleIdentity, GoogleIdentity)
+        for identity in accounts.objects.select_related("user")
     }
     targets = (
         set(meeting.audience.values_list("pk", flat=True))

@@ -131,6 +131,8 @@ def _may_add(user, revision, form_version, scan_override_reason):
             or not form_version.audience.filter(pk=user.pk).exists()
         ):
             raise PermissionDenied("You cannot upload to this form.")
+        if form_version.replaced:
+            raise ValidationError("This version was replaced. Open the current form.")
         asked = sum(field["type"] == "upload" for field in form_version.schema["fields"])
         unsent = Upload.objects.filter(owner=user, form_version=form_version, submission=None)
         if unsent.count() >= max(UNSENT, 3 * asked):

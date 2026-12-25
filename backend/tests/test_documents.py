@@ -536,6 +536,34 @@ class DocumentFlowTests(TestCase):
         Seat.objects.filter(document=wider, student__user=users[0]).delete()
         self.assertEqual(seat(), ["You do not have a seat in the current version of this plan."])
 
+    def test_a_corrected_notice_still_shows_every_student_their_seat(self):
+        document, expected, users = self.seating_ready()
+        documents.publish(self.owner, document, self.settle(document)["fingerprint"])
+        item = document.revisions.get().item
+        staff, student = Client(), Client()
+        staff.force_login(self.owner)
+        student.force_login(users[0])
+
+        def correct(body, tell):
+            values = {"item_id": item.pk, "kind": "exam", "title": item.title, "body": body, "summary": body}
+            saved = staff.post("/api/posts", values, content_type="application/json")
+            self.assertEqual(saved.status_code, 201, saved.content)
+            route = f"/api/revisions/{saved.json()['revision_id']}/publish"
+            sent = staff.post(route, {"tell": tell}, content_type="application/json")
+            self.assertEqual(sent.status_code, 200, sent.content)
+            [row] = [row for row in student.get("/api/inbox").json() if row["id"] == item.pk]
+            self.assertIn(expected[0]["position"], row["personal"][0])
+            return Recipient.objects.get(user=users[0], revision=saved.json()["revision_id"])
+
+        correct("Bring water.", False)
+        text = emails.post(correct("Bring a pen.", True))[1]
+        self.assertTrue(text.startswith(f"What changed: Bring a pen.\n\nRoom {expected[0]['room']}"), text)
+        # A new plan afterwards says that the plan changed, not the words.
+        newer = self.replace(document, date="2027-01-25")
+        told = Recipient.objects.get(user=users[0], revision__documents=newer)
+        self.assertEqual(told.revision.item, item)
+        self.assertTrue(emails.post(told)[1].startswith("The seating plan has changed."))
+
     def test_a_cancelled_exam_can_be_taken_down(self):
         document, _, users = self.seating_ready()
         documents.publish(self.owner, document, self.settle(document)["fingerprint"])

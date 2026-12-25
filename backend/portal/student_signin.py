@@ -23,6 +23,7 @@ from .academic_api import StrictInput
 from .models import (
     AccountMail,
     AccountSecurity,
+    FormerGoogleIdentity,
     GoogleIdentity,
     GoogleSignInAttempt,
     Scope,
@@ -294,6 +295,9 @@ def bind(info, recovery_id=None):
         grant.closed_at = timezone.now()
         grant.save(update_fields=["closed_at"])
         access.audit(user, "student.recovery.completed", grant.pk)
+    if identity and identity.subject != subject:
+        FormerGoogleIdentity.objects.update_or_create(subject=identity.subject, defaults={"user": user})
+    FormerGoogleIdentity.objects.filter(subject=subject).delete()
     GoogleIdentity.objects.update_or_create(user=user, defaults={"subject": subject})
     if category == "student":
         AccountSecurity.objects.filter(user=user, must_change_password=True).update(
