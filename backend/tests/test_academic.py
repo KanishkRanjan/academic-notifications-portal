@@ -506,31 +506,23 @@ class AcademicAdministrationTests(TestCase):
             403,
         )
 
-    def test_transfer_rejects_subject_enrolment_added_after_preview(self):
-        from django.core.exceptions import ValidationError
+    def test_transfer_also_ends_a_subject_added_after_the_preview(self):
         import uuid
 
+        student = self.student.student
         target = Batch.objects.filter(period=self.period).exclude(pk=self.batch.pk).first()
         plan = roster.prepare(
             self.owner,
             uuid.uuid4(),
-            [{"student_id": self.student.student.pk, "batch_id": target.pk, "status": "active"}],
+            [{"student_id": student.pk, "batch_id": target.pk, "status": "active"}],
             timezone.now(),
         )
         offering = self.make_offering()
-        with self.assertRaises(ValidationError):
-            roster.confirm(self.owner, plan)
-        self.assertEqual(Membership.objects.filter(student__user=self.student).count(), 1)
-        self.assertIsNone(Membership.objects.get(student__user=self.student).ends)
-        self.assertIsNone(Enrolment.objects.get(student__user=self.student, offering=offering).ends)
-        retry = roster.prepare(
-            self.owner,
-            uuid.uuid4(),
-            [{"student_id": self.student.student.pk, "batch_id": target.pk, "status": "active"}],
-            timezone.now(),
-        )
-        roster.confirm(self.owner, retry)
-        self.assertIsNotNone(Enrolment.objects.get(student__user=self.student, offering=offering).ends)
+        self.assertIsNone(Enrolment.objects.get(student=student, offering=offering).ends)
+        roster.confirm(self.owner, plan)
+        self.assertEqual(roster.current_membership(student, timezone.now()).batch, target)
+        # The subject only began after the student had left the batch, so it never counted for them.
+        self.assertIsNotNone(Enrolment.objects.get(student=student, offering=offering).cancelled_at)
 
     def test_forced_notification_does_not_change_approved_policy_fingerprint(self):
         from portal.models import Preference
