@@ -14,6 +14,10 @@ const registration = async () =>
 const subscription = async () =>
   (await registration())?.pushManager.getSubscription() ?? null;
 
+/** Where this phone gets its notifications, or empty when they are off. */
+export const phoneAddress = async () =>
+  (await subscription().catch(() => null))?.endpoint ?? "";
+
 const base64 = (bytes: ArrayBuffer | null) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes ?? new ArrayBuffer(0))))
     .replaceAll("+", "-")

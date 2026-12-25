@@ -146,6 +146,10 @@ function AllowedDomains() {
       ) : null}
       {ready && (
         <>
+          <p>
+            Removing a domain signs out everyone with an address on it. They
+            cannot sign in again until it is back.
+          </p>
           <label className="field">
             Student domains, one per line
             <textarea
