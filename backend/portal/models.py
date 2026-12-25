@@ -994,6 +994,7 @@ class CalendarEvent(models.Model):
     session = models.ForeignKey(ClassSession, null=True, blank=True, on_delete=models.CASCADE)
     lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.CASCADE)
     google_id = models.CharField(max_length=200, blank=True)
+    address = models.EmailField(blank=True)  # the student's Google account that has the event
     fingerprint = models.CharField(max_length=64, blank=True)
     status = models.CharField(max_length=12, default="queued")
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -1007,7 +1008,9 @@ class CalendarShare(models.Model):
 
     lab_group = models.OneToOneField(LabGroup, on_delete=models.CASCADE)
     calendar_id = models.CharField(max_length=200, blank=True)
+    key = models.UUIDField(default=uuid.uuid4, editable=False)  # written on the calendar, to find it again
     shared_with = models.JSONField(default=list, blank=True)
+    asked = models.JSONField(default=list, blank=True)  # Google may have given these access
     status = models.CharField(max_length=12, default="queued")
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt = models.DateTimeField(default=timezone.now)

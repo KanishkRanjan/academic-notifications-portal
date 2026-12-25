@@ -477,7 +477,7 @@ def edit_student(actor, data):
 
 @transaction.atomic
 def set_student_active(actor, data):
-    from . import meetings, roster
+    from . import google_calendar, meetings, roster
 
     require(actor, "accounts.provision")
     access.lock_portal()
@@ -496,6 +496,7 @@ def set_student_active(actor, data):
     student.user.save(update_fields=["is_active"])
     if returns:
         meetings.came_back(student.user)
+        google_calendar.came_back(student.user)
         # Subjects that were added meanwhile left this student out.
         roster.rebuild_enrolments([student.pk], timezone.now())
     if not data["active"]:

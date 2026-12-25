@@ -1017,6 +1017,8 @@ class FakeCalendar:
             cid = f"cal{len(self.calendars) + 1}@group.calendar.google.com"
             self.calendars[cid] = body
             return httpx.Response(200, json={"id": cid})
+        if path == "users/me/calendarList" and request.method == "GET":
+            return httpx.Response(200, json={"items": [{"id": k, **c} for k, c in self.calendars.items()]})
         if path == "users/me/calendarList":
             self.lists.add((who, body["id"]))
             return httpx.Response(200, json={"id": body["id"]})
