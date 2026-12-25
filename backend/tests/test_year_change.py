@@ -526,11 +526,11 @@ class YearChangeTests(TestCase):
     def test_moves_still_work_after_the_year_change_is_undone(self):
         done = self.confirm(self.draft())
         roster.undo(self.owner, uuid.uuid4(), done.operation_id, "Not yet")
-        lab = self.batches[2, "A"].lab_groups.get(name="Lambda")
-        data = {"students": [self.other.pk], "status": "active", "reason": "Swap"}
+        lab = self.batches[2, "A"].lab_groups.get(name="Enigma")
+        data = {"students": [self.two.pk], "status": "active", "reason": "Swap"}
         roster.move(self.owner, uuid.uuid4(), {**data, "batch": self.batches[2, "A"], "lab": lab})
         for when in (timezone.now(), timezone.now() + timedelta(days=700)):
-            self.assertEqual(self.subjects(self.other, when), {"YEAR2", "LAB2"})
+            self.assertEqual(self.subjects(self.two, when), {"YEAR2"})
 
     def test_banner_and_undo_before_the_start(self):
         done = self.confirm(self.draft())

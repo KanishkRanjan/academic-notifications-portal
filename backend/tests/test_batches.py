@@ -259,7 +259,7 @@ class BatchMoveTests(TestCase):
             ({"batch": third, "lab": None, "status": "active"}, "within the target batch’s academic period"),
         ):
             for call in (roster.check_move, lambda who, data: roster.move(who, uuid.uuid4(), data)):
-                with self.subTest(changes=changes), self.assertRaisesMessage(ValidationError, message):
+                with self.subTest(changes=str(changes)), self.assertRaisesMessage(ValidationError, message):
                     call(self.owner, self.data(**changes))
         with patch("django.utils.timezone.now", return_value=at):
             data = self.data(ended.student, batch=None, lab=None, status="leave")
@@ -316,7 +316,10 @@ class BatchMoveTests(TestCase):
             stale = data["lab"] or data["batch"]
             type(stale).objects.filter(pk=stale.pk).update(archived_at=timezone.now())
             for call in (roster.check_move, lambda who, body: roster.move(who, uuid.uuid4(), body)):
-                with self.subTest(stale=stale), self.assertRaisesMessage(ValidationError, "Somebody removed"):
+                with (
+                    self.subTest(stale=str(stale)),
+                    self.assertRaisesMessage(ValidationError, "Somebody removed"),
+                ):
                     call(self.owner, data)
         self.assertEqual(self.now(), (self.a, "Enigma", "active"))
 
