@@ -26,6 +26,7 @@ from .models import (
     Area,
     Category,
     AccountSecurity,
+    Phone,
 )
 
 
@@ -521,13 +522,18 @@ def set_student_active(actor, data):
 
 
 @transaction.atomic
-def change_password(user, old_password, new_password):
+def change_password(user, old_password, new_password, phone=""):
+    """Set a new password. Only this device stays signed in, and only this `phone` keeps notifications."""
     from .access import is_student
 
     if is_student(user):
         raise PermissionDenied("Students sign in with Google.")
     # The account lock also serializes duplicate first-login password changes.
     user = User.objects.select_for_update().get(pk=user.pk)
+    if not user.has_usable_password():
+        raise ValidationError(
+            "You sign in with Google and have no password yet. To choose one, sign out and use Forgot password?"
+        )
     if not user.check_password(old_password):
         raise ValidationError("Your current password is incorrect.")
     if old_password == new_password:
@@ -536,5 +542,6 @@ def change_password(user, old_password, new_password):
     user.set_password(new_password)
     user.save(update_fields=["password"])
     AccountSecurity.objects.update_or_create(user=user, defaults={"must_change_password": False})
+    Phone.objects.filter(user=user).exclude(endpoint=phone).delete()
     access.audit(user, "account.password.change", user.pk)
     return user

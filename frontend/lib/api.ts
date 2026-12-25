@@ -469,15 +469,13 @@ export function contentAllowed(
   action: string,
   kind?: string,
 ): boolean {
-  return (
-    area.permissions.includes(`content.${action}`) ||
-    area.permissions.some((p) =>
-      kind
-        ? p === `content.${kind}.${action}`
-        : p.startsWith("content.") &&
-          p.split(".").length === 3 &&
-          p.endsWith(`.${action}`),
-    )
+  // The server lists every type that “Any type” stands for, and leaves out a type that is denied.
+  return area.permissions.some((p) =>
+    kind
+      ? p === `content.${kind}.${action}`
+      : p.startsWith("content.") &&
+        p.split(".").length === 3 &&
+        p.endsWith(`.${action}`),
   );
 }
 

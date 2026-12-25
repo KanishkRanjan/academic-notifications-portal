@@ -224,7 +224,7 @@ function UploadDocument({
   );
 }
 
-function CalendarPanel() {
+export function CalendarPanel() {
   const [state, setState] = useState<CalendarStatus | null>(null);
   const [error, setError] = useState("");
   async function load() {

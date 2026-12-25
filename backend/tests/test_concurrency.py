@@ -1,13 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
+import time
 import uuid
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import close_old_connections
-from django.test import TransactionTestCase, override_settings
+from django.db import close_old_connections, transaction
+from django.test import Client, TransactionTestCase, override_settings
 from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
 from portal import (
+    access,
     batches,
     documents,
     polls,
@@ -17,7 +19,8 @@ from portal import (
     account_recovery,
     year_change,
 )
-from portal.models import Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
+from portal.models import Assignment, Audit, Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
+from portal.models import Overwrite, Role
 
 
 def audience(area_id):
@@ -449,3 +452,37 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             used.clear()
             documents.create(User.objects.get(username="owner"), "seating", "Plan", [pdf()])
             self.assertEqual(used, ["put"])
+
+    def while_waiting(self, change, *requests):
+        """What requests answer that arrive while somebody else makes a change."""
+
+        def send(request):
+            client = Client(raise_request_exception=False)
+            client.force_login(User.objects.get(username="owner"))
+            return client.post("/api/" + request[0], request[1], content_type="application/json").status_code
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            with transaction.atomic():
+                access.lock_portal()
+                answers = [pool.submit(self.worker, lambda r=r: send(r)) for r in requests]
+                time.sleep(2)
+                change()
+            return [answer.result() for answer in answers]
+
+    def test_roles_and_overrides_that_change_while_somebody_waits(self):
+        owner, area = User.objects.get(username="owner"), Area.objects.get(name="General", scope_id=1)
+        role = Role.objects.create(name="Held", rank=1)
+        held = Assignment.objects.create(user=owner, role=role, scope_id=1, assigned_by=owner, reason="x")
+        revoke = ("assignments/revoke", {"id": held.pk, "reason": "x"})
+        self.assertEqual(self.while_waiting(lambda: None, revoke, revoke), [200, 200])
+        self.assertEqual(Audit.objects.filter(action="role.revoke", target=str(held.pk)).count(), 1)
+        move = (f"roles/{role.pk}/move", {"direction": "up", "reason": "x"})
+        self.assertEqual(self.while_waiting(lambda: access.delete_role(owner, role, "x"), move), [400])
+        # An override for a section that just became independent stays in that section.
+        denies = ["content.general.write"]
+        save = ("overwrites", {"area_id": area.pk, "allows": [], "denies": denies, "reason": "x"})
+        self.assertEqual(
+            self.while_waiting(lambda: access.set_area_sync(owner, area, False, "x"), save), [200]
+        )
+        saved = Overwrite.objects.get(role=None, member=None, denies=denies)
+        self.assertEqual((saved.area, saved.category), (area, None))

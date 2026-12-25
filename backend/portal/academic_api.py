@@ -225,6 +225,8 @@ class BatchRemoveInput(StrictInput):
 class PasswordInput(StrictInput):
     current_password = serializers.CharField(trim_whitespace=False, max_length=128)
     new_password = serializers.CharField(trim_whitespace=False, min_length=12, max_length=128)
+    # The address of the phone in use, which keeps its notifications.
+    phone = serializers.CharField(max_length=1000, required=False, allow_blank=True, default="")
 
 
 ACTIONS = {
@@ -272,9 +274,13 @@ def mutate(request, action):
 
 def metadata(user):
     permissions = access.resolve(user, scope=Scope.objects.get(pk=1))["permissions"]
-    if not {"academic.manage", "accounts.provision", "accounts.recover", "roster.manage"}.intersection(
-        permissions
-    ):
+    if not {
+        "academic.manage",
+        "accounts.provision",
+        "accounts.recover",
+        "accounts.domains",
+        "roster.manage",
+    }.intersection(permissions):
         raise PermissionDenied("Academic administration permission is required.")
     students = []
     if {"accounts.provision", "accounts.recover", "roster.manage"}.intersection(permissions):

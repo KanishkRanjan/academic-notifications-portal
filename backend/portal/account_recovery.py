@@ -19,7 +19,7 @@ from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import serializers
 from . import access, account_domains, onboarding
 from .academic_api import StrictInput
-from .models import AccountMail, AccountSecurity, AuthRateLimit
+from .models import AccountMail, AccountSecurity, AuthRateLimit, FormerGoogleIdentity, GoogleIdentity
 
 
 class LoginInput(StrictInput):
@@ -101,6 +101,12 @@ def client_address(request):
     return str(address)
 
 
+def known_username(typed):
+    """The username as it was given out. Capitals make no difference, as no two accounts differ only there."""
+    names = User.objects.filter(username__iexact=typed).values_list("username", flat=True)[:2]
+    return names[0] if len(names) == 1 else typed
+
+
 class SignInAttempt:
     """Limits wrong passwords, without letting one person lock another one out.
 
@@ -166,12 +172,8 @@ def request_reset(request, email):
         return
     users = User.objects.filter(email__iexact=email, is_active=True, student__isnull=True)
     for user in users:
-        # Invitation-only users may establish their first password through this flow.
-        if (
-            user.has_usable_password()
-            or AccountSecurity.objects.filter(user=user, must_change_password=True).exists()
-        ):
-            AccountMail.objects.create(user=user, purpose="reset", credential_stamp=onboarding.stamp(user))
+        # Those who were invited, or only used Google so far, choose their first password this way.
+        AccountMail.objects.create(user=user, purpose="reset", credential_stamp=onboarding.stamp(user))
 
 
 def link(user):
@@ -213,4 +215,11 @@ def confirm(data):
         raise ValidationError([str(message) for errors in form.errors.values() for message in errors])
     user = form.save()
     AccountSecurity.objects.update_or_create(user=user, defaults={"must_change_password": False})
+    access.sign_out_everywhere(user)
+    # The college may have replaced the Google account. Whoever reads this mailbox links it again at the
+    # next Google sign-in, which still needs a verified college account with this same address.
+    identity = GoogleIdentity.objects.filter(user=user).first()
+    if identity:
+        FormerGoogleIdentity.objects.update_or_create(subject=identity.subject, defaults={"user": user})
+        identity.delete()
     access.audit(user, "account.password.reset", user.pk, "Email reset or invitation link")

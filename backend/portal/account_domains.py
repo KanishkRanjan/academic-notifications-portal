@@ -2,6 +2,7 @@
 
 import re
 
+from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from rest_framework import serializers
@@ -51,6 +52,13 @@ def save(actor, data):
     if state.owner and not allowed_email(state.owner.email, "management", state):
         raise ValidationError("Keep the portal owner's email domain enabled for Management accounts.")
     state.save(update_fields=["student_domains", "management_domains"])
+    for key, staff in (("student_domains", False), ("management_domains", True)):
+        removed = set(before[key]) - set(getattr(state, key))
+        if removed:
+            people = User.objects.filter(student__isnull=staff)
+            access.sign_out_everywhere(
+                *(u for u in people if u.email.strip().casefold().rpartition("@")[2] in removed)
+            )
     access.audit(
         actor,
         "accounts.domains",

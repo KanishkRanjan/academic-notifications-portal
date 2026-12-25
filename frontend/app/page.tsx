@@ -559,6 +559,16 @@ export default function Portal() {
         (permission.startsWith("content.") &&
           contentAllowed(a, permission.split(".")[1])),
     ) ?? false;
+  const canAccess = ["roles.manage", "roles.assign", "audit.read"].some(can);
+  const canAdminister = [
+    "roster.manage",
+    "academic.manage",
+    "accounts.provision",
+    "accounts.recover",
+    "accounts.domains",
+    "documents.import",
+    "calendar.manage",
+  ].some(can);
   const canManagePublishing =
     !!session?.areas.some((a) =>
       ["write", "review", "approve", "publish"].some((action) =>
@@ -761,14 +771,7 @@ export default function Portal() {
             </a>
           </>
         )}
-        {(canManagePublishing ||
-          canReport ||
-          can("roles.manage") ||
-          can("academic.manage") ||
-          can("accounts.provision") ||
-          can("accounts.recover") ||
-          can("roster.manage") ||
-          can("documents.import")) && (
+        {(canManagePublishing || canReport || canAccess || canAdminister) && (
           <>
             <div className="nav-label">MANAGE</div>
             {canManagePublishing && (
@@ -799,9 +802,7 @@ export default function Portal() {
                 Reports & controls
               </a>
             )}
-            {(can("roles.manage") ||
-              can("roles.assign") ||
-              can("audit.read")) && (
+            {canAccess && (
               <a
                 className="nav-item"
                 aria-current={view === "access" && !detail ? "page" : undefined}
@@ -812,11 +813,7 @@ export default function Portal() {
                 Permissions
               </a>
             )}
-            {(can("roster.manage") ||
-              can("academic.manage") ||
-              can("accounts.provision") ||
-              can("accounts.recover") ||
-              can("documents.import")) && (
+            {canAdminister && (
               <a
                 className="nav-item"
                 aria-current={view === "roster" && !detail ? "page" : undefined}
@@ -1509,6 +1506,7 @@ function LoginDialog({
           <input
             data-initial-focus=""
             autoComplete="username"
+            autoCapitalize="none"
             required
             value={username}
             onChange={(e) => setUsername(e.target.value)}

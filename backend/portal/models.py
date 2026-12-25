@@ -2,6 +2,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 USER = settings.AUTH_USER_MODEL
@@ -248,13 +249,23 @@ class Area(models.Model):
 
 
 class Role(models.Model):
-    name = models.CharField(max_length=80, unique=True)
+    name = models.CharField(max_length=80)
     description = models.CharField(max_length=300, blank=True)
     rank = models.PositiveIntegerField(default=1)
     capabilities = models.JSONField(default=list, blank=True)
     google_required = models.BooleanField(default=False)
     # Deleted roles that people held are archived so assignment history keeps its role.
     archived_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                condition=Q(archived_at=None),
+                name="role_name_once",
+                violation_error_message="There is already a role with this name.",
+            )
+        ]
 
 
 class Assignment(models.Model):
@@ -264,7 +275,7 @@ class Assignment(models.Model):
     starts = models.DateTimeField(default=timezone.now)
     ends = models.DateTimeField(null=True, blank=True)
     assigned_by = models.ForeignKey(USER, related_name="assigned_roles", on_delete=models.PROTECT)
-    reason = models.CharField(max_length=300)
+    reason = models.CharField(max_length=500)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
 

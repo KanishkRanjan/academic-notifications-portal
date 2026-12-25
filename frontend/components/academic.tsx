@@ -24,7 +24,7 @@ import { CollegeCalendar } from "./college-calendar";
 import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
-import { DocumentImports } from "./document-import";
+import { CalendarPanel, DocumentImports } from "./document-import";
 import { addTimetablePath } from "./timetables";
 import { moment } from "../lib/reports";
 
@@ -86,8 +86,10 @@ export function AcademicAdmin({
       },
       {
         id: "documents",
-        label: "Seating plans",
-        allowed: can("documents.import"),
+        label: can("documents.import")
+          ? "Seating plans"
+          : "Google Calendar sync",
+        allowed: can("documents.import") || can("calendar.manage"),
       },
     ] satisfies {
       id: z.infer<typeof tabSchema>;
@@ -145,7 +147,11 @@ export function AcademicAdmin({
         >
           {current === "documents" ? (
             // Needs no academic records, so it works for staff who only import documents.
-            <DocumentImports canCalendar={can("calendar.manage")} />
+            can("documents.import") ? (
+              <DocumentImports canCalendar={can("calendar.manage")} />
+            ) : (
+              <CalendarPanel />
+            )
           ) : error ? (
             <LoadError message={error} retry={() => void load()} />
           ) : !data ? (
