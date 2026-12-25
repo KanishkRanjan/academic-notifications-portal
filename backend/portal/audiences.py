@@ -221,7 +221,7 @@ def area_for(scope, kind):
 def _allowed(resolver, kind, area, action="write"):
     permissions = resolver.resolve(area)["permissions"]
     if kind in CONTENT_KINDS:
-        return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
+        return f"content.{kind}.{action}" in permissions
     return CAPABILITY[kind] in permissions
 
 

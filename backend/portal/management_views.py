@@ -134,9 +134,16 @@ def area_controls(actor, area):
                 "member_id": o.member_id,
                 "allows": o.allows,
                 "denies": o.denies,
+                "name": o.role.name
+                if o.role
+                else (o.member.get_full_name() or o.member.username)
+                if o.member
+                else "Everyone",
                 "expires": o.expires.isoformat() if o.expires else None,
             }
-            for o in query.select_related(*(f"scope__{field}" for field in audiences.SCOPE_FIELDS))
+            for o in query.select_related(
+                "role", "member", *(f"scope__{field}" for field in audiences.SCOPE_FIELDS)
+            )
             if access.contains(o.scope, area.scope)
         ],
     }
@@ -181,8 +188,20 @@ def role_overview(actor):
     """Everything the Permissions screen needs, filtered to what this actor may do."""
     can_manage = access.has_global(actor, "roles.manage")
     can_assign = access.has_global(actor, "roles.assign")
-    if not (can_manage or can_assign):
+    can_audit = access.has_global(actor, "audit.read")
+    if not (can_manage or can_assign or can_audit):
         raise PermissionDenied("Managing or assigning roles requires a college-wide permission.")
+    if not (can_manage or can_assign):
+        # The activity log is all this person came for, so nothing about roles and people goes along.
+        return {
+            "is_owner": False,
+            "can_manage": False,
+            "can_assign": False,
+            "can_audit": True,
+            "time_zone": settings.ACADEMIC_TIME_ZONE,
+            "catalogue": list(access.CATALOGUE),
+            **{key: [] for key in ("delegatable", "roles", "scope_tree", "users", "assignments")},
+        }
     from .models import Assignment
 
     delegation = access.Delegation(actor)
@@ -203,6 +222,7 @@ def role_overview(actor):
                 "rank": role.rank,
                 "capabilities": sorted(role.capabilities),
                 "google_required": role.google_required,
+                "version": access.role_version(role),
                 "members": members.get(role.pk, 0),
                 "can_edit": can_manage and problem is None,
                 "can_assign": can_assign and problem is None,
@@ -222,7 +242,7 @@ def role_overview(actor):
         "is_owner": access.is_owner(actor),
         "can_manage": can_manage,
         "can_assign": can_assign,
-        "can_audit": access.has_global(actor, "audit.read"),
+        "can_audit": can_audit,
         "time_zone": settings.ACADEMIC_TIME_ZONE,
         "catalogue": list(access.CATALOGUE),
         "delegatable": delegation.delegatable(),
@@ -241,6 +261,9 @@ def role_overview(actor):
             {
                 "id": a.pk,
                 "user_id": a.user_id,
+                "person": a.user.get_full_name() or a.user.username,
+                "username": a.user.username,
+                "active": a.user.is_active,
                 "role_id": a.role_id,
                 "role": a.role.name,
                 "scope_id": a.scope_id,

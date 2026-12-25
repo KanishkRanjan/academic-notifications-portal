@@ -521,13 +521,14 @@ def handle(request, route):
         def login_view(raw):
             credentials = account_recovery.LoginInput(data=data)
             credentials.is_valid(raise_exception=True)
-            attempt = account_recovery.SignInAttempt(request, credentials.validated_data["username"])
+            username = account_recovery.known_username(credentials.validated_data["username"])
+            attempt = account_recovery.SignInAttempt(request, username)
             if not attempt.allowed():
                 return Response(
                     {"detail": "Incorrect username or password, or too many attempts. Try again later."},
                     status=400,
                 )
-            user = authenticate(request, **credentials.validated_data)
+            user = authenticate(request, username=username, password=credentials.validated_data["password"])
             if (
                 user is None
                 or access.is_student(user)
@@ -592,8 +593,7 @@ def handle(request, route):
         response["Referrer-Policy"] = "no-referrer"
         return response
     if route == "logout" and method == "POST":
-        signed_in(request)
-        logout(request)
+        logout(request)  # also when the session was already over
         return Response({"ok": True})
     if route == "public/announcements" and method == "GET":
         # Only the notices about other posts. The announcements themselves are in public/posts, and
@@ -698,7 +698,10 @@ def handle(request, route):
         if not account_recovery.allowed("password-change", str(request.user.pk), 10, 900):
             raise ValidationError("Too many attempts. Try again in 15 minutes.")
         user = academic.change_password(
-            request.user, parsed.validated_data["current_password"], parsed.validated_data["new_password"]
+            request.user,
+            parsed.validated_data["current_password"],
+            parsed.validated_data["new_password"],
+            parsed.validated_data["phone"],
         )
         account_recovery.forgive("password-change", str(request.user.pk))
         update_session_auth_hash(request, user)
@@ -1119,6 +1122,8 @@ def handle(request, route):
     if route == "roles" and method == "GET":
         return Response(management_views.role_overview(request.user))
     if route == "roles" and method == "POST":
+        if data.get("id") and not data.get("version"):
+            raise ValidationError("Load this role again before you change it.")
         role = access.save_role(request.user, data, data.get("id"))
         return Response({"id": role.pk})
     if len(parts) == 3 and parts[0] == "roles" and parts[1].isdecimal() and method == "POST":
@@ -1155,7 +1160,7 @@ def handle(request, route):
             area,
             {**data, "reason": text(data, "reason", 500), "expires": moment(data.get("expires"))},
         )
-        return Response({"id": result.pk})
+        return Response({"id": result})
     if route == "roster/batches" and method == "GET":
         return Response(roster.batch_directory(request.user))
     if route == "roster/students" and method == "GET":

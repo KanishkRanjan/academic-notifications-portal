@@ -114,7 +114,7 @@ def create_staff(actor, data):
         return existing.user
     user = make_user(data, "management")
     queue_invitation(actor, user, data["operation_id"])
-    access.audit(actor, "accounts.staff.create", user.pk, data["reason"])
+    access.audit(actor, "accounts.staff.create", user.pk, data["reason"], {"person": user.username})
     return user
 
 
@@ -145,7 +145,7 @@ def invite(actor, data):
         status="skipped", error="Superseded by a newer invitation."
     )
     row = queue_invitation(actor, user, data["operation_id"])
-    access.audit(actor, "accounts.invite", user.pk, data["reason"])
+    access.audit(actor, "accounts.invite", user.pk, data["reason"], {"person": user.username})
     return row
 
 
@@ -163,16 +163,26 @@ def staff_status(actor, data):
         and access.held_assignments(user).exists()
     ):
         raise PermissionDenied("A college-wide administrator must manage an account with responsibilities.")
+    if not access.is_owner(actor) and access.is_administrator(access.held_assignments(user)):
+        raise PermissionDenied("Only the portal owner can change the account of an Administrator.")
     user.is_active = data["active"]
     user.save(update_fields=["is_active"])
     if not data["active"]:
         access.sign_out_everywhere(user)
-    access.audit(actor, "accounts.staff.status", user.pk, data["reason"])
+    access.audit(
+        actor,
+        "accounts.staff.status",
+        user.pk,
+        data["reason"],
+        {"person": user.username, "active": user.is_active},
+    )
 
 
 def overview(actor):
     require(actor)
-    owners = set(PortalState.objects.values_list("owner_id", flat=True))
+    protected = {actor.pk, *PortalState.objects.values_list("owner_id", flat=True)}
+    if not access.is_owner(actor):
+        protected |= access.administrators()
     unfinished = set(
         AccountSecurity.objects.filter(must_change_password=True).values_list("user_id", flat=True)
     )
@@ -184,7 +194,7 @@ def overview(actor):
                 "username": u.username,
                 "email": u.email,
                 "active": u.is_active,
-                "protected": u.pk == actor.pk or u.pk in owners,
+                "protected": u.pk in protected,
             }
             for u in User.objects.filter(student=None).order_by("username")
         ],

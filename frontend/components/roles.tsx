@@ -119,13 +119,18 @@ export function RolesManager() {
   }, [refresh]);
 
   const tabs = [
-    { id: "roles" as const, label: "Roles" },
-    { id: "people" as const, label: "People" },
-    { id: "checker" as const, label: "Permission checker" },
+    ...(data?.can_manage || data?.can_assign
+      ? [
+          { id: "roles" as const, label: "Roles" },
+          { id: "people" as const, label: "People" },
+          { id: "checker" as const, label: "Permission checker" },
+        ]
+      : []),
     ...(data?.can_audit
       ? [{ id: "activity" as const, label: "Activity" }]
       : []),
   ];
+  const current = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id;
 
   return (
     <section className="roles-page">
@@ -134,17 +139,17 @@ export function RolesManager() {
         help="Roles are bundles of permissions you name yourself. People can hold several roles, each within an academic scope."
       />
       {error && !data && <LoadError message={error} retry={refresh} />}
-      {data && (
+      {data && current && (
         <SectionTabs
           label="Permission tools"
           items={tabs}
-          selected={tab}
+          selected={current}
           onSelect={setTab}
         >
-          {tab === "roles" && <RolesTab data={data} refresh={refresh} />}
-          {tab === "people" && <PeopleTab data={data} refresh={refresh} />}
-          {tab === "checker" && <CheckerTab data={data} />}
-          {tab === "activity" && <ActivityTab data={data} />}
+          {current === "roles" && <RolesTab data={data} refresh={refresh} />}
+          {current === "people" && <PeopleTab data={data} refresh={refresh} />}
+          {current === "checker" && <CheckerTab data={data} />}
+          {current === "activity" && <ActivityTab data={data} />}
         </SectionTabs>
       )}
     </section>
@@ -352,7 +357,7 @@ function RoleEditor({
     setBusy(true);
     try {
       const result = await api("roles", z.object({ id: z.number() }), {
-        ...(draft.id ? { id: draft.id } : {}),
+        ...(role ? { id: role.id, version: role.version } : {}),
         name: draft.name,
         description: draft.description,
         rank: draft.rank,
@@ -365,6 +370,8 @@ function RoleEditor({
       onSaved(result.id);
       setMessage("Role saved.");
     } catch (e) {
+      // When somebody else changed the role, this shows their version.
+      if (role) await refresh();
       setMessage(errorText(e));
     } finally {
       setBusy(false);
@@ -999,7 +1006,6 @@ function AssignmentTable({
   hideRole?: boolean;
 }) {
   const [removing, setRemoving] = useState<Assignment | null>(null);
-  const people = new Map(data.users.map((u) => [u.id, u]));
   const roles = new Map(data.roles.map((r) => [r.id, r]));
   return (
     <div
@@ -1023,15 +1029,15 @@ function AssignmentTable({
         </thead>
         <tbody>
           {rows.map((a) => {
-            const person = people.get(a.user_id);
             const current = a.status === "active" || a.status === "scheduled";
             return (
               <tr key={a.id}>
                 <td>
-                  {person ? person.name : "Former account"}
-                  {person && (
-                    <div className="muted small">{person.username}</div>
-                  )}
+                  {a.person}
+                  <div className="muted small">
+                    {a.username}
+                    {!a.active && " · Deactivated"}
+                  </div>
                 </td>
                 {!hideRole && <td data-label="Role">{a.role}</td>}
                 <td data-label="Scope and dates">
@@ -1069,7 +1075,7 @@ function AssignmentTable({
       </table>
       {removing && (
         <ReasonDialog
-          heading={`Remove ${removing.role} from ${people.get(removing.user_id)?.name ?? "this person"}?`}
+          heading={`Remove ${removing.role} from ${removing.person}?`}
           body="Their permissions from this assignment stop immediately. The assignment stays in their history."
           action="Remove role"
           onCancel={() => setRemoving(null)}
@@ -1097,14 +1103,12 @@ function PeopleTab({
   const [query, setQuery] = useState("");
   const [show, setShow] = useState<"current" | "all">("current");
   const [adding, setAdding] = useState(false);
-  const people = new Map(data.users.map((u) => [u.id, u]));
   const search = query.trim().toLowerCase();
   const rows = data.assignments.filter((a) => {
     if (show === "current" && a.status !== "active" && a.status !== "scheduled")
       return false;
     if (!search) return true;
-    const person = people.get(a.user_id);
-    return `${person?.name ?? ""} ${person?.username ?? ""} ${a.role} ${a.scope}`
+    return `${a.person} ${a.username} ${a.role} ${a.scope}`
       .toLowerCase()
       .includes(search);
   });
@@ -1157,6 +1161,17 @@ function PeopleTab({
   );
 }
 
+/** “Any type” stands for every type, so the types are not named again beside it. */
+const shortest = (keys: string[]) =>
+  keys.filter((key) => {
+    const [group, , action] = key.split(".");
+    return !(
+      group === "content" &&
+      action &&
+      keys.includes(`content.${action}`)
+    );
+  });
+
 function CheckerTab({ data }: { data: RolesData }) {
   const { label, byKey } = useCatalogue(data.catalogue);
   const [user, setUser] = useState(0);
@@ -1187,6 +1202,16 @@ function CheckerTab({ data }: { data: RolesData }) {
     if (!result || !focus) return null;
     if (result.bypass)
       return `Allowed: ${result.owner ? "the portal owner" : "Administrator"} has every permission.`;
+    // “Any type” is only held whole. With some types missing, name the ones that are left.
+    const types = /^content\.\w+$/.test(focus)
+      ? result.permissions.filter(
+          (key) =>
+            key.startsWith("content.") &&
+            key.endsWith(focus.replace("content", "")),
+        )
+      : [];
+    if (types.length && !result.permissions.includes(focus))
+      return `Only for some types. Allowed: ${types.map(label).join(", ")}.`;
     let reason = "";
     for (const stage of result.stages) {
       if (stage.stage === "base")
@@ -1287,10 +1312,10 @@ function CheckerTab({ data }: { data: RolesData }) {
                       {stage.allows?.length || stage.denies?.length ? (
                         <>
                           {stage.denies?.length
-                            ? `Denies ${stage.denies.map(label).join(", ")}. `
+                            ? `Denies ${shortest(stage.denies).map(label).join(", ")}. `
                             : ""}
                           {stage.allows?.length
-                            ? `Allows ${stage.allows.map(label).join(", ")}.`
+                            ? `Allows ${shortest(stage.allows).map(label).join(", ")}.`
                             : ""}
                         </>
                       ) : (
@@ -1322,9 +1347,9 @@ function CheckerTab({ data }: { data: RolesData }) {
               ? `This area follows the ${result.section} category's overrides.`
               : "This area has its own overrides."}
           </p>
-          <h4>Final permissions · {result.permissions.length}</h4>
+          <h4>Final permissions · {shortest(result.permissions).length}</h4>
           <div className="capability-list">
-            {result.permissions.map((key) => (
+            {shortest(result.permissions).map((key) => (
               <span key={key} title={byKey.get(key)?.description}>
                 {label(key)}
               </span>

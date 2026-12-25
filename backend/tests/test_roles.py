@@ -10,7 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from portal import access
+from portal import access, management_views
 from portal.models import Area, Assignment, Audit, Overwrite, Role, Scope
 
 
@@ -22,9 +22,16 @@ def reference_resolve(user, area):
     if access.is_owner(user) or access.is_administrator(assignments):
         return set(access.CAPABILITIES)
     assignments = [a for a in assignments if access.contains(a.scope, area.scope)]
+    # “Any type” is worked out at the end, from the permissions of every type.
+    keys = access.CAPABILITIES - set(access.ANY_TYPE)
+    wide = {key: any_type for any_type, types in access.ANY_TYPE.items() for key in types}
+
+    def says(listed, other):
+        return {k for k in keys if k in listed or (wide.get(k) in listed and k not in other)}
+
     permissions = set()
     for assignment in assignments:
-        allowed = set(assignment.role.capabilities)
+        allowed = says(assignment.role.capabilities, [])
         permissions |= allowed if access.global_scope(assignment.scope) else allowed - access.GLOBAL_ONLY
     now = timezone.now()
     query = (
@@ -41,10 +48,10 @@ def reference_resolve(user, area):
         [o for o in overwrites if o.role_id in role_ids],
         [o for o in overwrites if o.member_id == user.pk],
     ):
-        denies = set().union(*(set(o.denies) for o in group)) - access.GLOBAL_ONLY
-        allows = set().union(*(set(o.allows) for o in group)) - access.GLOBAL_ONLY
+        denies = set().union(*(says(o.denies, o.allows) for o in group)) - access.GLOBAL_ONLY
+        allows = set().union(*(says(o.allows, o.denies) for o in group)) - access.GLOBAL_ONLY
         permissions = (permissions - denies) | allows
-    return permissions
+    return permissions | {k for k, types in access.ANY_TYPE.items() if types <= permissions}
 
 
 @override_settings(DEBUG=True)
@@ -613,3 +620,213 @@ class RoleTests(TestCase):
             },
         )
         self.assertEqual(above.status_code, 403)
+
+    def override(self, user, area, allows=(), denies=(), status=200, **who):
+        data = {"area_id": area.pk, "allows": list(allows), "denies": list(denies), "reason": "Synthetic"}
+        response = self.post(user, "overwrites", {**data, **who})
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    def test_a_deny_counts_for_one_type_and_for_any_type(self):
+        any_type, _ = self.person("any.type", ["content.write", "content.publish"])
+        one_type, _ = self.person("one.type", ["content.general.publish"])
+        post = {"audience": ["college"], "kind": "general", "title": "T", "body": "B", "summary": "S"}
+
+        def may(user, kind="general"):
+            return access.content_allowed(user, "publish", self.area, kind)
+
+        self.assertEqual(self.post(any_type, "posts", post).status_code, 201)
+        one_kind = ["content.general.publish", "content.general.write"]
+        self.override(self.owner, self.area, denies=one_kind, member_id=any_type.pk)
+        self.assertEqual((may(any_type), may(any_type, "subject")), (False, True))
+        self.assertEqual(self.post(any_type, "posts", post).status_code, 403)
+        self.override(self.owner, self.area, denies=["content.publish"], member_id=one_type.pk)
+        self.assertFalse(may(one_type))
+        # In one override, the rule for one type goes before the rule for any type.
+        self.override(
+            self.owner, self.area, ["content.general.publish"], ["content.publish"], member_id=any_type.pk
+        )
+        self.assertEqual((may(any_type), may(any_type, "subject")), (True, False))
+        self.override(
+            self.owner, self.area, ["content.publish"], ["content.general.publish"], member_id=one_type.pk
+        )
+        self.assertEqual((may(one_type), may(one_type, "subject")), (False, True))
+
+    def test_the_checker_agrees_with_what_happens_for_every_type(self):
+        for action in access.CONTENT_ACTIONS:
+            for kind in access.CONTENT_KINDS:
+                one, every = f"content.{kind}.{action}", f"content.{action}"
+                user, _ = self.person(f"{kind}.{action}", [every])
+                for denies, allowed in (([], True), ([one], False), ([every], False)):
+                    Overwrite.objects.filter(member=user).delete()
+                    if denies:
+                        Overwrite.objects.create(
+                            category=self.area.category, scope=self.college, member=user, denies=denies
+                        )
+                    shown = management_views.explain(self.owner, user, self.area)["permissions"]
+                    self.assertEqual((one in shown, every in shown), (allowed, allowed), (one, denies))
+                    self.assertEqual(access.content_allowed(user, action, self.area, kind), allowed)
+
+    def test_any_type_can_be_split_when_given_on_but_never_widened(self):
+        def give(user, name, capability):
+            data = {"name": name, "rank": 1, "capabilities": [capability], "reason": "Synthetic"}
+            return self.post(user, "roles", data).status_code
+
+        whole, _ = self.person("whole", ["roles.manage", "content.write"], rank=9)
+        part, _ = self.person("part", ["roles.manage", "content.general.write"], rank=9)
+        self.assertEqual(give(whole, "One type", "content.exam.write"), 200)
+        self.assertEqual(give(part, "Every type", "content.write"), 403)
+        self.assertEqual(give(part, "Another type", "content.exam.write"), 403)
+        # Somebody who may not write one type in one place cannot hand out any type everywhere.
+        Overwrite.objects.create(
+            category=self.area.category, scope=self.college, member=whole, denies=["content.exam.write"]
+        )
+        self.assertEqual(give(whole, "Every type", "content.write"), 403)
+        self.assertEqual(give(whole, "Exams", "content.exam.write"), 403)
+        self.assertEqual(give(whole, "News", "content.general.write"), 200)
+
+    def test_overrides_can_be_managed_for_one_batch_and_no_further(self):
+        batches = Scope.objects.filter(batch__isnull=False, offering=None).order_by("pk")
+        mine, other = (Area.objects.get(scope=s, category=self.area.category) for s in batches[:2])
+        self.assertTrue(mine.synced)
+        manager, own = self.person("head", ["overwrites.manage", "content.write"], mine.scope, rank=5)
+        low, low_role = self.person("low", ["content.write"], rank=1)
+        peer, _ = self.person("peer", ["content.write"], mine.scope, rank=5)
+        student = User.objects.get(username="student")
+        deny = {"denies": ["content.write"]}
+        self.override(manager, mine, **deny, member_id=low.pk)
+        self.override(manager, mine, **deny, role_id=low_role.pk)
+        self.assertFalse(access.content_allowed(low, "write", mine, "general"))
+        for area in (other, self.area):
+            self.assertTrue(access.content_allowed(low, "write", area, "general"))
+            self.override(manager, area, **deny, member_id=low.pk, status=403)
+        self.override(manager, mine, **deny, status=403)  # everybody signed in
+        for who in ({"member_id": peer.pk}, {"member_id": manager.pk}, {"role_id": own.pk}):
+            self.override(manager, mine, **deny, **who, status=403)
+        self.override(manager, mine, **deny, member_id=student.pk, status=400)
+        self.override(manager, mine, ["content.publish"], member_id=low.pk, status=403)
+
+    def test_an_override_ends_later_and_goes_when_it_does_nothing(self):
+        user, _ = self.person("limited", ["content.write"])
+        manager, _ = self.person("keeper", ["overwrites.manage"], rank=9)
+        who = {"member_id": user.pk}
+        past = (timezone.now() - timedelta(days=1)).isoformat()
+        answer = self.override(
+            self.owner, self.area, denies=["content.write"], expires=past, status=400, **who
+        )
+        self.assertEqual(list(answer["fields"]), ["expires"])
+        self.override(self.owner, self.area, status=400, **who)
+        self.override(self.owner, self.area, denies=["content.write"], **who)
+        # Taking a Deny away gives a right back, so it needs that right.
+        self.override(manager, self.area, status=403, **who)
+        self.override(self.owner, self.area, **who)
+        self.assertFalse(Overwrite.objects.filter(member=user).exists())
+        self.assertEqual(
+            Audit.objects.filter(action="overwrite.save").latest("pk").details["after"],
+            {"allows": [], "denies": []},
+        )
+
+    def test_role_names_are_clean_unique_and_free_again_after_deleting(self):
+        def create(name):
+            data = {"name": name, "rank": 1, "capabilities": [], "reason": "Synthetic"}
+            return self.post(self.owner, "roles", data)
+
+        made = create("  Class   teacher ").json()["id"]
+        self.assertEqual(Role.objects.get(pk=made).name, "Class teacher")
+        for name in ("class TEACHER", "Class teacher ", "   ", "", None, 5):
+            self.assertEqual(create(name).status_code, 400, name)
+        self.assertIn("already a role", str(create("Class teacher").json()))
+        Role.objects.filter(pk=made).update(archived_at=timezone.now())
+        self.assertEqual(create("Class teacher").status_code, 200)
+
+    def test_a_role_is_not_saved_over_a_change_nobody_saw(self):
+        role = Role.objects.create(name="Clerk", rank=3, capabilities=["content.publish", "content.write"])
+
+        def shown():
+            rows = self.client_for(self.owner).get("/api/roles").json()["roles"]
+            row = next(r for r in rows if r["id"] == role.pk)
+            return {k: row[k] for k in ("id", "name", "rank", "capabilities", "version")}
+
+        def save(**values):
+            return self.post(self.owner, "roles", {**values, "reason": "Synthetic"})
+
+        old = shown()
+        self.assertEqual(save(**{**old, "capabilities": ["content.write"]}).status_code, 200)
+        stale = save(**old, description="Clerks")
+        self.assertEqual(stale.status_code, 400)
+        self.assertIn("Somebody changed this role", str(stale.json()))
+        self.assertEqual(save(**{k: v for k, v in old.items() if k != "version"}).status_code, 400)
+        role.refresh_from_db()
+        self.assertEqual(role.capabilities, ["content.write"])
+        self.assertEqual(save(**shown(), description="Clerks").status_code, 200)
+
+    def test_one_permission_alone_opens_its_page_and_nothing_else(self):
+        log_reader, _ = self.person("log.reader", ["audit.read"])
+        data = self.client_for(log_reader).get("/api/roles").json()
+        self.assertEqual((data["can_manage"], data["can_assign"], data["can_audit"]), (False, False, True))
+        self.assertFalse(data["users"] or data["roles"] or data["assignments"] or data["scope_tree"])
+        self.assertEqual(self.client_for(log_reader).get("/api/academic").status_code, 403)
+        domains, _ = self.person("domains", ["accounts.domains"])
+        data = self.client_for(domains).get("/api/academic")
+        self.assertEqual((data.status_code, data.json()["students"]), (200, []))
+        for route in ("roles", "audit", "onboarding"):
+            self.assertEqual(self.client_for(domains).get("/api/" + route).status_code, 403)
+        nobody = User.objects.create_user("no.role", "no.role@example.invalid")
+        # The same permission for one batch only is not enough either.
+        narrow, _ = self.person("narrow", ["audit.read", "accounts.domains"], self.batch_scope)
+        for user in (nobody, narrow, User.objects.get(username="student")):
+            for route in ("roles", "academic", "account-domains", "audit"):
+                self.assertEqual(self.client_for(user).get("/api/" + route).status_code, 403)
+
+    @override_settings(
+        GOOGLE_SIGNIN_CLIENT_ID="a",
+        GOOGLE_SIGNIN_CLIENT_SECRET="b",
+        GOOGLE_SIGNIN_REDIRECT_URI="http://127.0.0.1:3100/api/student-google/callback",
+    )
+    def test_a_deactivated_holder_keeps_a_name_and_does_not_block_google(self):
+        gone, role = self.person("gone", ["content.write"])
+        Overwrite.objects.create(
+            category=self.area.category, scope=self.college, member=gone, denies=["content.write"]
+        )
+        User.objects.filter(pk=gone.pk).update(is_active=False, first_name="Noor", last_name="Shah")
+        client = self.client_for(self.owner)
+        row = next(a for a in client.get("/api/roles").json()["assignments"] if a["user_id"] == gone.pk)
+        self.assertEqual((row["person"], row["username"], row["active"]), ("Noor Shah", "gone", False))
+        controls = client.get(f"/api/management/areas?scope=1&section={self.area.category.name}").json()
+        self.assertIn("Noor Shah", [o["name"] for o in controls["overwrites"]])
+        data = {"name": role.name, "rank": 1, "capabilities": role.capabilities, "google_required": True}
+        access.save_role(self.owner, {**data, "reason": "Synthetic"}, role.pk)
+        Role.objects.filter(pk=role.pk).update(google_required=False)
+        User.objects.filter(pk=gone.pk).update(is_active=True)
+        with self.assertRaisesMessage(ValidationError, "Noor Shah must sign in with Google once"):
+            access.save_role(self.owner, {**data, "reason": "Synthetic"}, role.pk)
+
+    def test_the_reason_for_a_role_may_be_as_long_as_the_field(self):
+        role = Role.objects.create(name="Warden", rank=1)
+        data = {"user_id": self.publisher.pk, "role_id": role.pk, "scope_id": 1}
+        self.assertEqual(self.post(self.owner, "assignments", {**data, "reason": "x" * 501}).status_code, 400)
+        self.assertEqual(self.post(self.owner, "assignments", {**data, "reason": "x" * 500}).status_code, 200)
+
+    def test_only_the_owner_changes_the_account_of_an_administrator(self):
+        high, _ = self.person("high.admin", ["administrator"], rank=90)
+        low, _ = self.person("low.admin", ["administrator"], rank=10)
+        clerk, _ = self.person("clerk", ["accounts.provision"])
+        teacher, _ = self.person("teacher", ["content.write"])
+
+        def turn(actor, target, active=False):
+            data = {"user_id": target.pk, "active": active, "reason": "Synthetic"}
+            return self.post(actor, "onboarding/staff-status", data).status_code
+
+        def protected(actor):
+            staff = self.client_for(actor).get("/api/onboarding").json()["staff"]
+            return {s["username"] for s in staff if s["protected"]}
+
+        for actor in (low, clerk):
+            self.assertEqual(turn(actor, high), 403)
+            self.assertLessEqual({"high.admin", "low.admin", "owner"}, protected(actor))
+        self.assertEqual((turn(clerk, teacher), turn(low, teacher)), (403, 200))
+        entry = Audit.objects.filter(action="accounts.staff.status").latest("pk")
+        self.assertEqual(entry.details, {"person": "teacher", "active": False})
+        self.assertEqual(protected(self.owner), {"owner"})
+        self.assertEqual(turn(self.owner, high), 200)
+        self.assertEqual(turn(low, high, active=True), 403)

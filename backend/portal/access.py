@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -257,6 +259,32 @@ CATALOGUE = (
 CAPABILITIES = frozenset(entry["key"] for entry in CATALOGUE)
 GLOBAL_ONLY = frozenset(entry["key"] for entry in CATALOGUE if entry["global_only"])
 OWNER_ONLY = frozenset(entry["key"] for entry in CATALOGUE if entry["owner_only"])
+# “Any type” of post, and the permission of each type that it stands for.
+ANY_TYPE = {
+    f"content.{action}": frozenset(f"content.{kind}.{action}" for kind in CONTENT_KINDS)
+    for action in CONTENT_ACTIONS
+}
+
+
+def spread(keys):
+    """These permissions, with those of every type for each “Any type”."""
+    return set(keys).union(*(types for key, types in ANY_TYPE.items() if key in keys))
+
+
+def settle(keys):
+    """These permissions, with “Any type” exactly where every type is among them."""
+    keys = set(keys)
+    for key, types in ANY_TYPE.items():
+        if types <= keys:
+            keys.add(key)
+        else:
+            keys.discard(key)
+    return keys
+
+
+def effect(allows, denies):
+    """What one override allows and denies. A rule for one type goes before its rule for any type."""
+    return spread(allows) - set(denies), spread(denies) - set(allows)
 
 
 def is_student(user):
@@ -350,10 +378,11 @@ def require_google_ready(user):
     if not is_owner(user):
         from .student_signin import configured
 
-        if not configured() or not GoogleIdentity.objects.filter(user=user).exists():
-            raise ValidationError(
-                "Management users must sign in with Google once before making it mandatory."
-            )
+        if not configured():
+            raise ValidationError("Google sign-in has not been set up yet.")
+        if not GoogleIdentity.objects.filter(user=user).exists():
+            name = user.get_full_name() or user.username
+            raise ValidationError(f"{name} must sign in with Google once before a role can require it.")
 
 
 EMPTY = {"permissions": [], "stages": [], "bypass": False}
@@ -361,6 +390,14 @@ EMPTY = {"permissions": [], "stages": [], "bypass": False}
 
 def is_administrator(assignments):
     return any(ADMINISTRATOR in a.role.capabilities and global_scope(a.scope) for a in assignments)
+
+
+def administrators():
+    """The accounts that are Administrator, or will be."""
+    held = Assignment.objects.filter(revoked_at=None).filter(
+        Q(ends__isnull=True) | Q(ends__gt=timezone.now())
+    )
+    return {a.user_id for a in held.select_related("role", "scope") if is_administrator([a])}
 
 
 def _bypass(reason):
@@ -409,9 +446,8 @@ class Resolver:
         return capability in self._area_permissions[area.pk]
 
     def content_allowed(self, action, area, kind):
-        if kind not in CONTENT_KINDS:  # meetings write their own notices
-            return False
-        return self.allows(f"content.{action}", area) or self.allows(f"content.{kind}.{action}", area)
+        # Meetings write their own notices, so there is no permission for that kind.
+        return self.allows(f"content.{kind}.{action}", area)
 
     def overwrites(self):
         if self._overwrites is None:
@@ -445,13 +481,13 @@ class Resolver:
         applicable = [a for a in self.assignments if scope is not None and self.contains(a.scope, scope)]
         permissions = set()
         for assignment in applicable:
-            allowed = set(assignment.role.capabilities)
+            allowed = spread(assignment.role.capabilities)
             permissions.update(allowed if global_scope(assignment.scope) else allowed - GLOBAL_ONLY)
         stages = [
             {
                 "stage": "base",
                 "roles": sorted({a.role.name for a in applicable}),
-                "permissions": sorted(permissions),
+                "permissions": sorted(settle(permissions)),
             }
         ]
         if area:
@@ -463,9 +499,10 @@ class Resolver:
                 ("member", [o for o in overwrites if o.member_id == self.user.pk]),
             ]
             for label, group in groups:
-                denies = set().union(*(set(o.denies) for o in group)) - GLOBAL_ONLY
-                allows = set().union(*(set(o.allows) for o in group)) - GLOBAL_ONLY
-                permissions = (permissions - denies) | allows
+                effects = [effect(o.allows, o.denies) for o in group]
+                allows = set().union(*(allowed for allowed, _ in effects)) - GLOBAL_ONLY
+                denies = set().union(*(denied for _, denied in effects)) - GLOBAL_ONLY
+                permissions = settle((permissions - denies) | allows)
                 stages.append(
                     {
                         "stage": label,
@@ -475,7 +512,7 @@ class Resolver:
                         "permissions": sorted(permissions),
                     }
                 )
-        return {"permissions": sorted(permissions), "stages": stages, "bypass": False}
+        return {"permissions": sorted(settle(permissions)), "stages": stages, "bypass": False}
 
     def areas(self, areas):
         return {area.pk: self.resolve(area) for area in areas}
@@ -504,10 +541,7 @@ def require_global(user, capability):
 
 
 def content_allowed(user, action, area, kind):
-    if kind not in CONTENT_KINDS:
-        return False
-    permissions = resolve(user, area)["permissions"]
-    return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
+    return f"content.{kind}.{action}" in resolve(user, area)["permissions"]
 
 
 def class_card_batch_id(user):
@@ -551,15 +585,16 @@ def audit(actor, action, target, reason="", details=None):
     Audit.objects.create(actor=actor, action=action, target=str(target), reason=reason, details=details or {})
 
 
-def sign_out_everywhere(user):
-    """End every session of an account, and its phone notifications.
+def sign_out_everywhere(*users):
+    """End every session of these accounts, and their phone notifications.
 
     Sessions of an inactive account stay stored, and would work again as soon as the account does.
     """
+    keys = {str(user.pk) for user in users}
     for session in Session.objects.filter(expire_date__gt=timezone.now()).iterator():
-        if session.get_decoded().get(SESSION_KEY) == str(user.pk):
+        if session.get_decoded().get(SESSION_KEY) in keys:
             session.delete()
-    Phone.objects.filter(user=user).delete()
+    Phone.objects.filter(user__in=users).delete()
 
 
 def lock_portal():
@@ -663,6 +698,11 @@ def role_snapshot(role):
     }
 
 
+def role_version(role):
+    """Changes whenever the role does, so that nobody saves over a change they have not seen."""
+    return hashlib.sha256(json.dumps(role_snapshot(role), sort_keys=True).encode()).hexdigest()[:16]
+
+
 def current_assignments(role, now=None):
     now = now or timezone.now()
     return role.assignment_set.filter(revoked_at=None).filter(Q(ends__isnull=True) | Q(ends__gt=now))
@@ -677,6 +717,14 @@ def save_role(actor, data, role_id=None):
     context = Delegation(actor)
     role = Role.objects.select_for_update().get(pk=role_id, archived_at=None) if role_id else Role()
     before = role_snapshot(role) if role_id else None
+    if role_id and data.get("version", role_version(role)) != role_version(role):
+        raise ValidationError(
+            "Somebody changed this role since you opened it. It now shows their version. "
+            "Make your change again."
+        )
+    name = data["name"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Enter a name for this role.")
     capabilities = validate_capabilities(data["capabilities"])
     google_required = data.get("google_required", role.google_required)
     if type(google_required) is not bool:
@@ -691,9 +739,9 @@ def save_role(actor, data, role_id=None):
         context.guard(role, scope)
         for assignment in current_assignments(role).select_related("scope__batch", "user"):
             context.guard(role, assignment.scope, capabilities)
-            if google_required and not role.google_required:
+            if google_required and not role.google_required and assignment.user.is_active:
                 require_google_ready(assignment.user)
-    proposed = Role(pk=role.pk, name=data["name"], rank=rank, capabilities=capabilities)
+    proposed = Role(pk=role.pk, name=" ".join(name.split()), rank=rank, capabilities=capabilities)
     context.guard(proposed, scope, capabilities)
     role.name, role.rank, role.capabilities = proposed.name, rank, capabilities
     role.description, role.google_required = description.strip(), google_required
@@ -722,7 +770,9 @@ def move_role(actor, role, direction, reason):
     if direction not in {"up", "down"}:
         raise ValidationError("Move a role up or down.")
     ordered = list(Role.objects.select_for_update().filter(archived_at=None).order_by("-rank", "name", "pk"))
-    index = next(i for i, r in enumerate(ordered) if r.pk == role.pk)
+    index = next((i for i, r in enumerate(ordered) if r.pk == role.pk), None)
+    if index is None:
+        raise ValidationError("Somebody deleted this role.")
     other_index = index - 1 if direction == "up" else index + 1
     if not 0 <= other_index < len(ordered):
         raise ValidationError("This role is already at the end of the list.")
@@ -876,12 +926,12 @@ def assign_role(actor, data):
     return obj
 
 
-def _lifted(existing, denies, expires, now):
+def _lifted(existing, denied, expires, now):
     """What a saved override denies today and its replacement no longer does, or not for as long."""
     if not existing or (existing.expires and existing.expires <= now):
         return set()
     shorter = expires is not None and (existing.expires is None or expires < existing.expires)
-    return set(existing.denies) - (set() if shorter else set(denies))
+    return effect(existing.allows, existing.denies)[1] - (set() if shorter else denied)
 
 
 def _rules(resolver, area):
@@ -889,19 +939,26 @@ def _rules(resolver, area):
     rules = {}
     for overwrite in resolver.area_overwrites(area):
         allows, denies = rules.setdefault((overwrite.role_id, overwrite.member_id), (set(), set()))
-        allows.update(overwrite.allows)
-        denies.update(overwrite.denies)
+        allowed, denied = effect(overwrite.allows, overwrite.denies)
+        allows.update(allowed)
+        denies.update(denied)
     return rules
 
 
 @transaction.atomic
 def set_overwrite(actor, area, data):
+    """Save what an override allows and denies. One that does neither is removed."""
     lock_portal()
+    # Somebody may have made the area independent, or synced it, a moment ago.
+    area = Area.objects.select_related("scope__batch", "category").get(pk=area.pk)
     require(actor, "overwrites.manage", area)
     reason = clean_reason(data.get("reason"))
     allows, denies = validate_capabilities(data["allows"]), validate_capabilities(data["denies"])
     if set(allows) & set(denies) or (set(allows) | set(denies)) & GLOBAL_ONLY:
         raise ValidationError("Overwrites cannot conflict or grant platform capabilities.")
+    expires = data.get("expires")
+    if expires and expires <= timezone.now():
+        raise ValidationError({"expires": "The end must be in the future."})
     role = Role.objects.get(pk=data["role_id"], archived_at=None) if data.get("role_id") else None
     member_id = data.get("member_id")
     if role and member_id:
@@ -922,7 +979,8 @@ def set_overwrite(actor, area, data):
     existing = Overwrite.objects.filter(**lookup).first()
     resolver = Resolver(actor)
     # Taking a Deny away gives that permission back, so it needs the same authority as an Allow.
-    given = set(allows) | _lifted(existing, denies, data.get("expires"), resolver.now)
+    allowed, denied = effect(allows, denies)
+    given = settle(allowed | _lifted(existing, denied, expires, resolver.now))
     if not resolver.owner:
         if member_id == actor.pk:
             raise PermissionDenied("Cannot change your own authority.")
@@ -939,19 +997,27 @@ def set_overwrite(actor, area, data):
     if area.synced:
         siblings = Area.objects.filter(category=area.category, synced=True).select_related("scope__batch")
         for sibling in siblings:
+            if not resolver.contains(area.scope, sibling.scope):
+                continue  # this override does not reach it
             permissions = resolver.resolve(sibling)["permissions"]
             if "overwrites.manage" not in permissions:
                 raise PermissionDenied(f"Missing permission: overwrites.manage in {sibling.name}.")
             if not given.issubset(permissions):
                 raise PermissionDenied("Category change exceeds delegated permissions.")
     before = {"allows": existing.allows, "denies": existing.denies} if existing else None
-    obj, _ = Overwrite.objects.update_or_create(
-        **lookup, defaults={"allows": allows, "denies": denies, "expires": data.get("expires")}
-    )
+    if allows or denies:
+        existing, _ = Overwrite.objects.update_or_create(
+            **lookup, defaults={"allows": allows, "denies": denies, "expires": expires}
+        )
+    elif not existing:
+        raise ValidationError("Choose at least one permission to allow or deny.")
+    saved = existing.pk
+    if not (allows or denies):
+        existing.delete()
     audit(
         actor,
         "overwrite.save",
-        obj.pk,
+        saved,
         reason,
         {
             "area": area.name,
@@ -962,19 +1028,19 @@ def set_overwrite(actor, area, data):
             "after": {"allows": allows, "denies": denies},
         },
     )
-    return obj
+    return saved
 
 
 @transaction.atomic
 def set_area_sync(actor, area, synced, reason):
     """Make an area follow its category's overwrites, or give it an independent copy."""
     lock_portal()
+    area = Area.objects.select_for_update().get(pk=area.pk)
     require(actor, "overwrites.manage", area)
     require_global(actor, "overwrites.sync")
     if type(synced) is not bool:
         raise ValidationError("Choose synchronized or independent permissions.")
     reason = clean_reason(reason)
-    area = Area.objects.select_for_update().get(pk=area.pk)
     resolver = Resolver(actor)
     before, old = set(resolver.resolve(area)["permissions"]), _rules(resolver, area)
     if area.synced and not synced:
@@ -997,6 +1063,7 @@ def set_area_sync(actor, area, synced, reason):
     for who in old.keys() | new.keys():
         (had, denied), (has, denies) = old.get(who, nothing), new.get(who, nothing)
         given |= (has - had) | (denied - denies)
+    given = settle(given)
     if given - before:
         raise PermissionDenied(
             "This change would give others permissions you do not have: " + ", ".join(sorted(given - before))
@@ -1008,6 +1075,7 @@ def set_area_sync(actor, area, synced, reason):
 @transaction.atomic
 def revoke_assignment(actor, assignment, reason):
     lock_portal()
+    assignment = Assignment.objects.select_related("role", "scope__batch", "user").get(pk=assignment.pk)
     require(actor, "roles.assign", scope=assignment.scope)
     reason = clean_reason(reason)
     if assignment.user_id == actor.pk and not is_owner(actor):

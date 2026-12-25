@@ -222,7 +222,7 @@ class ManagementTests(TestCase):
             ).status_code,
             200,
         )
-        self.assertFalse(Overwrite.objects.get(area=self.area, role=None, member=None).denies)
+        self.assertFalse(Overwrite.objects.filter(area=self.area, role=None, member=None).exists())
         self.assertEqual(
             self.post(
                 "area-sync",
