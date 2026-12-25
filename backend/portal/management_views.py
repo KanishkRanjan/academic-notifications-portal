@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
-from . import access, audiences, publishing, reports
+from . import access, activity, audiences, publishing, reports
 from .models import Area, Category, Role, Scope, Overwrite, Outbox
 
 
@@ -68,7 +68,7 @@ def deliveries(actor, status="", before=""):
     viewer = reports.Viewer(actor)
     if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
         raise PermissionDenied("Missing permission: notification.retry.")
-    found = reports.visible_deliveries(viewer)
+    found = reports.with_replaced(reports.visible_deliveries(viewer))
     if status:
         if status not in DELIVERY_STATES:
             raise ValidationError("Choose a delivery status from the list.")
@@ -78,7 +78,7 @@ def deliveries(actor, status="", before=""):
             raise ValidationError("Use a numeric record ID.")
         found = found.filter(pk__lt=int(before))
     rows = list(
-        found.select_related("recipient__user", "recipient__revision")
+        found.select_related("recipient__user", "recipient__revision__item")
         .defer("recipient__revision__body")
         .order_by("-pk")[: DELIVERIES + 1]
     )
@@ -96,10 +96,12 @@ def deliveries(actor, status="", before=""):
                 "error": row.error,
                 "next_attempt": row.next_attempt.isoformat(),
                 "reason": row.reason,
+                "blocked": reports.not_sendable(row) if row.status == "failed" else "",
             }
             for row in rows[:DELIVERIES]
         ],
         "more": len(rows) > DELIVERIES,
+        "failed": reports.failed_deliveries(viewer).count(),
     }
 
 
@@ -172,16 +174,37 @@ def exempt(actor, recipient, reason, enabled=True):
 
 
 @transaction.atomic
-def retry(actor, row, reason):
+def retry(actor, reason, row=None):
+    """Send one failed message again, or without a `row` all of them that this person can."""
     access.lock_portal()
-    row = Outbox.objects.select_for_update().select_related("recipient__revision__item__area").get(pk=row.pk)
-    access.require(actor, "notification.retry", row.recipient.revision.item.area)
-    if row.status != "failed":
-        raise ValidationError("Only failed deliveries may be retried.")
-    row.status = "retry"
-    row.next_attempt = timezone.now()
-    row.save(update_fields=["status", "next_attempt"])
-    access.audit(actor, "notification.retry", row.pk, reason)
+    viewer = reports.Viewer(actor)
+    if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
+        raise PermissionDenied("Missing permission: notification.retry.")
+    if row:
+        found = (
+            reports.with_replaced(reports.visible_deliveries(viewer))
+            .select_for_update(of=("self",))
+            .select_related("recipient__user", "recipient__revision__item")
+            .filter(pk=row.pk)
+            .first()
+        )
+        if found is None:
+            raise PermissionDenied("This message is outside your permissions.")
+        if found.status != "failed":
+            raise ValidationError("Only a message that failed can be sent again.")
+        if problem := reports.not_sendable(found):
+            raise ValidationError(problem)
+        chosen = [found.pk]
+    else:
+        failed = reports.failed_deliveries(viewer).select_for_update(of=("self",))
+        chosen = list(failed.values_list("pk", flat=True))
+        if not chosen:
+            raise ValidationError("No failed message can be sent again.")
+    Outbox.objects.filter(pk__in=chosen).update(status="retry", next_attempt=timezone.now())
+    access.audit(
+        actor, "notification.retry", row.pk if row else "all", reason, None if row else {"count": len(chosen)}
+    )
+    return len(chosen)
 
 
 def role_overview(actor):
@@ -333,18 +356,19 @@ def audit_log(actor, before=None):
     access.require_global(actor, "audit.read")
     from .models import Audit
 
-    found = Audit.objects.select_related("actor").order_by("-pk")
+    found = Audit.objects.select_related("actor__student").order_by("-pk")
     if before is not None:
         found = found.filter(pk__lt=before)
     found = list(found[: AUDIT_PAGE + 1])
+    names = activity.Names(actor, found[:AUDIT_PAGE])
     rows = [
         {
             "id": entry.pk,
-            "actor": (entry.actor.get_full_name() or entry.actor.username) if entry.actor else "System",
+            "actor": names.actor(entry),
             "action": entry.action,
-            "target": entry.target,
+            "about": names.about(entry),
             "reason": entry.reason,
-            "details": entry.details,
+            "details": names.details(entry),
             "at": entry.at.isoformat(),
         }
         for entry in found[:AUDIT_PAGE]

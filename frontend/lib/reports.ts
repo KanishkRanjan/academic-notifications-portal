@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { postIconSchema } from "./api";
 import { collegeDaySchema, scheduleSchema, ZONE } from "./documents";
+import { duration, plural } from "./duration";
+
+export { duration, plural };
 
 const person = {
   user_id: z.number(),
@@ -35,9 +38,7 @@ export const groupSchema = z.enum([
 export type Group = z.infer<typeof groupSchema>;
 
 export const choicesSchema = z.object({
-  batches: z.array(
-    z.object({ id: z.number(), label: z.string(), period: z.string() }),
-  ),
+  batches: z.array(z.object({ id: z.number(), label: z.string() })),
   kinds: z.array(z.object({ id: kind, label: z.string() })),
 });
 export type Choices = z.infer<typeof choicesSchema>;
@@ -473,24 +474,6 @@ export function day(value: string) {
     month: "short",
     timeZone: ZONE,
   });
-}
-
-/** "3 days", for how long something took or how late it is. */
-export function duration(seconds: number) {
-  const units: [number, string][] = [
-    [86400, "day"],
-    [3600, "hour"],
-    [60, "minute"],
-  ];
-  for (const [size, name] of units) {
-    const count = Math.round(seconds / size);
-    if (count >= 1) return `${count} ${name}${count === 1 ? "" : "s"}`;
-  }
-  return "under a minute";
-}
-
-export function plural(count: number, one: string, many = one + "s") {
-  return `${count.toLocaleString("en-IN")} ${count === 1 ? one : many}`;
 }
 
 /** Whether a deadline has passed, in words. */

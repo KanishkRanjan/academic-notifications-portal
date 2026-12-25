@@ -370,8 +370,8 @@ const chapters = {
     });
     await page.press("Retry delivery");
     await page.fill("Reason", "The address was corrected");
-    await page.press("Confirm retry");
-    await page.see("queued for retry");
+    await page.press("Send again");
+    await page.see("waiting to be sent again");
   },
   async moves() {
     await page.open(ADMIN + "batches");

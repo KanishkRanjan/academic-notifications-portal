@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from portal import academic, documents, polls, publishing, reports
 from portal.models import (
+    AcademicPeriod,
     AdmissionCohort,
     Area,
     AnonymousAnswer,
@@ -26,6 +27,7 @@ from portal.models import (
     Outbox,
     Poll,
     Recipient,
+    Revision,
     Role,
     Scope,
     Student,
@@ -269,6 +271,115 @@ class PostReportTests(ReportData, TestCase):
             self.assertEqual(sum(p["opened"] for p in line["points"]) + line["later"], 4)
             self.assertEqual(line["points"][-1]["total"] + line["later"], 4)
 
+    def test_this_year_after_its_last_day_is_still_the_year_that_ended(self):
+        recent, old = self.publish("Recent", days=5, deadline=-1), self.publish("Old", days=5, deadline=-1)
+        AcademicPeriod.objects.filter(pk=self.a.period_id).update(ends=academic.today() - timedelta(days=2))
+        long_ago = self.now - timedelta(days=900)
+        Revision.objects.filter(pk=old.pk).update(effective_at=long_ago, published_at=long_ago)
+        for found in (
+            self.read(self.owner, "reports/overview")["attention"],
+            self.read(self.owner, "overview")["staff"]["missing"],
+        ):
+            titles = [p["title"] for p in found]
+            self.assertIn(recent.title, titles)
+            self.assertNotIn(old.title, titles)
+
+    def test_batches_of_another_year_say_which_year(self):
+        now, post = self.a.period, self.publish()
+        before = AcademicPeriod.objects.create(
+            name="Year before", starts=now.starts - timedelta(days=365), ends=now.starts - timedelta(days=1)
+        )
+        twin = Batch.objects.create(name=self.a.name, year=self.a.year, period=before)
+        self.set(post, "a1", batch=twin)
+        label = f"Year 2 · {self.a.name}"
+        wanted = {self.a.pk: label, twin.pk: f"{label} · Year before"}
+        for found in (
+            self.read(self.owner, "reports/overview")["batches"],
+            self.read(self.owner, "reports/choices")["batches"],
+            self.read(self.owner, f"reports/posts/{post.item_id}")["batches"],
+        ):
+            self.assertEqual({b["id"]: b["label"] for b in found if b["id"] in wanted}, wanted)
+        rows = self.rows(self.owner, f"content/{post.pk}")
+        self.assertEqual({r["Batch"] for r in rows if r["Username"] == "syn.a1"}, {wanted[twin.pk]})
+
+
+@override_settings(DEBUG=True)
+class RetryTests(ReportData, TestCase):
+    def setUp(self):
+        Outbox.objects.all().delete()
+
+    def failed(self, revision, *names, **extra):
+        return [
+            Outbox.objects.create(
+                recipient=Recipient.objects.get(revision=revision, user=self.people[name]),
+                channel=extra.get("channel", "email"),
+                reason=extra.get("reason", "reminder:1"),
+                status="failed",
+                attempts=5,
+            )
+            for name in names
+        ]
+
+    def retry(self, user, status=200, **data):
+        response = self.client_for(user).post(
+            "/api/notification-retry", {"reason": "Repaired", **data}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    def counts(self, user):
+        """What the start page and the list of deliveries ask this person to send again."""
+        waiting = self.read(user, "overview")["staff"]["waiting"]
+        emails = sum(row["count"] for row in waiting if row["type"] == "email")
+        return emails, self.read(user, "management/deliveries?status=failed")["failed"]
+
+    def test_messages_that_could_not_go_out_are_not_offered_and_say_why(self):
+        gone, old, plain = self.publish("Gone"), self.publish("Old"), self.publish("Plain")
+        newer = publishing.write_revision(
+            self.publisher, {"title": "Newer", "body": "Text", "summary": "Changed"}, old.item
+        )
+        publishing.transition(self.publisher, newer, "publish")
+        publishing.take_down(self.publisher, gone.item, "Wrong date")
+        Outbox.objects.all().delete()
+        User.objects.filter(pk=self.people["b1"].pk).update(is_active=False)
+        rows = {
+            "taken down": self.failed(gone, "a1")[0],
+            "newer version": self.failed(old, "a1")[0],
+            "turned off": self.failed(plain, "b1")[0],
+        }
+        # Someone the newer version did not go to still gets the first message, but no reminder of it.
+        Recipient.objects.filter(revision=newer, user=self.people["a2"]).delete()
+        first = self.failed(old, "a2", reason="publication")[0]
+        rows["newer version "] = self.failed(old, "a2")[0]
+        self.assertEqual(self.counts(self.owner), (1, 1))
+        listed = {r["id"]: r["blocked"] for r in self.read(self.owner, "management/deliveries")["rows"]}
+        self.assertEqual(listed[first.pk], "")
+        for why, row in rows.items():
+            self.assertIn(why.strip(), listed[row.pk])
+            self.assertIn(why.strip(), str(self.retry(self.owner, 400, outbox_id=row.pk)))
+        self.assertEqual(self.retry(self.owner, all=True), {"count": 1})
+        self.assertEqual(list(Outbox.objects.filter(status="retry")), [first])
+        self.assertEqual(self.counts(self.owner), (0, 0))
+        self.retry(self.owner, 400, all=True)
+        publishing.put_back(self.publisher, gone.item)
+        self.assertEqual(self.counts(self.owner), (1, 1))
+
+    def test_one_reason_sends_everything_a_person_may_send_again(self):
+        exam = self.publish(kind="exam", audience=[f"batch:{self.a.pk}"])
+        notice = self.publish(audience=[f"batch:{self.b.pk}"])
+        Outbox.objects.all().delete()
+        mine = self.failed(exam, "a1", "a2", "a3") + self.failed(exam, "a1", channel="phone")
+        other = self.failed(notice, "b1")[0]
+        mentor = self.staff("mentor", ["notification.retry"], academic.batch_areas(self.a))
+        self.assertEqual(self.counts(mentor), (3, 4))
+        self.retry(mentor, 403, outbox_id=other.pk)
+        self.retry(mentor, 400, all="yes")
+        self.assertEqual(self.retry(mentor, all=True), {"count": 4})
+        self.assertEqual(set(Outbox.objects.filter(status="retry")), set(mine))
+        entry = Audit.objects.filter(action="notification.retry").get()
+        self.assertEqual((entry.target, entry.reason, entry.details), ("all", "Repaired", {"count": 4}))
+        self.retry(self.staff("plain", ["content.reports"]), 403, all=True)
+
 
 @override_settings(DEBUG=True)
 class ReportAccessTests(ReportData, TestCase):
@@ -335,6 +446,26 @@ class ReportAccessTests(ReportData, TestCase):
         self.read(head, "export/students", 403)
         self.read(head, f"export/content/{self.post_all.pk}", 403)
         self.assertFalse(report["can_export"] or report["can_remind"])
+
+    def test_an_empty_student_list_is_an_empty_file_for_those_who_may_download(self):
+        exams = self.staff("exams", ["content.reports", "content.general.export"])
+        self.publish(kind="exam")
+        self.assertTrue(self.read(exams, "reports/students?kind=exam"))
+        self.assertEqual(self.rows(exams, "students?kind=exam"), [])
+        self.assertEqual(self.rows(self.owner, "students?batch=99999"), [])
+        self.assertTrue(self.rows(exams, "students?kind=general"))
+
+    def test_excel_keeps_every_digit_of_a_number_written_as_text(self):
+        response = reports.safe_csv([["0012", "123456789012", "2024001", "0", "00a", 12, "=1"]])
+        row = next(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(row, ['="0012"', '="123456789012"', "2024001", "0", "00a", "12", "'=1"])
+
+    def test_form_staff_see_the_batch_of_a_student_without_posts_they_may_see(self):
+        version = FormVersion.objects.filter(published=True).first()
+        version.audience.add(self.people["a1"])
+        reader = self.staff("reader", ["form.responses"])
+        found = self.read(reader, f"reports/students/{self.people['a1'].pk}")
+        self.assertEqual((found["posts"], found["batch"]), ([], f"Year 2 · {self.a.name}"))
 
     def test_reports_follow_the_batch_at_publication(self):
         placed = Membership.objects.get(student__user=self.people["a2"])

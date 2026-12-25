@@ -46,10 +46,15 @@ export const deliveriesSchema = z.object({
       error: z.string(),
       next_attempt: z.string(),
       reason: z.string(),
+      /** Why a failed message cannot be sent again. */
+      blocked: z.string(),
     }),
   ),
   more: z.boolean(),
+  /** How many failed messages this person can send again, on all pages. */
+  failed: z.number(),
 });
+export const retriedSchema = z.object({ count: z.number() });
 export type Delivery = z.infer<typeof deliveriesSchema>["rows"][number];
 export const controlsSchema = z.object({
   id: z.number(),
@@ -191,7 +196,8 @@ export const auditSchema = z.object({
       id: z.number(),
       actor: z.string(),
       action: z.string(),
-      target: z.string(),
+      /** The post, person or other thing it was done to, when this reader may see its name. */
+      about: z.string(),
       reason: z.string(),
       details: z.record(z.string(), z.unknown()),
       at: z.string(),

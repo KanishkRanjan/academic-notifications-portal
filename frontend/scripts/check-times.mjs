@@ -31,4 +31,24 @@ if (process.argv[2] !== "one") {
   const exact = "2026-12-30T11:30:42.123Z";
   assert.equal(typedMoment(dateTimeInput(exact), exact), exact);
   assert.equal(typedMoment("2026-12-30T17:00", null), five);
+
+  const { duration } = await import("../lib/duration.ts");
+  for (const [hours, words] of [
+    [0.01, "under a minute"],
+    [0.5, "30 minutes"],
+    [1.9, "1 hour"],
+    [12, "12 hours"],
+    [36, "36 hours"],
+    [48, "2 days"],
+    [71, "2 days"],
+  ])
+    assert.equal(duration(hours * 3600), words);
+
+  // A draft that names last year's batch keeps only what can still be chosen.
+  const { offered } = await import("../lib/audiences.ts");
+  const node = (key, children = []) => ({ key, children });
+  const tree = [node(null, [node("year:1", [node("batch:2")])])];
+  assert.deepEqual(offered(tree, ["batch:9", "batch:2"]), ["batch:2"]);
+  assert.deepEqual(offered(tree, ["year:1", "batch:2"]), ["year:1", "batch:2"]);
+  assert.deepEqual(offered(tree, ["batch:9"]), []);
 }
