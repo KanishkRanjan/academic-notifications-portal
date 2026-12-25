@@ -116,6 +116,16 @@ compose run --rm --no-deps -T -e DEBUG=1 backend python backend/manage.py seed_d
 compose run --rm --no-deps -T backend python backend/manage.py shell -c 'import sys; exec(sys.stdin.read())' < deploy/rehearsal/seed.py > "$work/ids.json"
 verify
 python3 deploy/rehearsal/attack.py "$PORTAL_ORIGIN" "$work/ca.crt"
+# An update replaces the files with the rules. The same command as in server-setup makes the gateway read them.
+cp deploy/Caddyfile.rules "$work/rules"
+sed 's/X-Frame-Options SAMEORIGIN/X-Frame-Options DENY/' "$work/rules" > "$work/changed"
+chmod 644 "$work/rules" "$work/changed"
+mv "$work/changed" deploy/Caddyfile.rules
+compose up -d --wait --no-deps --force-recreate gateway
+curl --silent --fail --retry 10 --retry-all-errors --max-time 5 --cacert "$work/ca.crt" --dump-header - \
+    --output /dev/null "$PORTAL_ORIGIN/api/health" | grep -qi '^x-frame-options: DENY'
+mv "$work/rules" deploy/Caddyfile.rules
+compose up -d --wait --no-deps --force-recreate gateway
 compose restart backend frontend gateway
 compose up -d --wait --wait-timeout 150
 verify

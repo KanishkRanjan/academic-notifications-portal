@@ -504,6 +504,21 @@ class TypedTimetableTests(TestCase):
         self.assertEqual(own["batches"], ["Year 2 · Batch Gauss"])
         self.assertEqual({g["batch_id"] for r in own["rows"] for g in r["groups"]}, {self.gauss.pk})
 
+    def test_seeing_a_week_opens_the_notices_of_both_its_timetables(self):
+        plans = []
+        for starts, subject in (("2026-11-02", "Algebra"), ("2026-11-18", "Rings")):  # from a Wednesday
+            plan = self.draft(self.publisher, [self.gauss], starts, "2027-06-30")
+            self.type(self.publisher, plan, subject)
+            self.publish(self.publisher, plan)
+            plans.append(plan["id"])
+        notices = Recipient.objects.filter(user=self.student, revision__documents__in=plans)
+        self.assertEqual(notices.count(), 2)
+        notices.update(opened_at=None)
+        self.call(self.student, "post", "my-schedule/open", {"week": "2026-11-23"})
+        self.assertEqual(notices.filter(opened_at=None).count(), 1)
+        self.call(self.student, "post", "my-schedule/open", {"week": "2026-11-16"})
+        self.assertEqual(notices.filter(opened_at=None).count(), 0)
+
     def test_a_batch_keeps_one_notice_when_a_version_between_did_not_change_it(self):
         term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")
         self.type(self.publisher, term, "Algebra")

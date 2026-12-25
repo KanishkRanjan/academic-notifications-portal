@@ -21,6 +21,9 @@ HEADERS = {
     "minor group": "minor_group",
 }
 REQUIRED = {"name", "email", "roll no."}
+STUDENTS = 2000
+# Colours and borders can reach far outside the table. They are looked past, but not without an end.
+LAST_LINE, LAST_COLUMN = 50_000, 50
 
 
 def table_rows(kind, content):
@@ -40,10 +43,8 @@ def table_rows(kind, content):
         if len(workbook.worksheets) != 1:
             raise ValidationError("Use a workbook with one roster sheet.")
         sheet = workbook.worksheets[0]
-        if sheet.max_column and sheet.max_column > len(HEADERS):
-            raise ValidationError("Use only the columns in the roster template.")
         sheet.reset_dimensions()
-        for cells in sheet.iter_rows(max_col=len(HEADERS) + 1):
+        for cells in sheet.iter_rows(max_col=LAST_COLUMN):
             values = []
             for cell in cells:
                 if cell.data_type in {"f", "e"}:
@@ -72,10 +73,19 @@ def read(kind, content):
             )
         rows = []
         for number, values in enumerate(reader, 2):
-            if number > 2001:
-                raise ValidationError("Use at most 2,000 roster rows.")
+            if number > LAST_LINE:
+                raise ValidationError(
+                    "The sheet goes on far below the students. Copy the students into a new sheet."
+                )
             if not any(value.strip() for value in values):
                 continue
+            if len(rows) == STUDENTS:
+                raise ValidationError("Use at most 2,000 roster rows.")
+            if any("\ufffd" in value for value in values):
+                raise ValidationError(
+                    f"Row {number} has letters that could not be read. In Excel, save the file as "
+                    "“CSV UTF-8” or as an Excel workbook (.xlsx), and choose it again."
+                )
             if len(values) > len(header):
                 raise ValidationError(f"Row {number} has extra values outside the roster columns.")
             rows.append(

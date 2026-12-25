@@ -158,11 +158,18 @@ def fingerprint(revision):
 
 def check_ready(revision):
     """Refuse to send out a request that students could not act on."""
+    from .publishing import operative
+
     if revision.open_file and not revision.attachments.filter(removed_at=None).exists():
         raise ValidationError("Attach the file that students should open.")
     if revision.open_link and not link(revision):
         raise ValidationError("Add the link that students should open.")
     shown = max(timezone.now(), revision.effective_at)
+    if revision.deadline and revision.deadline <= shown:
+        # A correction may repeat the deadline that students already had.
+        current = operative(revision.item)
+        if not current or current.deadline != revision.deadline:
+            raise ValidationError("The deadline is over before students could see this. Choose a later one.")
     for kind, record in (
         ("form", current_versions([revision.form_id]).get(revision.form_id)),
         ("poll", revision.poll),

@@ -1219,7 +1219,7 @@ def visible_deliveries(viewer):
 
 
 def open_class_card(user, week):
-    """Seeing the class card opens the post that announced that week's timetable to this student."""
+    """Seeing the class card opens the posts that announced that week's timetables to this student."""
     try:
         start = datetime.date.fromisoformat(week)
     except (TypeError, ValueError) as error:
@@ -1230,20 +1230,19 @@ def open_class_card(user, week):
         return
     batch = membership.batch_id
     shown = documents.Shown(start, start + datetime.timedelta(days=6), [batch]).all(batch)
-    if not shown:
-        return
-    notice = (
+    notices = (
         Recipient.objects.filter(
             user=user,
             batch=batch,
-            revision__documents=shown[0].document_id,
+            revision__documents__in={coverage.document_id for coverage in shown},
             revision__state="published",
             revision__effective_at__lte=timezone.now(),
         )
-        .order_by("-revision__number")
-        .first()
+        .select_related("revision")
+        .order_by("revision__number")
     )
-    if notice:
+    # A timetable that changes in the middle of the week can have a notice of its own.
+    for notice in {notice.revision.item_id: notice for notice in notices}.values():
         post_requests.opened(user, notice.revision)
 
 

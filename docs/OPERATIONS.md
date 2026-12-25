@@ -65,7 +65,7 @@ Do not put real student email addresses in a demo database configured to use SES
 ./scripts/manage run_jobs --watch
 ```
 
-This runs every job on time until it is stopped: account mail, notifications, Calendar and Meet jobs every minute; reminders and the cleanup of old limits once a day, from seven in the morning at the college. The production containers start it as the `jobs` service. Each job can also be run alone, such as `./scripts/manage deliver_notifications`. A job with a problem is logged by its name and does not hold up the others.
+This runs every job on time until it is stopped: account mail, notifications, Calendar and Meet jobs every minute; reminders and the cleanup of old limits once a day, from seven in the morning at the college. A daily job that fails is tried again every minute until midnight. The production containers start it as the `jobs` service. Each job can also be run alone, such as `./scripts/manage deliver_notifications`. A job with a problem is logged by its name and does not hold up the others.
 
 `queue_reminders` first asks students who joined after a policy was published for the current policies; signing in does the same for one student at once. `queue_reminders` finds posts that ask students for something: to open a link or file, confirm reading, reply, or fill in a form or poll. It reminds the students who have not done it the day before the deadline and once after it, or weekly without a deadline. A form or poll is reminded by its own deadline and only the day before, because it cannot be answered late. A missed day is caught up on the next run. A student is never reminded about the same post twice in a day, whether staff or the portal sent it. Staff reminders use the same delivery command. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies. A post with a problem is named in the log by its version, and the other posts still get their reminders.
 
@@ -198,7 +198,7 @@ Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV 
 
 The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. `--demo` fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Leave it out for a real college and create the owner with `bootstrap_college`.
 
-To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
+To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The gateway starts anew each time, because it reads its rules only then. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
 
 `deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
 

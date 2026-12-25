@@ -105,7 +105,7 @@ For a college without demo data, run the empty-college setup in [Operations](doc
 
 ## Account onboarding and recovery
 
-Open **Academic administration → Onboarding → Groups & roster**. Choose an admission year, academic period, and study year. Add the classroom batches and two named lab groups per batch, then select existing students or upload an Excel workbook or CSV. Set a later placement date when classes start after admissions.
+Open **Academic administration → Onboarding → Groups & roster**. Choose an admission year, academic period, and study year. Add the classroom batches and their lab groups, if they have any, then select existing students or upload an Excel workbook or CSV. Set a later placement date when classes start after admissions.
 
 ```csv
 Name,Email,Roll No.,Batch,Lab group,Minor,Minor group

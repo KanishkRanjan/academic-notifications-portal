@@ -36,7 +36,7 @@ from .models import (
 
 class BatchSetup(StrictInput):
     name = serializers.CharField(max_length=40)
-    labs = serializers.ListField(child=serializers.CharField(max_length=40), min_length=2, max_length=2)
+    labs = serializers.ListField(child=serializers.CharField(max_length=40), max_length=12)
     capacity = serializers.IntegerField(min_value=1, max_value=2000, allow_null=True, default=None)
 
 
@@ -147,10 +147,14 @@ def minor_values(name, group):
     return minor, matched
 
 
+def later_minor(student, at):
+    return MinorPlacement.objects.filter(student=student, starts__gt=at).exists()
+
+
 def save_minor(student, minor, group, at):
     if group and group.minor_id != minor.pk:
         raise ValidationError("Choose a group belonging to the selected minor.")
-    if MinorPlacement.objects.filter(student=student, starts__gt=at).exists():
+    if later_minor(student, at):
         raise ValidationError("This student already has a later minor assignment.")
     prior = minor_at(student, at)
     if prior and (prior.minor_id, prior.group_id) == (minor.pk, group.pk if group else None):
@@ -191,8 +195,8 @@ def group_catalogue(data, period, study_year):
     groups = {}
     for spec in data["batches"]:
         key = spec["name"].casefold()
-        if key in groups or len({name.casefold() for name in spec["labs"]}) != 2:
-            raise ValidationError("Use distinct batch names and two different lab names per batch.")
+        if key in groups or len({name.casefold() for name in spec["labs"]}) != len(spec["labs"]):
+            raise ValidationError("Use a different name for each batch, and for each lab group of a batch.")
         batch = existing_batch(period, study_year, spec["name"])
         original = {lab.name.casefold(): lab for lab in batch.lab_groups.open()} if batch else {}
         if set(original) - {name.casefold() for name in spec["labs"]}:
@@ -230,6 +234,9 @@ def resolve_candidate(values, student, cohort, data, at, groups, backdated):
     if old and old.status not in {"active", "repeat"}:
         raise ValidationError("Review this student's existing roster status before assigning a batch.")
 
+    if old and old.starts >= at and (data["change_placements"] or not old.lab_group_id):
+        raise ValidationError("This student's placement begins only then. Change it on the Batches page.")
+
     requested_batch = values["batch"].casefold()
     requested_lab = values["lab"].casefold()
     fixed_batch = old.batch.name.casefold() if old and not data["change_placements"] else ""
@@ -258,6 +265,8 @@ def resolve_candidate(values, student, cohort, data, at, groups, backdated):
     minor, minor_group = minor_values(values["minor"], values["minor_group"])
     if minor and data["year"] < 2:
         raise ValidationError("Minor assignments begin in Year 2.")
+    if minor and student and later_minor(student, at):
+        raise ValidationError("This student already has a later minor assignment.")
     prior_minor = minor_at(student, at) if student and minor else None
     return {
         "line": values.get("line"),
@@ -324,12 +333,14 @@ def allocate(candidates, groups, at, seed):
         key = row["batch_key"]
         options = groups[key]["labs"]
         lab = row["lab_key"] or min(
-            (option["key"] for option in options), key=lambda name: (labs[key, name], rng.random())
+            (option["key"] for option in options),
+            key=lambda name: (labs[key, name], rng.random()),
+            default="",
         )
         labs[key, lab] += 1
         row["lab_key"] = lab
         row["batch"] = groups[key]["name"]
-        row["lab"] = next(option["name"] for option in options if option["key"] == lab)
+        row["lab"] = next((option["name"] for option in options if option["key"] == lab), None)
         row["placement_changed"] = (row["batch"], row["lab"]) != (row["before_batch"], row["before_lab"])
     for key, group in groups.items():
         group["count"] = batches[key]
@@ -473,17 +484,21 @@ def confirm(actor, operation_id, reason):
     minor_assignments = []
     for row in result["rows"]:
         batch = batches[row["batch_key"]]
-        lab = labs[row["batch_key"], row["lab_key"]]
+        lab = labs.get((row["batch_key"], row["lab_key"]))  # None in a batch without lab groups
         if row["student"]:
             student = Student.objects.get(pk=row["student"])
             old = roster.current_membership(student, at)
-            if old is None or (old.batch_id, old.lab_group_id) != (batch.pk, lab.pk):
+            if old is None or (old.batch_id, old.lab_group_id) != (batch.pk, lab and lab.pk):
                 moves.append(
                     {
                         "student_id": student.pk,
                         "batch_id": batch.pk,
-                        "lab_group_id": lab.pk,
+                        "lab_group_id": lab.pk if lab else None,
                         "status": row["status"],
+                        # As on the Batches page, a move planned for later stays planned.
+                        "keep_later": student.membership_set.filter(
+                            starts__gt=at, cancelled_at=None
+                        ).exists(),
                     }
                 )
         else:

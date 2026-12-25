@@ -692,7 +692,11 @@ def save_role(actor, data, role_id=None):
 
 @transaction.atomic
 def move_role(actor, role, direction, reason):
-    """Swap a role with its neighbour in rank order, as dragging does in Discord."""
+    """Swap a role with its neighbour in rank order, as dragging does in Discord.
+
+    Roles may share a rank and then stand in order of their names, so a swap can need more than two new
+    ranks. As few others as possible change, and those go down, unless there is no rank left below them.
+    """
     lock_portal()
     require(actor, "roles.manage", scope=college_scope())
     reason = clean_reason(reason)
@@ -704,27 +708,37 @@ def move_role(actor, role, direction, reason):
     if not 0 <= other_index < len(ordered):
         raise ValidationError("This role is already at the end of the list.")
     role, other = ordered[index], ordered[other_index]
-    if role.rank != other.rank:
-        role.rank, other.rank = other.rank, role.rank
-    elif direction == "up":
-        role.rank += 1
-    elif role.rank > 1:
-        role.rank -= 1
-    else:
-        other.rank += 1
+    before = {r.pk: r.rank for r in ordered}
+    ranks = [r.rank for r in ordered]
+    ordered[index], ordered[other_index] = other, role
+
+    def apart(above, below):
+        return 0 if (above.name, above.pk) < (below.name, below.pk) else 1
+
+    down, up = ranks[:], ranks[:]
+    for i in range(1, len(ordered)):
+        down[i] = min(down[i], down[i - 1] - apart(ordered[i - 1], ordered[i]))
+    for i in reversed(range(len(ordered) - 1)):
+        up[i] = max(up[i], up[i + 1] + apart(ordered[i], ordered[i + 1]))
+    for item, rank in zip(ordered, down if down[-1] >= 1 else up):
+        item.rank = rank
+    changed = [r for r in ordered if r.rank != before[r.pk]]
     context = Delegation(actor)
     scope = college_scope()
-    for changed in (role, other):
-        original = Role.objects.get(pk=changed.pk)
-        context.guard(original, scope)
-        context.guard(changed, scope)
-    Role.objects.bulk_update([role, other], ["rank"])
+    for item in {role, other, *changed}:
+        context.guard(Role.objects.get(pk=item.pk), scope)
+        context.guard(item, scope)
+    Role.objects.bulk_update(changed, ["rank"])
     audit(
         actor,
         "role.move",
         role.pk,
         reason,
-        {"role": role.name, "direction": direction, "ranks": {role.name: role.rank, other.name: other.rank}},
+        {
+            "role": role.name,
+            "direction": direction,
+            "ranks": {item.name: item.rank for item in (role, other, *changed)},
+        },
     )
     return role
 

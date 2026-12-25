@@ -103,6 +103,25 @@ class CorrectionTests(ReportData, TestCase):
         entry = Audit.objects.get(action="revision.edit", target=str(draft.pk))
         self.assertEqual(entry.details, {"state": "draft", "author": self.publisher.pk})
 
+    def test_a_post_does_not_go_out_when_its_deadline_is_over(self):
+        draft = self.draft(deadline=(self.now - timedelta(hours=2)).isoformat())
+        self.assertIn("deadline", str(self.send(self.publisher, f"revisions/{draft.pk}/publish", status=400)))
+        later = self.draft(
+            deadline=(self.now + timedelta(days=1)).isoformat(),
+            effective_at=(self.now + timedelta(days=2)).isoformat(),
+        )
+        self.send(self.publisher, f"revisions/{later.pk}/publish", status=400)
+        self.assertFalse(Recipient.objects.filter(revision__in=[draft, later]).exists())
+        # What was sent in time can still be corrected when the deadline is over.
+        post = self.draft(deadline=(self.now + timedelta(days=1)).isoformat())
+        self.send(self.publisher, f"revisions/{post.pk}/publish")
+        Revision.objects.filter(pk=post.pk).update(deadline=self.now - timedelta(hours=1))
+        post.refresh_from_db()
+        fixed = self.correct(post, body="Closes at 19:00.")
+        self.send(self.publisher, f"revisions/{fixed.pk}/publish")
+        moved = self.correct(post, deadline=(self.now - timedelta(minutes=5)).isoformat())
+        self.send(self.publisher, f"revisions/{moved.pk}/publish", status=400)
+
     def test_only_writers_of_that_kind_and_those_students_change_or_delete_a_draft(self):
         draft = self.draft()
         others = [

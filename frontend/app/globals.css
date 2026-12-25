@@ -3574,7 +3574,7 @@ pre {
 
 .group-batch-fields {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
   gap: 12px 16px;
   margin-top: 12px;
 }
@@ -3593,6 +3593,10 @@ pre {
 @container (max-width: 800px) {
   .group-batch-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .group-batch-fields .field:last-child {
+    grid-column: 1 / -1;
   }
 }
 

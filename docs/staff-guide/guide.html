@@ -359,15 +359,15 @@
 <tr><td><strong>Email</strong></td><td>The college Google address that the student signs in with. Always needed.</td></tr>
 <tr><td><strong>Roll No.</strong></td><td>The roll number. Always needed.</td></tr>
 <tr><td><strong>Batch</strong></td><td>The batch’s name, written as in Campus.</td></tr>
-<tr><td><strong>Lab group</strong></td><td>One of the two lab groups of that batch.</td></tr>
+<tr><td><strong>Lab group</strong></td><td>One of the lab groups of that batch. Leave it empty if the batch has none.</td></tr>
 <tr><td><strong>Minor</strong>, <strong>Minor group</strong></td><td>Only from Year 2.</td></tr>
 </table>
-<p>Save it as .xlsx or .csv, smaller than 1 MB, with one sheet and no formulas. Leave out other columns.</p>
+<p>Save it as .xlsx or <strong>CSV UTF-8</strong>, smaller than 1 MB, with one sheet and no formulas. Leave out other columns.</p>
 
 <h3 class="new-page">Upload it</h3>
 <ol class="steps">
 <li>Under <b>Admission year</b>, choose when the students joined. Campus shows the study year that belongs to it.</li>
-<li>Choose each batch of your sheet under <b>Reuse a batch</b>. Only if a batch does not exist yet, press <b>Add batch</b> and enter its name and two lab groups.</li>
+<li>Choose each batch of your sheet under <b>Reuse a batch</b>. Only if a batch does not exist yet, press <b>Add batch</b> and enter its name and its lab groups, with commas between them.</li>
 <li>Choose the file under <b>Roster file (optional)</b>.</li>
 <li>Tick <b>Email Google sign-in instructions to new students</b> if they should get an email now.</li>
 <li>Keep <b>Use batch and lab assignments from the file</b>. If your sheet has no batches, choose <b>Balance across configured batches and labs</b> and Campus divides the students evenly.</li>
@@ -1242,13 +1242,15 @@
 <table>
 <tr><th>Campus says</th><th>What to do</th></tr>
 <tr><td><b>No academic period covers today.</b></td><td>Add this year under <b>College calendar</b>, or start the new one.</td></tr>
-<tr><td><b>The dates overlap another academic period.</b></td><td>Let the new year start after the last day of the old one.</td></tr>
+<tr><td><b>The dates overlap another academic year.</b></td><td>Let the new year start after the last day of the old one.</td></tr>
 <tr><td><b>Use an allowed email domain for this account category.</b></td><td>Check the address. If it is right, <a href="#domains">allow its domain</a>.</td></tr>
 <tr><td><b>Use an approved student email domain.</b></td><td>The same, for a student in your sheet.</td></tr>
-<tr><td><b>Use only the columns in the roster template.</b></td><td>Delete the other columns from your sheet.</td></tr>
+<tr><td><b>Use Name, Email and Roll No. Optional columns are Batch, Lab group, Minor and Minor group.</b></td><td>Correct the names in the first row and delete the other columns from your sheet.</td></tr>
+<tr><td>A row <b>has letters that could not be read.</b></td><td>In Excel, save the sheet as <strong>CSV UTF-8</strong> or .xlsx and choose it again.</td></tr>
 <tr><td><b>Replace spreadsheet formulas or errors with plain text.</b></td><td>In Excel, copy the cells and paste them as values.</td></tr>
 <tr><td><b>Email and roll number must identify the same student.</b></td><td>One of the two already belongs to somebody else. Check both under <b>Students &amp; accounts</b>.</td></tr>
 <tr><td><b>This preview expired. Preview the group setup again.</b></td><td>Press <b>Preview group setup</b> once more.</td></tr>
+<tr><td><b>The deadline is over before students could see this. Choose a later one.</b></td><td>Open the draft and give it a new deadline.</td></tr>
 <tr><td><b>Authors cannot approve their own revision, including administrators.</b></td><td>Ask a colleague to approve the policy.</td></tr>
 <tr><td>A file is <b>still being checked</b></td><td>Wait a minute. If it stays, tell the person who looks after the server.</td></tr>
 <tr><td>A file <b>did not pass the malware check</b></td><td>The file is not safe. Remove it under <b>Edit</b>, save it again from its own program, and add the new one.</td></tr>

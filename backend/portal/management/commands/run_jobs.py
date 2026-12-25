@@ -30,7 +30,7 @@ class Command(BaseCommand):
         parser.add_argument("--interval", type=int, default=60)
 
     def handle(self, *args, **options):
-        self.stopping, self.daily_done = False, None
+        self.stopping, self.done = False, {}
         if not options["watch"]:
             return self.once(options["verbosity"])
 
@@ -51,19 +51,24 @@ class Command(BaseCommand):
 
     def once(self, verbosity=1):
         now = timezone.now().astimezone(ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-        if now.hour >= MORNING and now.date() != self.daily_done:
-            self.daily_done = now.date()
-            self.run_all(DAILY, verbosity)
+        if now.hour >= MORNING:
+            # One that failed is tried again in the next round, until it worked once today.
+            waiting = [job for job in DAILY if self.done.get(job[0]) != now.date()]
+            for name in self.run_all(waiting, verbosity):
+                self.done[name] = now.date()
         self.run_all(OFTEN, verbosity)
 
     def run_all(self, jobs, verbosity):
-        """Each job stands alone, so that one with a problem does not hold up the others."""
+        """Each job stands alone, so that one with a problem does not hold up the others. Names what worked."""
+        worked = []
         for name, options in jobs:
             if self.stopping:
-                return
+                break
             close_old_connections()
             try:
                 call_command(name, verbosity=verbosity, stdout=self.stdout, **options)
+                worked.append(name)
             except Exception as error:
                 # Only the kind: the text of an error can hold an address or a name.
                 logger.error("Background job %s failed: %s", name, type(error).__name__)
+        return worked

@@ -4,9 +4,11 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from portal import overview
-from portal.models import Membership, Outbox, Poll, Seat
+from portal.management.commands import seed_demo
+from portal.models import Form, Membership, Outbox, Poll, Revision, Seat
 
 
 @override_settings(DEBUG=True)
@@ -29,3 +31,13 @@ class FillDemoTests(TestCase):
         self.assertFalse(Poll.objects.filter(participation__user=guest).exists())
         with self.assertRaisesMessage(CommandError, "full already"):
             call_command("fill_demo", verbosity=0)
+
+    def test_the_demo_shows_a_post_that_is_overdue(self):
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        users = {name: User.objects.get(username=name) for name in ("owner", "publisher", "student")}
+        command = seed_demo.Command()
+        command.activity(users)
+        command.unfinished(users, Form.objects.get(title="Project checkpoint registration"))
+        late = Revision.objects.get(title="Confirm your exam registration details")
+        self.assertLess(late.deadline, timezone.now())
+        self.assertGreater(late.deadline, late.published_at)

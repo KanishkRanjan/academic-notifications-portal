@@ -1376,6 +1376,7 @@ const ACTION_LABELS: Record<string, string> = {
   "form.publish": "Published a form",
   "google.connected": "Connected a Google account",
   "google.disconnected": "Disconnected a Google account",
+  "google.ended": "Google ended an organizer's permission",
   "meeting.created": "Created a meeting",
   "meeting.job_queued": "Sent a request to Google Meet",
   "notification.retry": "Retried an email or phone notification",

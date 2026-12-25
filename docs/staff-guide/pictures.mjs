@@ -95,8 +95,10 @@ const chapters = {
     await page.press("2026–2030 · Year 1");
     await page.press("Add batch");
     await page.fill("Batch name", "Darwin 2026");
-    await page.fill("First lab group", "Darwin 1");
-    await page.fill("Second lab group", "Darwin 2");
+    await page.fill(
+      "Lab groups, separated by commas (optional)",
+      "Darwin 1, Darwin 2",
+    );
     await page.upload(sheet("New students.xlsx"));
     await page.press("Preview group setup");
     await page.see("Group setup preview");
