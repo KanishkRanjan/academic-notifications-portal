@@ -60,7 +60,6 @@ export const meetingsSchema = z.array(
         entry: z.enum(["open", "invited"]).nullable(),
       })
       .nullable(),
-    /** How far the guest list at Google is, when only invited students get in without asking. */
     /** Who gets in at the link that Google made, and whether Google did it. */
     entry: z
       .object({
@@ -68,6 +67,7 @@ export const meetingsSchema = z.array(
         state: z.enum(["set", "waiting", "failed"]),
       })
       .nullable(),
+    /** How far the guest list at Google is, when only invited students get in without asking. */
     guests: z
       .object({ added: z.number(), refused: z.number(), waiting: z.number() })
       .nullable(),
@@ -122,12 +122,17 @@ export const attendanceSchema = z.object({
       user_id: z.number().nullable(),
       display_name: z.string(),
       portal_name: z.string().nullable(),
+      registration: z.string(),
       in_audience: z.boolean(),
       seconds: z.number(),
       sessions: z.number(),
     }),
   ),
   without_matched_session: z.array(
-    z.object({ user_id: z.number(), name: z.string() }),
+    z.object({
+      user_id: z.number(),
+      name: z.string(),
+      registration: z.string(),
+    }),
   ),
 });
