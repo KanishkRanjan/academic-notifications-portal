@@ -40,13 +40,13 @@ from portal.models import (
     Subject,
 )
 
-HOME = "Hopper 2024"
-# Study year, admission year, and the batches with how many invented students each gets.
+HOME = "Hopper"
+# Study year, and the batches with how many invented students each gets. Their names end with the
+# admission year. The small demo already has students in Year 2.
 COLLEGE = [
-    (1, 2026, [("Curie 2026", 12), ("Raman 2026", 12)]),
-    (2, 2025, []),  # The small demo already has students here.
-    (3, 2024, [(HOME, 23), ("Turing 2024", 18)]),
-    (4, 2023, [("Lovelace 2023", 10)]),
+    (1, [("Curie", 12), ("Raman", 12)]),
+    (3, [(HOME, 23), ("Turing", 18)]),
+    (4, [("Lovelace", 10)]),
 ]
 SUBJECTS = {
     1: [("CS101", "Programming in Python"), ("MA101", "Calculus"), ("HS101", "Communication Skills")],
@@ -139,7 +139,7 @@ class Command(BaseCommand):
     help = "Add an invented college to the demo: students of every year, classes, exams, posts and answers."
 
     def add_arguments(self, parser):
-        parser.add_argument("--student", help=f"Also place this real college Google address in {HOME}.")
+        parser.add_argument("--student", help=f"Also place this real college Google address in Batch {HOME}.")
         parser.add_argument("--name", default="Demo Student", help="The name of that student.")
 
     def handle(self, *args, **options):
@@ -149,7 +149,7 @@ class Command(BaseCommand):
         self.publisher = User.objects.filter(username="publisher").first()
         if not state or not self.publisher:
             raise CommandError("Run seed_demo first.")
-        if Batch.objects.filter(name=HOME).exists():
+        if Batch.objects.filter(name__startswith=f"{HOME} ").exists():
             raise CommandError("This demo is full already.")
         self.owner = state.owner
         self.now = timezone.now()
@@ -200,27 +200,30 @@ class Command(BaseCommand):
 
     def people(self, options):
         self.batches, self.guest, count = {}, None, 0
-        for number, admitted, groups in COLLEGE:
-            if not groups:
-                continue
+        for number, groups in COLLEGE:
+            admitted = self.period.starts.year - number + 1
             year = StudyYear.objects.get(number=number)
             # The small demo's empty batches make room for these.
             for old in Batch.objects.open().filter(year=year, period=self.period):
                 if not Membership.objects.filter(batch=old).exists():
                     batches.remove(self.owner, old, "Replaced by the batches of the larger demo")
             cohort, _ = AdmissionCohort.objects.get_or_create(
-                admission_year=admitted, defaults={"name": f"{admitted}–{admitted + 4}"}
+                admission_year=admitted, defaults={"name": academic.cohort_name(admitted)}
             )
-            for name, size in groups:
+            for word, size in groups:
                 batch = academic.create_batch(
-                    self.owner, {"name": name, "year": year, "period": self.period, "capacity": 40}
+                    self.owner,
+                    {"name": f"{word} {admitted}", "year": year, "period": self.period, "capacity": 40},
                 )
-                word = name.split()[0]
                 labs = [LabGroup.objects.create(batch=batch, name=f"{word} {n}") for n in (1, 2)]
                 self.batches.setdefault(number, []).append((batch, labs))
-                if name == HOME and options["student"]:
+                if word == HOME and options["student"]:
                     self.guest = self.student(
-                        batch, cohort, "X24D990000", options["student"].strip().casefold(), options["name"]
+                        batch,
+                        cohort,
+                        f"X{admitted % 100}D990000",
+                        options["student"].strip().casefold(),
+                        options["name"],
                     )
                     Membership.objects.filter(student=self.guest).update(lab_group=labs[0])
                 for index in range(size):

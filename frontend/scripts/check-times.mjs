@@ -21,6 +21,7 @@ if (process.argv[2] !== "one") {
   const {
     collegeClock,
     collegeMoment,
+    dateLabel,
     dateTimeInput,
     typedMoment,
     wholeMoment,
@@ -65,4 +66,7 @@ if (process.argv[2] !== "one") {
   assert.equal(wholeMoment(""), null);
   assert.equal(wholeMoment("2026-12-30T17:00"), five);
   assert.equal(wholeMoment("2000-01-01T00:00"), "1999-12-31T18:30:00.000Z");
+  // A date without a time, such as the first day of a year, is the same day everywhere.
+  const day = { day: "numeric", month: "short", year: "numeric" };
+  assert.match(dateLabel("2026-07-01", day), /^1 Jul/);
 }

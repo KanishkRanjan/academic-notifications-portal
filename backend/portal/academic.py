@@ -1,5 +1,6 @@
 """Academic setup services. Mutations share the roster transaction lock."""
 
+import re
 from datetime import timedelta
 
 from django.contrib.auth.models import User
@@ -13,6 +14,7 @@ from django.utils import timezone
 from . import access
 from .models import (
     AcademicPeriod,
+    AdmissionCohort,
     Holiday,
     YearChange,
     StudyYear,
@@ -132,6 +134,7 @@ def change_period(actor, data):
             f"Students already join {period.name} on {spoken(period.starts)}, so its first day cannot change."
         )
     _keep_timetables(period, starts, ends)
+    _keep_planned_moves(period, starts, ends)
     before = [period.name, period.starts.isoformat(), period.ends.isoformat()]
     renamed = name != period.name
     period.name, period.starts, period.ends = name, starts, ends
@@ -166,6 +169,26 @@ def _keep_timetables(period, starts, ends):
             )
 
 
+def _keep_planned_moves(period, starts, ends):
+    """Refuse dates that leave a move planned for later outside the year."""
+    from . import roster
+
+    zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
+    planned = (
+        Membership.objects.filter(batch__period=period, cancelled_at=None, starts__gt=timezone.now())
+        .select_related("student__user", "batch__year", "batch__period", "lab_group")
+        .order_by("starts")
+    )
+    for move in planned:
+        day = timezone.localdate(move.starts, zone)
+        if not starts <= day <= ends:
+            raise ValidationError(
+                f"{roster.person(move.student)} is planned to join "
+                f"{roster.placement_label(move.batch, move.lab_group)} on {spoken(day)}. "
+                "Undo that on the Batches page first, or keep this day in the year."
+            )
+
+
 HOLIDAY_DAYS = 100
 
 
@@ -175,6 +198,9 @@ def may_announce(actor):
 
     area = audiences.area_for(access.college_scope(), "general")
     return all(access.content_allowed(actor, action, area, "general") for action in ("write", "publish"))
+
+
+HOLIDAY_GONE = "This holiday was removed. Load the page again."
 
 
 def holiday_dates(starts, ends, keep=None):
@@ -207,10 +233,19 @@ def save_holiday(actor, data):
     require(actor)
     access.lock_portal()
     old, name, starts, ends = data.get("holiday"), data["name"], data["starts"], data["ends"]
+    if old and data["tell"]:
+        raise ValidationError("Students can be told only when a holiday is added.")
+    if data["tell"] and ends < today():
+        raise ValidationError("This holiday is over, so students cannot be told about it.")
+    holiday = Holiday.objects.select_related("post").filter(pk=old.pk).first() if old else Holiday()
+    if holiday is None:
+        raise ValidationError(HOLIDAY_GONE)
+    if old and (holiday.name, holiday.starts, holiday.ends) == (name, starts, ends):
+        return holiday
     holiday_dates(starts, ends, old)
-    holiday = Holiday.objects.get(pk=old.pk) if old else Holiday()
     dates = [(holiday.starts, holiday.ends)] if old else []
     before = [holiday.name, *(day.isoformat() for day in dates[0])] if old else None
+    line = _no_classes(holiday) if old else ""
     holiday.name, holiday.starts, holiday.ends = name, starts, ends
     save_record(holiday)
     access.audit(
@@ -220,11 +255,20 @@ def save_holiday(actor, data):
         details={"before": before} if old else {"name": name, "dates": [str(starts), str(ends)]},
     )
     if data["tell"]:
-        if old:
-            raise ValidationError("Students can be told only when a holiday is added.")
         _announce(actor, holiday)
+    elif holiday.told and max(ends, *(last for _, last in dates)) >= today():
+        _correct_post(actor, holiday, line, moved=dates != [(starts, ends)])
     google_calendar.queue_holiday(*dates, (starts, ends))
     return holiday
+
+
+def _no_classes(holiday):
+    def said(day):
+        return f"{day:%A} {spoken(day)}"
+
+    one = holiday.starts == holiday.ends
+    dates = said(holiday.starts) if one else f"{said(holiday.starts)} to {said(holiday.ends)}"
+    return f"There are no classes {'on' if one else 'from'} {dates}."
 
 
 def _announce(actor, holiday):
@@ -232,13 +276,7 @@ def _announce(actor, holiday):
 
     if not may_announce(actor):
         raise PermissionDenied("You cannot publish an announcement for the whole college.")
-
-    def said(day):
-        return f"{day:%A} {spoken(day)}"
-
-    one = holiday.starts == holiday.ends
-    dates = said(holiday.starts) if one else f"{said(holiday.starts)} to {said(holiday.ends)}"
-    line = f"There are no classes {'on' if one else 'from'} {dates}."
+    line = _no_classes(holiday)
     revision = publishing.write_revision(
         actor,
         {
@@ -251,15 +289,58 @@ def _announce(actor, holiday):
         },
     )
     publishing.transition(actor, revision, "publish")
+    holiday.post = revision.item
+    holiday.save(update_fields=["post"])
+
+
+def _may_change_post(actor):
+    if not may_announce(actor):
+        raise PermissionDenied(
+            "Students were told about this holiday with an announcement. "
+            "Ask someone who may publish to the whole college to change it."
+        )
+
+
+def _correct_post(actor, holiday, old_line, moved):
+    """Tell students again after a holiday they were told about got another name or other days."""
+    from . import publishing
+
+    _may_change_post(actor)
+    if holiday.ends < today():
+        return publishing.take_down(actor, holiday.post, "The holiday was moved to days that are over.")
+    line = _no_classes(holiday)
+    last = publishing.latest_published([holiday.post_id])[holiday.post_id]
+    revision = publishing.new_version(
+        actor,
+        {
+            "title": f"Holiday: {holiday.name}",
+            # What staff added to the announcement stays.
+            "body": last.body.replace(old_line, line) if old_line in last.body else line,
+            "summary": f"The dates changed. {line}" if moved else line,
+            "icon": last.icon,
+            "topics": last.topics,
+            "links": last.links,
+            "action_label": last.action_label,
+            "action_url": last.action_url,
+        },
+        holiday.post,
+        base=last,
+    )
+    publishing.transition(actor, revision, "publish")
 
 
 @transaction.atomic
 def remove_holiday(actor, data):
-    from . import google_calendar
+    from . import google_calendar, publishing
 
     require(actor)
     access.lock_portal()
-    holiday = data["holiday"]
+    holiday = Holiday.objects.select_related("post").filter(pk=data["holiday"].pk).first()
+    if holiday is None:
+        return data["holiday"]  # Somebody else removed it a moment ago.
+    if holiday.told:
+        _may_change_post(actor)
+        publishing.take_down(actor, holiday.post, "The holiday was removed.")
     details = {"name": holiday.name, "dates": [str(holiday.starts), str(holiday.ends)]}
     access.audit(actor, "academic.holiday.remove", holiday.pk, details=details)
     dates = (holiday.starts, holiday.ends)
@@ -312,6 +393,11 @@ def enable_batch_areas(actor, data):
 def create_subject(actor, data):
     require(actor)
     access.lock_portal()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", data["code"]):
+        raise ValidationError("Write the subject code with letters and numbers and no spaces, such as CS201.")
+    # Codes that differ only in capitals would look like the same subject.
+    if Subject.objects.filter(code__iexact=data["code"]).exists():
+        raise ValidationError(f"There is already a subject with the code {data['code']}.")
     subject = save_record(Subject(**data))
     access.audit(actor, "academic.subject.create", subject.pk)
     return subject
@@ -431,6 +517,10 @@ def create_offering(actor, data):
     return offering
 
 
+def cohort_name(admission_year):
+    return f"{admission_year}–{admission_year + 4}"
+
+
 def study_year_for_admission(period_start, admission_year):
     number = period_start.year - admission_year + 1
     return number if 1 <= number <= 4 else None
@@ -452,6 +542,10 @@ def create_student(actor, data):
     if exception and not data.get("placement_exception"):
         raise ValidationError(
             "Choose a batch in the study year for this admission year, or confirm a different placement."
+        )
+    if cohort.pk is None:  # The first student of this admission year.
+        cohort, _ = AdmissionCohort.objects.get_or_create(
+            admission_year=cohort.admission_year, defaults={"name": cohort.name}
         )
     user = onboarding.make_user(
         {**data, "username": onboarding.student_username(data["registration"])}, "student", state
@@ -496,7 +590,7 @@ def set_student_active(actor, data):
 
     require(actor, "accounts.provision")
     access.lock_portal()
-    student = data["student"]
+    student = Student.objects.select_related("user").get(pk=data["student"].pk)
     if actor.pk == student.user_id or access.is_owner(student.user):
         raise PermissionDenied("You cannot deactivate your own account.")
     if (
@@ -506,14 +600,15 @@ def set_student_active(actor, data):
         raise PermissionDenied(
             "A college-wide administrator must manage an account with delegated responsibilities."
         )
-    returns = data["active"] and not student.user.is_active
+    if student.user.is_active == data["active"]:
+        return student  # Somebody else did it first. A second entry would hide when the student was away.
     student.user.is_active = data["active"]
     student.user.save(update_fields=["is_active"])
-    if returns:
+    if data["active"]:
         meetings.came_back(student.user)
         # Subjects that were added meanwhile left this student out.
         roster.rebuild_enrolments([student.pk], timezone.now())
-    if not data["active"]:
+    else:
         access.sign_out_everywhere(student.user)
     access.audit(
         actor, "student.activate" if data["active"] else "student.deactivate", student.pk, data["reason"]

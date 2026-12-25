@@ -110,9 +110,16 @@ export function AcademicAdmin({
   );
   const [data, setData] = useState<AcademicData | null>(null);
   const [error, setError] = useState("");
+  const [old, setOld] = useState(false);
+  /** Never fails: what was saved before it is saved, also when the newest records do not load. */
   async function refresh() {
-    setData(await api("academic", academicSchema));
-    await changed();
+    try {
+      setData(await api("academic", academicSchema));
+      await changed();
+      setOld(false);
+    } catch {
+      setOld(true);
+    }
   }
   async function load() {
     setError("");
@@ -134,6 +141,19 @@ export function AcademicAdmin({
         <p className="notice">
           You do not have access to academic administration. Ask an
           administrator for a role that includes it.
+        </p>
+      )}
+      {old && (
+        <p className="notice" role="alert">
+          The newest records could not be loaded, so this page may show old
+          ones.{" "}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => void refresh()}
+          >
+            Try again
+          </button>
         </p>
       )}
       {current && (
@@ -594,7 +614,7 @@ function StudentAccounts({
   changed: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [cohort, setCohort] = useState(0);
+  const [admissionYear, setAdmissionYear] = useState(0);
   const [batch, setBatch] = useState(0);
   const [first, setFirst] = useState("");
   const [last, setLast] = useState("");
@@ -607,7 +627,9 @@ function StudentAccounts({
   const [statusFor, setStatusFor] = useState<StudentRecord | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const admission = data.cohorts.find((item) => item.id === cohort);
+  const admission = data.admission_years.find(
+    (item) => item.year === admissionYear,
+  );
   const standardYear = admission?.study_year;
   const placementYear = placementException ? undefined : standardYear;
   const students = data.students.filter((s) =>
@@ -650,7 +672,7 @@ function StudentAccounts({
                   first_name: first,
                   last_name: last,
                   registration,
-                  admission_cohort: cohort,
+                  admission_year: admissionYear,
                   batch,
                   placement_exception: placementException,
                   ...(starts ? { starts: collegeMoment(starts) } : {}),
@@ -661,7 +683,7 @@ function StudentAccounts({
                   payload,
                 );
                 setPlacementException(false);
-                setCohort(0);
+                setAdmissionYear(0);
                 setBatch(0);
                 setStarts("");
                 setEmail("");
@@ -726,11 +748,16 @@ function StudentAccounts({
               label="Admission year"
               placeholder="Choose when the student joined"
               nodes={groupedOptions(
-                data.cohorts.map((item) => ({ id: item.id, label: item.name })),
+                data.admission_years.map((item) => ({
+                  id: item.year,
+                  label: item.study_year
+                    ? `${item.name} · Year ${item.study_year}`
+                    : item.name,
+                })),
               )}
-              selected={singleValue(cohort)}
-              onChange={([id]) => {
-                setCohort(Number(id));
+              selected={singleValue(admissionYear)}
+              onChange={([year]) => {
+                setAdmissionYear(Number(year));
                 setBatch(0);
                 setPlacementException(false);
               }}
@@ -785,7 +812,7 @@ function StudentAccounts({
             </p>
             <button
               className="button primary"
-              disabled={busy || !cohort || !batch}
+              disabled={busy || !admissionYear || !batch}
             >
               {busy ? "Creating…" : "Create student account"}
             </button>

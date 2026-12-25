@@ -1,5 +1,6 @@
 import base64
 import io
+import zipfile
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -12,6 +13,8 @@ from openpyxl.styles import PatternFill
 
 from portal.models import (
     AcademicPeriod,
+    Assignment,
+    Audit,
     Batch,
     GroupSetupPreview,
     LabGroup,
@@ -19,6 +22,8 @@ from portal.models import (
     Minor,
     MinorGroup,
     MinorPlacement,
+    Role,
+    Scope,
     Student,
     StudyYear,
 )
@@ -320,7 +325,7 @@ class StudentGroupTests(TestCase):
         self.assertEqual((now.batch.name, now.ends), (draft["rows"][0]["batch"], at))
         self.assertEqual(current_membership(self.student, at), later)
 
-    def excel(self, change):
+    def workbook(self, change, replace=()):
         book = Workbook()
         sheet = book.active
         sheet.append(["Name", "Email", "Roll No."])
@@ -328,10 +333,205 @@ class StudentGroupTests(TestCase):
         change(sheet)
         file = io.BytesIO()
         book.save(file)
+        if not replace:
+            return file.getvalue()
+        changed = io.BytesIO()
+        with zipfile.ZipFile(file) as old, zipfile.ZipFile(changed, "w") as new:
+            for name in old.namelist():
+                text = old.read(name)
+                for before, after in replace.items():
+                    text = text.replace(before.encode(), after.encode())
+                new.writestr(name, text)
+        return changed.getvalue()
+
+    def excel(self, change, replace=()):
+        file = self.workbook(change, replace)
         return self.post(
             "student-groups/preview",
-            self.group(file_type="xlsx", file=base64.b64encode(file.getvalue()).decode()),
+            self.group(file_type="xlsx", file=base64.b64encode(file).decode()),
         )
+
+    def confirm(self, draft, minutes=0, **more):
+        with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(minutes=minutes)):
+            return self.post(
+                "student-groups/confirm", {"operation_id": draft["id"], "reason": "Reviewed", **more}
+            )
+
+    def own_batch(self, **updates):
+        """Set up the batch the student is in, with its labs."""
+        batch = current_membership(self.student, timezone.now()).batch
+        spec = {"name": batch.name, "labs": list(batch.lab_groups.values_list("name", flat=True))}
+        return batch, self.group(batches=[{**spec, **updates}])
+
+    def test_a_preview_can_be_confirmed_for_half_an_hour(self):
+        old = current_membership(self.student, timezone.now())
+        data = self.group(students=[self.student.pk], change_placements=True)
+        draft = self.post("student-groups/preview", data).json()
+        self.assertIsNone(draft["at"])
+        self.assertEqual(self.confirm(draft, minutes=31).status_code, 400)
+        done = self.confirm(draft, minutes=25)
+        self.assertEqual(done.status_code, 200, done.content)
+        old.refresh_from_db()
+        self.assertGreater(old.ends, timezone.now() + timedelta(minutes=24))
+        # A move that somebody made in between is still noticed.
+        draft = self.post("student-groups/preview", data).json()
+        with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(minutes=26)):
+            now = current_membership(self.student, timezone.now())
+            now.ends = timezone.now()
+            now.save()
+            Membership.objects.create(student=self.student, batch=old.batch, starts=now.ends)
+        self.assertIn("changed", str(self.confirm(draft, minutes=27).json()))
+
+    def test_a_first_placement_may_begin_on_an_earlier_day(self):
+        Membership.objects.filter(student=self.student).update(cancelled_at=timezone.now())
+        earlier = timezone.now().date() - timedelta(days=20)
+        draft = self.post(
+            "student-groups/preview", self.group(students=[self.student.pk], starts=earlier.isoformat())
+        ).json()
+        self.assertEqual(draft["errors"], [])
+        done = self.confirm(draft)
+        self.assertEqual(done.status_code, 200, done.content)
+        placed = current_membership(self.student, timezone.now())
+        self.assertEqual(placed.starts, datetime.fromisoformat(draft["at"]))
+
+    def test_the_file_says_only_what_it_says(self):
+        """What the file leaves out stays: the lab, the minor's group and the name."""
+        batch, data = self.own_batch(labs=["L1", "L2"])
+        labs = {name: LabGroup.objects.create(batch=batch, name=name) for name in ("L1", "L2")}
+        placement = current_membership(self.student, timezone.now())
+        placement.lab_group = labs["L2"]
+        placement.save()
+        minor = Minor.objects.create(name="Economics")
+        group = MinorGroup.objects.create(minor=minor, name="E1")
+        MinorPlacement.objects.create(student=self.student, minor=minor, group=group, starts=placement.starts)
+        file = (
+            "Name,Email,Roll No.,Batch,Minor\n"
+            f"Other Name,{self.student.user.email},{self.student.registration},{batch.name},economics\n"
+            f"New One,new1@example.invalid,NEW-1,{batch.name},\n"
+        )
+        draft = self.post(
+            "student-groups/preview", {**data, "strategy": "file", "change_placements": True, "file": file}
+        ).json()
+        self.assertEqual(draft["errors"], [])
+        row = draft["rows"][0]
+        self.assertEqual((row["lab"], row["placement_changed"]), ("L2", False))
+        self.assertEqual((row["minor_name"], row["minor_group_name"]), ("Economics", "E1"))
+        self.assertEqual((row["name"], row["file_name"]), (self.student.user.get_full_name(), "Other Name"))
+        self.assertIsNone(draft["rows"][1]["file_name"])
+        self.assertEqual(self.confirm(draft).status_code, 200)
+        self.assertEqual(MinorPlacement.objects.get(student=self.student).group, group)
+
+    def test_the_size_of_a_batch_can_change_only_with_the_right_permission(self):
+        batch, data = self.own_batch()
+        Batch.objects.filter(pk=batch.pk).update(capacity=1)
+        file = "Name,Email,Roll No.\nNew One,new1@example.invalid,NEW-1\n"
+        full = self.post("student-groups/preview", {**data, "file": file})
+        self.assertIn("capacity", str(full.json()))  # Left out, so the size stays.
+        staff = User.objects.create_user("provisioner")
+        role = Role.objects.create(name="Provisioner", rank=1, capabilities=["accounts.provision"])
+        Assignment.objects.create(
+            user=staff,
+            role=role,
+            scope=Scope.objects.get(pk=1),
+            assigned_by=User.objects.get(username="owner"),
+            reason="Test",
+        )
+        client = Client()
+        client.force_login(staff)
+        _, data = self.own_batch(capacity=None)
+        data["file"] = file
+        self.assertEqual(self.post("student-groups/preview", data, client).status_code, 403)
+        draft = self.post("student-groups/preview", data).json()
+        self.assertEqual(self.confirm(draft).status_code, 200)
+        batch.refresh_from_db()
+        self.assertIsNone(batch.capacity)
+        details = Audit.objects.get(action="onboarding.groups.confirm").details
+        self.assertEqual((details["new_students"], details["moved_students"]), (1, 0))
+        self.assertEqual(details["capacity"], {batch.name: [1, None]})
+        self.assertEqual(details["batches"], {batch.name: 2})
+        # The preview with the names in it goes, so the log has none.
+        self.assertNotIn("New One", str(details))
+
+    def test_only_students_who_can_be_placed_are_offered_and_errors_name_them(self):
+        def offered():
+            rows = self.owner.get("/api/student-groups").json()["students"]
+            return next((row for row in rows if row["id"] == self.student.pk), None)
+
+        self.assertEqual(offered()["period"], self.period.pk)
+        name = self.student.user.get_full_name()
+        old = current_membership(self.student, timezone.now())
+        for status in ("leave", "defer", "withdraw", "graduate"):
+            Membership.objects.filter(pk=old.pk).update(status=status)
+            self.assertIsNone(offered(), status)
+        data = self.group(students=[self.student.pk])
+        [error] = self.post("student-groups/preview", data).json()["errors"]
+        self.assertTrue(error["message"].startswith(f"{name}: This student is on leave"), error)
+        first_year = Batch.objects.filter(period=self.period, year__number=1).first()
+        Membership.objects.filter(pk=old.pk).update(status="active", batch=first_year)
+        [error] = self.post("student-groups/preview", data).json()["errors"]
+        self.assertIn("Batches page", error["message"])
+
+    def test_a_minor_planned_for_later_is_shown_and_named(self):
+        minor = Minor.objects.create(name="Economics")
+        starts = datetime(2099, 1, 5, 12, tzinfo=timezone.get_current_timezone())
+        MinorPlacement.objects.create(student=self.student, minor=minor, starts=starts)
+        row = next(
+            row
+            for row in self.owner.get("/api/student-groups").json()["students"]
+            if row["id"] == self.student.pk
+        )
+        self.assertEqual(row["minor_planned"]["name"], "Economics")
+        refused = self.post(
+            "student-groups/assign-minor",
+            {"students": [self.student.pk], "minor": minor.pk, "reason": "Now"},
+        )
+        self.assertIn(
+            f"{self.student.user.get_full_name()} already has a minor from 5 January 2099",
+            str(refused.json()),
+        )
+
+    def test_sheets_from_other_programs(self):
+        def rolls(result):
+            self.assertEqual(result.status_code, 200, result.content)
+            return [(row["name"], row["registration"]) for row in result.json()["rows"]]
+
+        one = [("Example", "247")]
+        for file in (
+            "Name,Email,Roll No,,\nExample,x@example.invalid,247,,\n,,,,\n",
+            "name;Email; Roll  Number \n" + "Example;x@example.invalid;247\n",
+            "Name\tEmail\tRoll No.\rExample\tx@example.invalid\t247\r",
+            "Name,Email,Roll No.\r\nExample,x@example.invalid,247\r\n",
+        ):
+            with self.subTest(file):
+                self.assertEqual(rolls(self.post("student-groups/preview", self.group(file=file))), one)
+        for header in ("Name,Email", "Name,Email,Roll No,Roll Number", "Name,Email,,Roll No."):
+            with self.subTest(header):
+                refused = self.post("student-groups/preview", self.group(file=f"{header}\na,b,c,d\n"))
+                self.assertIn("“Roll No.”", str(refused.json()))
+
+        def stored(value, form="General"):
+            """The number as other programs write it into the file, which openpyxl never does."""
+
+            def change(sheet):
+                sheet["C2"] = 111
+                sheet["C2"].number_format = form
+
+            return self.excel(change, {"<v>111</v>": f"<v>{value}</v>"})
+
+        self.assertEqual(rolls(stored("2024001.0"))[0][1], "2024001")
+        self.assertEqual(rolls(stored("2.02400100001E+12"))[0][1], "2024001000010")
+        self.assertEqual(rolls(stored("247.0", "000000"))[0][1], "000247")
+        self.assertIn("Row 2 has a date", str(stored("45000", "yyyy-mm-dd").json()))
+
+    def test_a_damaged_workbook_is_refused_in_words(self):
+        whole = self.workbook(lambda sheet: None)
+        for at in range(0, len(whole), 97):
+            for file in (whole[:at], whole[:at] + b"\xff\x00\x13" + whole[at + 3 :]):
+                result = self.post(
+                    "student-groups/preview",
+                    self.group(file_type="xlsx", file=base64.b64encode(file).decode() or "AA=="),
+                )
+                self.assertIn(result.status_code, (200, 400), at)
 
     def test_colours_outside_the_table_are_looked_past_but_text_is_not(self):
         def colour(cell):

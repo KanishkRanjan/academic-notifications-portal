@@ -528,6 +528,19 @@ class YearDateTests(CorrectionData, TestCase):
         document.save()
         self.change(ends=last - DAY)
 
+    def test_a_planned_move_stays_inside_the_year(self):
+        starts = documents.at(self.period.ends - 5 * DAY, "00:00")
+        old = Membership.objects.get(student=self.people["a1"].student)
+        old.ends = starts
+        old.save()
+        move = Membership.objects.create(student=old.student, batch=self.b, starts=starts)
+        answer = self.change(status=400, ends=self.period.ends - 6 * DAY)
+        self.assertIn(f"Syn A1 is planned to join Year 2 · Batch {self.b.name}", answer)
+        self.change(ends=self.period.ends - 5 * DAY)
+        move.cancelled_at = timezone.now()
+        move.save()
+        self.change(ends=self.period.ends - 6 * DAY)
+
     def test_an_open_year_change_does_not_put_the_old_dates_back(self):
         later = AcademicPeriod.objects.create(
             name="Next year", starts=self.period.ends + DAY, ends=self.period.ends + 300 * DAY
@@ -622,6 +635,65 @@ class HolidayTests(CorrectionData, TestCase):
         self.save(setup, 403, name="Extra", starts="2027-03-01", ends="2027-03-01", tell=True)
         self.assertFalse(Holiday.objects.filter(name="Extra").exists())
         self.save(setup, name="Extra", starts="2027-03-01", ends="2027-03-01")
+
+    def test_the_announcement_follows_the_holiday(self):
+        first, moved = MONDAY + 7 * DAY, MONDAY + 8 * DAY
+        pk = self.save(name="Break", starts=str(first), ends=str(first), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        told = Revision.objects.get(item=item)
+        self.assertEqual([h["told"] for h in self.read(self.owner, "academic")["holidays"]], [True])
+        # Staff added a line of their own, which stays.
+        extra = publishing.new_version(
+            self.owner,
+            {"title": told.title, "body": f"{told.body}\n\nThe library is open.", "summary": told.summary},
+            item,
+        )
+        publishing.transition(self.owner, extra, "publish")
+        self.save(holiday=pk, name="Break", starts=str(first), ends=str(first))
+        self.assertEqual(item.revisions.count(), 2)  # Nothing changed, so nobody hears about it.
+        self.save(holiday=pk, name="Spring break", starts=str(moved), ends=str(moved))
+        post = self.read(None, f"public/posts/{item.pk}")
+        line = "There are no classes on Tuesday 9 February 2027."
+        self.assertEqual(
+            (post["title"], post["body"]), ("Holiday: Spring break", f"{line}\n\nThe library is open.")
+        )
+        current = publishing.operative(item)
+        self.assertEqual(current.summary, f"The dates changed. {line}")
+        self.assertEqual(
+            set(current.recipients.values_list("user", flat=True)),
+            set(told.recipients.values_list("user", flat=True)),
+        )
+        # Whoever may not publish it cannot leave the announcement behind with the wrong days.
+        setup = self.staff("setup", ["academic.manage"])
+        self.save(setup, 403, holiday=pk, name="Other")
+        self.send(setup, "academic/holiday-remove", {"holiday": pk}, 403)
+        self.send(self.owner, "academic/holiday-remove", {"holiday": pk})
+        self.assertEqual(self.client_for().get(f"/api/public/posts/{item.pk}").status_code, 404)
+        # Two people pressed Remove: the second changes nothing.
+        with patch(
+            "rest_framework.serializers.PrimaryKeyRelatedField.to_internal_value", return_value=Holiday(pk=pk)
+        ):
+            self.send(self.owner, "academic/holiday-remove", {"holiday": pk})
+            self.save(status=400, holiday=pk)
+        self.assertEqual(Audit.objects.filter(action="academic.holiday.remove").count(), 1)
+
+    def test_a_holiday_that_is_over_is_not_announced(self):
+        past = documents.today() - 3 * DAY
+        self.assertIn(
+            "is over", json.dumps(self.save(status=400, starts=str(past), ends=str(past), tell=True))
+        )
+        ahead = documents.today() + 3 * DAY
+        pk = self.save(starts=str(ahead), ends=str(ahead), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        with patch("portal.academic.today", return_value=ahead + DAY):
+            self.save(holiday=pk, name="Festival", starts=str(ahead), ends=str(ahead))
+        item.refresh_from_db()
+        self.assertEqual((item.revisions.count(), item.withdrawn), (1, False))
+        self.save(holiday=pk, starts=str(past), ends=str(past))
+        item.refresh_from_db()
+        self.assertEqual((item.revisions.count(), item.withdrawn), (1, True))
+        # The announcement is down already, so the holiday can go without it.
+        self.send(self.staff("setup", ["academic.manage"]), "academic/holiday-remove", {"holiday": pk})
 
     def test_wrong_holidays_and_people_without_permission_are_refused(self):
         self.save(status=400, ends=str(MONDAY))
