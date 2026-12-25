@@ -4,7 +4,7 @@ import datetime
 from itertools import islice
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Max, Prefetch
+from django.db.models import Exists, Max, OuterRef, Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
@@ -69,7 +69,12 @@ def summary(document):
         "created": document.created.isoformat(),
         "published_at": document.published_at.isoformat() if document.published_at else None,
         "replaces": str(document.replaces_id) if document.replaces_id else None,
-        "replaced": document.kind == "seating" and document.replacements.filter(status="published").exists(),
+        "replaced": document.kind == "seating"
+        and (
+            document.is_replaced
+            if hasattr(document, "is_replaced")
+            else document.replacements.filter(status="published").exists()
+        ),
     }
 
 
@@ -135,6 +140,21 @@ def timetable_list(user):
         Prefetch("coverages", queryset=TimetableCoverage.objects.select_related("batch__year"))
     )
     return [timetable_summary(d, rights, live) for d in [*drafts, *published]]
+
+
+def seating_list():
+    """Every published plan, and the newest of the others."""
+    plans = DocumentImport.objects.filter(kind="seating")
+    newest = plans.exclude(status="published").order_by("-created").values_list("pk", flat=True)[:200]
+    newer = DocumentImport.objects.filter(replaces=OuterRef("pk"), status="published")
+    found = (
+        plans.filter(Q(status="published") | Q(pk__in=list(newest)))
+        .annotate(is_replaced=Exists(newer))
+        .select_related("author")
+        .defer("result", "edits", "excluded", "resolved", "context")
+        .order_by("-created")
+    )
+    return [summary(documents.refresh(d)) for d in found]
 
 
 def detail(document, user):
@@ -209,8 +229,7 @@ def handle(request, route, parts, method, data):
         if request.query_params.get("kind") == "timetable":
             return Response(timetable_list(user))
         require_global(user, "documents.import")
-        found = DocumentImport.objects.filter(kind="seating").select_related("author").order_by("-created")
-        return Response([summary(documents.refresh(d)) for d in found[:200]])
+        return Response(seating_list())
     if route == "documents" and method == "POST":
         replaces = data.get("replaces") or None
         document = documents.create(

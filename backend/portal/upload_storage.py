@@ -60,6 +60,10 @@ def put(upload, data):
         raise ValidationError("File storage is unavailable. Try again later.") from None
 
 
+class Unavailable(ValidationError):
+    """The storage did not answer. The file may well be there the next time."""
+
+
 def read(upload, limit):
     params = object_params(upload)
     try:
@@ -70,7 +74,10 @@ def read(upload, limit):
             return body.read(limit)
     except (BotoCoreError, ClientError) as error:
         logger.warning("S3 read failed for upload %s: %s", upload.pk, reason(error))
-        raise ValidationError("Stored file is unavailable. Contact support.") from None
+        response = getattr(error, "response", None) or {}
+        gone = response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404
+        kind = ValidationError if gone else Unavailable
+        raise kind("Stored file is unavailable. Contact support.") from None
 
 
 def delete(upload):

@@ -13,6 +13,7 @@ import datetime
 import hashlib
 import json
 import re
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -23,7 +24,7 @@ from django.db.models.functions import Upper
 from django.utils import timezone
 from django.utils.functional import cached_property
 
-from . import access, audiences, files, publishing
+from . import access, audiences, files, publishing, upload_storage
 from .dates import sensible
 from .document_import import PARSER_VERSION, apart, seating, timetable
 from .models import (
@@ -47,7 +48,7 @@ from .models import (
 
 READING = 7301  # names the database lock of the one document that is being read
 SEAT_FIELDS = ("roll", "name", "room", "position")
-ROW_LIMITS = {"subject": 120, "kind": 20}
+ROW_LIMITS = {"subject": 120, "kind": 20, "room": 40}
 SESSION_FIELDS = ("day", "start", "end", "subject", "kind", "rooms", "groups")
 TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -177,16 +178,7 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
     if any(s not in {"pdf", "xlsx"} for s in suffixes) or len(set(suffixes)) != len(suffixes):
         raise ValidationError("Upload at most one PDF and one .xlsx file of the same document.")
     if replaces is not None:
-        if replaces.kind != kind or replaces.status != "published":
-            raise ValidationError("A new version can only replace a published document of the same type.")
-        # A file that could not be read is no version, so another try may follow it.
-        newer = replaces.replacements.exclude(status__in=["discarded", "failed"])
-        if newer.filter(status="published").exists():
-            raise ValidationError("That document already has a newer version. Replace the newest one.")
-        if newer.exists():
-            raise ValidationError(
-                "A new version of that document is already uploaded. Publish or discard it first."
-            )
+        _may_replace(replaces, kind)
     document = DocumentImport(kind=kind, title=title, author=actor, replaces=replaces)
     if details:
         _set_context(document, details)
@@ -196,6 +188,9 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
         for upload in uploads:
             stored.append(files.store(actor, upload))
         with transaction.atomic():
+            if replaces is not None:
+                # Somebody else may have uploaded a new version while the files were stored.
+                _may_replace(DocumentImport.objects.select_for_update().get(pk=replaces.pk), kind)
             document.save()
             DocumentFile.objects.bulk_create(DocumentFile(document=document, upload=file) for file in stored)
             access.audit(actor, "document.upload", document.pk, details={"kind": kind, "files": len(uploads)})
@@ -205,6 +200,19 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
         raise
     refresh(document)
     return document
+
+
+def _may_replace(replaces, kind):
+    if replaces.kind != kind or replaces.status != "published":
+        raise ValidationError("A new version can only replace a published document of the same type.")
+    # A file that could not be read is no version, so another try may follow it.
+    newer = replaces.replacements.exclude(status__in=["discarded", "failed"])
+    if newer.filter(status="published").exists():
+        raise ValidationError("That document already has a newer version. Replace the newest one.")
+    if newer.exists():
+        raise ValidationError(
+            "A new version of that document is already uploaded. Publish or discard it first."
+        )
 
 
 def _default_title(batches):
@@ -283,6 +291,8 @@ def refresh(document):
             return locked
         try:
             result = read_files(locked, uploads)
+        except upload_storage.Unavailable:
+            return document  # the next look tries again
         except ValidationError as error:
             return _fail(document, " ".join(error.messages)[:300])
         locked.result = result
@@ -590,9 +600,16 @@ MUST_FIX = {
         "bad_time",
         "class_gone",
     ),
-    "seating": ("missing_date", "missing_starts", "missing_ends", "bad_times", "duplicate_roll"),
+    "seating": (
+        "missing_date",
+        "missing_starts",
+        "missing_ends",
+        "bad_times",
+        "duplicate_roll",
+        "too_long",
+    ),
 }
-RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash", "colour_mismatch"}
+RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash"}
 
 
 def review(document, rights=None):
@@ -612,7 +629,7 @@ def review(document, rights=None):
     active = [r for r in current if not r["excluded"]]
     mapping = None
     if document.kind == "seating":
-        issues += seating_checks(document, active)
+        issues += seating_checks(document, current, active)
     else:
         mapping = resolve_labels(document)
         issues += timetable_checks(document, active, mapping, rights)
@@ -655,7 +672,32 @@ def review(document, rights=None):
     return state
 
 
-def seating_checks(document, active):
+def _count(number, one, many):
+    return f"{number} {one if number == 1 else many}"
+
+
+def _name_words(name):
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return normal(plain).split()
+
+
+def same_name(one, two):
+    """Whether two ways to write a name can be one person: words left out, moved or only initials."""
+    one, two = sorted((_name_words(one), _name_words(two)), key=len)
+    if not one or "".join(one) == "".join(two):
+        return True
+    left = list(two)
+    for word in sorted(one, key=len, reverse=True):
+        match = next((w for w in left if w == word), None) or next(
+            (w for w in left if min(len(w), len(word)) == 1 and w[0] == word[0]), None
+        )
+        if match is None:
+            return False
+        left.remove(match)
+    return True
+
+
+def seating_checks(document, current, active):
     found = []
     pattern = seating.roll_pattern()
     by_roll, by_place = {}, {}
@@ -664,6 +706,17 @@ def seating_checks(document, active):
             found.append(
                 issue("bad_roll", "blocking", f"“{row['roll']}” is not a complete roll number.", row["key"])
             )
+        for field, limit in (("room", 40), ("position", 200)):
+            if len(row[field]) > limit:
+                found.append(
+                    issue(
+                        f"too_long_{field}",
+                        "blocking",
+                        f"The {field} of {row['roll']} is longer than {limit} characters. Shorten it here, or "
+                        "take long notes out of the sheet and upload it again.",
+                        row["key"],
+                    )
+                )
         by_roll.setdefault(row["roll"].upper(), []).append(row)
         by_place.setdefault((normal(row["room"]), normal(row["position"])), []).append(row)
     for roll, group in by_roll.items():
@@ -686,50 +739,45 @@ def seating_checks(document, active):
                         "blocking",
                         f"Room {row['room']} · {row['position']} is given to {len(group)} students.",
                         row["key"],
+                        _digest(r["roll"].upper() for r in group),
                     )
                 )
     students = {
         s.registration.upper(): s
         for s in Student.objects.annotate(roll=Upper("registration"))
-        .filter(roll__in=list(by_roll))
+        .filter(roll__in={r["roll"].upper() for r in current})
         .select_related("user")
     }
-    unknown, inactive = [], []
-    for row in active:
+    for row in current:
         student = students.get(row["roll"].upper())
-        row["student"] = None
-        if student is None:
-            unknown.append(row)
-            continue
-        row["student"] = {
+        row["student"] = student and {
             "id": student.pk,
             "name": student.user.get_full_name() or student.user.username,
             "active": student.user.is_active,
         }
-        if not student.user.is_active:
+    unknown, inactive = [], []
+    for row in active:
+        if row["student"] is None:
+            unknown.append(row)
+            continue
+        if not row["student"]["active"]:
             inactive.append(row)
-        if row["name"]:
-            # A name in another script than the roster's cannot be compared.
-            written, roster = (
-                {word for word in normal(name).split() if word.isascii()}
-                for name in (row["name"], row["student"]["name"])
-            )
-            if written and roster and not written & roster:
-                found.append(
-                    issue(
-                        "name_differs",
-                        "warning",
-                        f"{row['roll']} is written as “{row['name']}” but the roster says “{row['student']['name']}”.",
-                        row["key"],
-                    )
+        if not same_name(row["name"], row["student"]["name"]):
+            found.append(
+                issue(
+                    "name_differs",
+                    "warning",
+                    f"{row['roll']} is written as “{row['name']}” but the roster says “{row['student']['name']}”.",
+                    row["key"],
                 )
+            )
     if unknown:
         found.append(
             issue(
                 "not_in_portal",
                 "warning",
-                f"{len(unknown)} roll numbers are not in the portal and will not be notified. Add them "
-                "through the roster import, then read the document again.",
+                f"{_count(len(unknown), 'roll number is', 'roll numbers are')} not in the portal and will not be "
+                "notified. Add missing students through the roster import, then open this plan again.",
                 about=_digest(r["roll"].upper() for r in unknown),
             )
         )
@@ -738,7 +786,8 @@ def seating_checks(document, active):
             issue(
                 "inactive",
                 "warning",
-                f"{len(inactive)} students have deactivated accounts and will not be notified.",
+                f"{_count(len(inactive), 'student has a deactivated account', 'students have deactivated accounts')} "
+                "and will not be notified.",
                 about=_digest(r["roll"].upper() for r in inactive),
             )
         )
@@ -751,8 +800,27 @@ def seating_checks(document, active):
     if context.get("starts") and context.get("ends") and context["starts"] >= context["ends"]:
         found.append(issue("bad_times", "blocking", "The exam must end after it starts."))
     elif document.status == "review" and (times := _exam_times(document)):
-        found += _time_checks(document, active, *times)
+        found += _place_checks(active, times[0]) + _time_checks(document, active, *times)
     return found
+
+
+def _place_checks(active, starts):
+    """Students in no batch now or at the exam. They may still sit it, so somebody has to say."""
+    rolls = {r["student"]["id"]: r["roll"].upper() for r in active if r["student"] and r["student"]["active"]}
+    placed = {**current_batches(rolls, timezone.now()), **current_batches(rolls, starts)}
+    without = sorted(roll for pk, roll in rolls.items() if pk not in placed)
+    if not without:
+        return []
+    named = ", ".join(without[:3]) + (f" and {len(without) - 3} more" if len(without) > 3 else "")
+    return [
+        issue(
+            "no_batch",
+            "warning",
+            f"{_count(len(without), 'student is', 'students are')} in no batch now, for example because they "
+            f"left or are on leave: {named}. Leave out whoever does not sit this exam. The others are told.",
+            about=_digest(without),
+        )
+    ]
 
 
 def _time_checks(document, active, starts, ends):
@@ -1074,6 +1142,8 @@ def edit_row(actor, document, key, values, reason=""):
         if key not in known:
             raise ValidationError("That row is not in this document.")
         changes = _row_values(document, values, partial=True)
+        if document.kind == "seating" and not changes:
+            raise ValidationError("Change at least one value.")
         before = {f: known[key].get(f) for f in changes}
         if "groups" in changes and not is_typed(document):
             changes["groups"] += _left_out_groups(document, key)
@@ -1329,18 +1399,7 @@ def plan(document, state=None):
     if document.kind == "timetable":
         return _timetable_plan(document, active, state["mapping"])
     seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
-    previous = {
-        pk: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
-        for pk, s in _seats_before(document).items()
-    }
-    times = _exam_times(document)
-    changed = [
-        sid
-        for sid, r in seats.items()
-        if not times
-        or previous.get(sid) != (r["room"], r["position"], times[0].timestamp(), times[1].timestamp())
-    ]
-    removed = [sid for sid in previous if sid not in seats]
+    changed, removed = _seat_changes(document, seats, _seats_before(document))
     return {
         "students": len(seats),
         "notify": len(changed) + len(removed),
@@ -1354,7 +1413,22 @@ def _seats_before(document):
     """The seats that students see until this version is published, by student."""
     if not document.replaces_id or document.replaces.status == "withdrawn":
         return {}
-    return {s.student_id: s for s in document.replaces.seats.all()}
+    return {s.student_id: s for s in document.replaces.seats.select_related("student__user")}
+
+
+def _seat_changes(document, seats, before):
+    """The students whose seat, time or exam name is new, and those who lose their seat."""
+    times = _exam_times(document)
+    renamed = bool(before) and document.title != document.replaces.title
+    changed = {
+        sid
+        for sid, r in seats.items()
+        if renamed
+        or not times
+        or (old := before.get(sid)) is None
+        or (old.room, old.position, old.starts, old.ends) != (r["room"], r["position"], *times)
+    }
+    return changed, {pk for pk, s in before.items() if pk not in seats and s.student.user.is_active}
 
 
 def _exam_times(document):
@@ -1560,6 +1634,18 @@ def _exam_audience(actor, student_ids, moment):
     return audiences.plan(actor, "exam", keys, "publish")
 
 
+def _require_unplaced(actor, student_ids, moment):
+    """A student in no batch belongs to nobody's batch, so only the whole college's publisher tells them."""
+    if set(student_ids) - set(current_batches(student_ids, moment)):
+        try:
+            audiences.plan(actor, "exam", ["college"], "publish")
+        except PermissionDenied as error:
+            raise PermissionDenied(
+                "This plan seats students who are in no batch now. Leave them out, or ask someone who may "
+                "publish exam notices to the whole college."
+            ) from error
+
+
 def _earlier(document):
     """The versions that this one follows, newest first."""
     found, previous = [], document.replaces_id
@@ -1591,19 +1677,16 @@ def _publish_seating(actor, document, active):
             starts=starts,
             ends=ends,
         )
-    notify = {
-        sid
-        for sid, row in seated.items()
-        if (p := previous.get(sid)) is None
-        or (p.room, p.position, p.starts, p.ends) != (row["room"], row["position"], starts, ends)
-    } | {sid for sid in previous if sid not in seated}
+    changed, removed = _seat_changes(document, seated, previous)
+    notify, now = changed | removed, timezone.now()
+    # Whoever had a seat before counts too, also when nobody is told.
+    if people := set(seated) | set(previous):
+        _exam_audience(actor, people, now)
+    _require_unplaced(actor, seated, now)
     if not notify:
         return
     users = dict(Student.objects.filter(pk__in=notify).values_list("pk", "user_id"))
-    now = timezone.now()
     batches = current_batches(notify, now)
-    # Moved or removed students are notified too, so their batches need the same permission.
-    _exam_audience(actor, set(seated) | notify, now)
     filed = _exam_audience(actor, seated, now)
     item = None
     if document.replaces_id:
@@ -1635,6 +1718,11 @@ def _publish_seating(actor, document, active):
     )
     publishing.transition(actor, revision, "publish", targets={users[s]: batches.get(s) for s in notify})
     document.revisions.add(revision)
+    if changed == set(seated):
+        # Everybody has the new notice, so one for other batches would only repeat what is outdated.
+        ContentItem.objects.filter(revisions__documents__in=_earlier(document)).exclude(
+            pk=revision.item_id
+        ).update(withdrawn=True)
 
 
 def _publish_timetable(actor, document, active, mapping, rights):

@@ -552,6 +552,8 @@ def put_back(actor, item):
     current = operative(item)
     if current and current.documents.filter(status="withdrawn").exists():
         raise ValidationError("The seating plan of this notice is taken down. Upload the plan again instead.")
+    if current and current.documents.filter(kind="seating", replacements__status="published").exists():
+        raise ValidationError("A newer version of this seating plan has a notice of its own.")
     item.withdrawn = False
     item.save(update_fields=["withdrawn"])
     audit(actor, "post.put_back", item.pk)
