@@ -1,10 +1,11 @@
 """Email through Amazon SES, against botocore's own description of the service. Nothing is sent."""
 
+import socket
 from email import message_from_bytes, policy
 from unittest.mock import patch
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 from botocore.stub import ANY, Stubber
 from django.core.mail import send_mail
 from django.core.management import call_command
@@ -126,6 +127,69 @@ class SesDeliveryTests(ReportData, TestCase):
         with using(Fake(0, "MessageRejected")), self.assertLogs("portal.ses_mail"):
             call_command("deliver_notifications", verbosity=0)
         self.assertEqual(set(self.states()), {("retry", 1)})
+
+    def test_a_service_that_cannot_be_reached_uses_up_no_tries(self):
+        self.publish()
+        people, where = Outbox.objects.count(), {"endpoint_url": "https://ses.invalid"}
+        for error in (EndpointConnectionError(**where), ConnectTimeoutError(**where)):
+            service = Fake()
+            with (
+                self.subTest(type(error).__name__),
+                using(service),
+                patch.object(service, "send_email", side_effect=error) as asked,
+                self.assertLogs("portal.ses_mail"),
+            ):
+                call_command("deliver_notifications", verbosity=0)
+                self.assertEqual(asked.call_count, 1)
+                self.assertEqual(self.states(), [("queued", 0)] * people)
+
+    def test_after_a_lost_answer_only_that_email_uses_a_try(self):
+        """SES may have taken it, so it must not be sent again without end."""
+        self.publish()
+        people = Outbox.objects.count()
+        lost = ReadTimeoutError(endpoint_url="https://ses.invalid")
+        broken = ClientError(
+            {"Error": {"Code": "InternalFailure"}, "ResponseMetadata": {"HTTPStatusCode": 500}}, "SendEmail"
+        )
+        for tries, error in enumerate((lost, broken), 1):
+            service = Fake()
+            with (
+                using(service),
+                patch.object(service, "send_email", side_effect=error),
+                self.assertLogs("portal.ses_mail"),
+            ):
+                call_command("deliver_notifications", verbosity=0)
+            self.assertEqual(self.states(), [("queued", 0)] * (people - tries) + [("retry", 1)] * tries)
+
+    def test_another_mail_server_that_is_down_uses_up_no_tries_either(self):
+        self.publish()
+        people = Outbox.objects.count()
+        student = self.people["a1"]
+        student.email = "a1@adypu.edu.in"
+        student.save()
+        AccountMail.objects.create(user=student, purpose="welcome", credential_stamp="")
+        commands = "portal.management.commands."
+        for error, tries in ((ConnectionRefusedError(), 0), (socket.gaierror(), 0), (TimeoutError(), 1)):
+            with (
+                self.subTest(type(error).__name__),
+                patch(f"{commands}deliver_notifications.send_mail", side_effect=error),
+                patch(f"{commands}deliver_account_mail.send_mail", side_effect=error),
+            ):
+                call_command("deliver_notifications", verbosity=0)
+                call_command("deliver_account_mail", verbosity=0)
+                self.assertEqual(self.states(), [("queued", 0)] * (people - tries) + [("retry", 1)] * tries)
+                self.assertEqual(AccountMail.objects.get().attempts, tries)
+
+    def test_the_rate_is_asked_again_after_it_could_not_be_read(self):
+        service = Fake()
+        with using(service), patch.object(ses_mail.time, "sleep"):
+            with (
+                patch.object(service, "get_account", side_effect=EndpointConnectionError(endpoint_url="x")),
+                self.assertLogs("portal.ses_mail"),
+            ):
+                send_mail("Hello", "Body", None, ["a1@example.invalid"])
+            send_mail("Hello", "Body", None, ["a1@example.invalid"])
+            self.assertEqual(ses_mail.rate("ap-southeast-2"), 1000)
 
     def test_account_mail_waits_too(self):
         student = self.people["a1"]

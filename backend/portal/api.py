@@ -858,12 +858,18 @@ def handle(request, route):
             raise ValidationError(f"{cat.name} is always sent to your inbox and email.")
         if data["email"] and not data["inbox"]:
             raise ValidationError("Choose the inbox and email, the inbox only, or neither.")
-        Preference.objects.update_or_create(
-            user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
-        )
+        with transaction.atomic():
+            access.lock_portal()
+            Preference.objects.update_or_create(
+                user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
+            )
+            publishing.follow_choices(request.user)
         return Response({"ok": True})
     if route == "phones" and method == "POST":
-        phones.register(request.user, data)
+        with transaction.atomic():
+            access.lock_portal()
+            phones.register(request.user, data)
+            publishing.follow_choices(request.user)
         return Response({"ok": True})
     if route == "phones/check" and method == "POST":
         return Response({"on": phones.check(request.user, data)})

@@ -83,7 +83,7 @@ SES uses the same AWS sign-in as the file storage, so there is no mail password.
 
 A new SES account is in the sandbox: 200 emails in 24 hours, one a second, and only to confirmed addresses. That cannot serve a college. An operator asks for production access in the SES console, after confirming the domain, and AWS decides on the limits. Count one email for each student, post and reminder: 1,000 students and three posts a day are 3,000 emails.
 
-`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
+`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. The same happens when SES cannot be reached. When SES took the request but its answer was lost, it may have sent the email, so that one email counts as a try and the others wait. Other mail servers are treated the same way. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
 
 Try it with `./scripts/manage sendtestemail name@college.example`.
 
@@ -97,7 +97,7 @@ Notifications go through the push service of each phone's browser: Google, Apple
 
 Put the printed `PUSH_PRIVATE_KEY` line in the private `.env`, and set `PUSH_CONTACT` to a `mailto:` or `https:` address where those services can reach the operator. Both are needed; without them the feature is off. Keep the key: after a change every phone has to be turned on again. The portal must be served over HTTPS, and the server must be able to reach `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`. No other address is accepted or called, and redirects are not followed.
 
-`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
+`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. One that cannot be reached is tried again until it can, and is asked only once in a run. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
 
 ## Account invitations and recovery
 

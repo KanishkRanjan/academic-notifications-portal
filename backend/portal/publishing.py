@@ -775,6 +775,30 @@ def send_out(revision, targets):
     phones.queue(recipients, "publication")
 
 
+def follow_choices(user):
+    """Give the posts planned for later what this person chose since those were published.
+
+    A post that has started stays as it was sent. The delivery command leaves out what they turned off.
+    """
+    waiting = Recipient.objects.filter(
+        user=user, revision__state="published", revision__effective_at__gt=timezone.now()
+    ).select_related("revision__item__area")
+    chosen = {p.category_id: p for p in Preference.objects.filter(user=user)}
+    changed, emails = [], []
+    for recipient in waiting:
+        revision = recipient.revision
+        choice = chosen.get(revision.item.area.category_id)
+        if choice and not (revision.mandatory or revision.resolved_rule == "forced"):
+            if recipient.inbox != choice.inbox:
+                recipient.inbox = choice.inbox
+                changed.append(recipient)
+            if choice.email:
+                emails.append(Outbox(recipient=recipient))
+    Recipient.objects.bulk_update(changed, ["inbox"])
+    Outbox.objects.bulk_create(emails, ignore_conflicts=True)
+    phones.queue(list(waiting), "publication", again=True)
+
+
 SCAN_ALERT = "files.scan.alerts"
 
 
