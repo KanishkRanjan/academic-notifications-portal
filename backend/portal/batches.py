@@ -423,7 +423,9 @@ def check_removal(actor, batch):
     offerings = Offering.objects.filter(Q(batches=batch) | Q(labs__batch=batch)).distinct()
     return {
         "students": _staying(batch),
-        "posts": sum(model.objects.filter(match).count() for model in ADDRESSED),
+        # The notice of a meeting is not a post of its own.
+        "posts": sum(model.objects.filter(match).count() for model in ADDRESSED)
+        - ContentItem.objects.filter(match, kind="meeting").count(),
         "subjects": sorted(set(offerings.values_list("subject__code", flat=True))),
         "roles": Assignment.objects.filter(scope__batch=batch, revoked_at=None)
         .filter(Q(ends=None) | Q(ends__gt=timezone.now()))

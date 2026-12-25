@@ -13,7 +13,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { collegeMoment } from "../lib/documents";
+import { wholeMoment } from "../lib/documents";
 import {
   batchDirectorySchema,
   batchStudentsSchema,
@@ -806,15 +806,18 @@ function MoveDialog({
     (!keepsLab &&
       labs.length > 0 &&
       students.some((s) => s.year === null || s.year === batch?.year));
+  // An empty field means now, so a year that is only half typed must not be taken for one.
+  const from = wholeMoment(starts);
+  const undated = !!starts && !from;
   const choice = {
     students: students.map((student) => student.id),
     status,
     batch: batch?.id ?? null,
     lab: labId || null,
-    starts: starts && !planned ? collegeMoment(starts) : null,
+    starts: from,
     planned: !!planned,
   };
-  const ready = !studying || (!!batch && (!needsLab || !!labId));
+  const ready = !undated && (!studying || (!!batch && (!needsLab || !!labId)));
   const key = JSON.stringify(choice);
 
   useEffect(() => {
@@ -832,7 +835,11 @@ function MoveDialog({
   }, [key, ready]);
 
   const result = ready && check?.key === key ? check.result : null;
-  const text = ready && problem?.key === key ? problem.text : "";
+  const text = undated
+    ? "Choose a year from 2000 to 2099."
+    : ready && problem?.key === key
+      ? problem.text
+      : "";
   const serious = !!result?.needs_confirmation;
   const who =
     students.length === 1 ? students[0].name : people(students.length);

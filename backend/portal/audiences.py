@@ -548,9 +548,17 @@ class Plan:
 
 def plan(user, kind, keys, action="write"):
     """Validate an audience for this person and return its keys, label and home area."""
-    catalogue = Catalogue()
+    return plans(user, kind, [keys], action)[0]
+
+
+def plans(user, kind, audiences, action="write"):
+    """The same for several audiences at once, such as the calls of a divided meeting."""
+    catalogue, resolver = Catalogue(), access.Resolver(user)
+    return [_plan(catalogue, resolver, kind, keys, action) for keys in audiences]
+
+
+def _plan(catalogue, resolver, kind, keys, action):
     targets = parse(catalogue, kind, keys)
-    resolver = access.Resolver(user)
     areas = _areas(targets, kind)
     for t in targets:
         if not _allowed(resolver, kind, areas[t.scope.pk], action):

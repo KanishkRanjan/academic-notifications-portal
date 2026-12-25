@@ -389,8 +389,12 @@ class BatchManagementTests(TestCase):
                 "reason": "Merge",
             },
         )
+        # A meeting and its notice are one thing.
+        sent = {"audience_keys": [f"batch:{self.batch.pk}"], "area": Area.objects.first(), "title": "Talk"}
+        notice = ContentItem.objects.create(kind="meeting", **sent)
+        Meeting.objects.create(organizer=self.owner, starts=timezone.now(), notice=notice, **sent)
         affected = batches.check_removal(self.owner, self.batch)
-        self.assertEqual((affected["students"], affected["posts"], affected["subjects"]), (0, 1, ["ARCH"]))
+        self.assertEqual((affected["students"], affected["posts"], affected["subjects"]), (0, 2, ["ARCH"]))
         self.assertFalse(batches.remove(self.owner, self.batch, "Merged into B"))
         gone = self.batch.pk
         self.assertTrue(Membership.objects.filter(batch=gone).exists())

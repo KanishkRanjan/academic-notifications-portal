@@ -18,8 +18,13 @@ if (process.argv[2] !== "one") {
     );
   console.log(`Typed times are college time in ${zones.length} time zones.`);
 } else {
-  const { collegeClock, collegeMoment, dateTimeInput, typedMoment } =
-    await import("../lib/documents.ts");
+  const {
+    collegeClock,
+    collegeMoment,
+    dateTimeInput,
+    typedMoment,
+    wholeMoment,
+  } = await import("../lib/documents.ts");
   const five = "2026-12-30T11:30:00.000Z";
   assert.equal(collegeMoment("2026-12-30T17:00"), five);
   assert.equal(dateTimeInput(five), "2026-12-30T17:00");
@@ -51,4 +56,13 @@ if (process.argv[2] !== "one") {
   assert.deepEqual(offered(tree, ["batch:9", "batch:2"]), ["batch:2"]);
   assert.deepEqual(offered(tree, ["year:1", "batch:2"]), ["year:1", "batch:2"]);
   assert.deepEqual(offered(tree, ["batch:9"]), []);
+  // The page is drawn after every key, and a half typed year is no date yet.
+  for (const year of ["0002", "0020", "0202", "1999", "2100", "20277"]) {
+    assert.equal(wholeMoment(`${year}-12-30T17:00`), null);
+    assert.throws(() => collegeMoment(`${year}-12-30T17:00`), /Choose a year/);
+    assert.throws(() => typedMoment(`${year}-12-30T17:00`, five), /year/);
+  }
+  assert.equal(wholeMoment(""), null);
+  assert.equal(wholeMoment("2026-12-30T17:00"), five);
+  assert.equal(wholeMoment("2000-01-01T00:00"), "1999-12-31T18:30:00.000Z");
 }
