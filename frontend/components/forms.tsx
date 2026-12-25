@@ -433,7 +433,7 @@ export function FormBuilder({
       ) : (
         <div className="builder-grid">
           <aside className="panel toolbox">
-            <h3>Add a field</h3>
+            <h2>Add a field</h2>
             <p className="muted small">Choose a field to add to your form.</p>
             {Object.entries(fieldLabels).map(([key, label]) => {
               const Icon = fieldIcons[fieldType(key)];
@@ -457,7 +457,7 @@ export function FormBuilder({
             {fields.length === 0 ? (
               <div className="empty">
                 <ListChecks size={34} />
-                <h3>Your form starts here</h3>
+                <h2>Your form starts here</h2>
                 <p>Add a field from the panel to get started.</p>
               </div>
             ) : (
@@ -512,7 +512,7 @@ export function FormBuilder({
             )}
           </div>
           <aside className="panel properties">
-            <h3>Field properties</h3>
+            <h2>Field properties</h2>
             {field ? (
               <>
                 <label className="field">

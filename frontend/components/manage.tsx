@@ -89,6 +89,12 @@ export function Workspace({
   const areasFor = (kind: string) =>
     session.areas.filter((area) => contentAllowed(area, "write", kind));
   const availableKinds = kinds.filter((kind) => areasFor(kind).length > 0);
+  // Django lists timetables only for those who may write or publish them.
+  const mayTimetable = session.areas.some((area) =>
+    ["write", "publish"].some((action) =>
+      contentAllowed(area, action, "timetable"),
+    ),
+  );
   const [workspace, setWorkspace] = useState<z.infer<typeof workspaceSchema>>({
     drafts: [],
     published: [],
@@ -868,7 +874,9 @@ export function Workspace({
       {!open && (
         <SectionTabs
           label="Workspace categories"
-          items={[...workspaceTypes]}
+          items={workspaceTypes.filter(
+            ({ id }) => id !== "timetable" || id === category || mayTimetable,
+          )}
           selected={category}
           onSelect={(next) => {
             showWorkspace(next, publication);
@@ -885,6 +893,9 @@ export function Workspace({
               selected={publication}
               onSelect={(next) => showWorkspace(category, next)}
             >
+              <h2 className="visually-hidden">
+                {publicationTabs.find(({ id }) => id === publication)?.label}
+              </h2>
               {category !== "forms" && workspaceReady && (
                 <WorkspacePosts
                   posts={publication === "published" ? published : revisions}

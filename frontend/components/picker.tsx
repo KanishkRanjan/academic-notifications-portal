@@ -255,6 +255,8 @@ export function Picker({
         <div
           id={id + "-options"}
           className="picker-panel"
+          // Pressing words in the list moves the focus here, and not out of the picker, which closes it.
+          tabIndex={-1}
           role="group"
           aria-labelledby={id}
         >

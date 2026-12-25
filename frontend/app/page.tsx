@@ -249,8 +249,13 @@ export default function Portal() {
     menuButton.current?.focus();
     moreButton.current?.focus();
   }
+  // Only the newest reading counts. A late one could show what the person before had.
+  const asked = useRef(0);
   const refresh = useCallback(async () => {
+    const turn = ++asked.current;
+    const late = () => turn !== asked.current;
     const current = await loadSession();
+    if (late()) return;
     setSession(current);
     const signedIn = current.user && !current.user.must_change_password;
     const mine = signedIn
@@ -268,15 +273,18 @@ export default function Portal() {
       // Only the audience filter needs this, so updates still load without it.
       api("public/audiences", z.array(readingNodeSchema)).catch(() => []),
     ]);
+    if (late()) return;
     setPosts(currentPosts);
     setReadingTree(audienceTree);
     setNotices(currentNotices);
     setLoaded(true);
     if (mine) {
       const [i, f, p] = await mine.catch((e: unknown) => {
-        setPersonal((state) => (state === "ready" ? state : "failed"));
+        if (!late())
+          setPersonal((state) => (state === "ready" ? state : "failed"));
         throw e;
       });
+      if (late()) return;
       setInbox(i);
       setForms(f);
       setPolls(p);
@@ -1502,6 +1510,13 @@ function LoginDialog({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    // Back from Google shows this window again as it was left, still waiting.
+    const back = (event: PageTransitionEvent) =>
+      event.persisted && setBusy(false);
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
   return (
     <Dialog
       heading="login-heading"

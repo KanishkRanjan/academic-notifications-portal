@@ -255,6 +255,8 @@ export function UpdateFilters({
         ref={trigger}
         popoverTarget={id}
         aria-expanded={open}
+        // On a phone the word is hidden.
+        aria-label={count > 0 ? `Filters (${count})` : "Filters"}
       >
         <SlidersHorizontal size={16} aria-hidden="true" />
         <span className="filters-label">Filters</span>
