@@ -5,7 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 from portal import emails, phones, reminders
 from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
-from portal.access import class_card_batch_id, has_global
+from portal.access import class_card_batches, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message, told_newer
 from portal.ses_mail import Postponed
 
@@ -40,8 +40,7 @@ class Command(BaseCommand):
                     DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
                     continue
                 if revision.item.kind == "timetable":
-                    batch_id = revision.item.area.scope.batch_id
-                    if batch_id is None or batch_id != class_card_batch_id(row.recipient.user):
+                    if revision.item.area.scope.batch_id not in class_card_batches(row.recipient.user):
                         row.status = "skipped"
                         row.error = "Class card does not match the recipient’s current batch."
                         row.save(update_fields=["status", "error"])

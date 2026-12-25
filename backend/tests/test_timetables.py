@@ -278,6 +278,10 @@ class TypedTimetableTests(TestCase):
         cls.tutor = cls.staff("tutor", cls.gauss, "write", "publish")
         cls.drafter = cls.staff("drafter", cls.gauss, "write")
 
+    def setUp(self):
+        # The dates below are not over yet, whenever the tests run.
+        self.enterContext(patch("portal.documents.today", return_value=MONDAY))
+
     @classmethod
     def staff(cls, name, batch, *actions):
         user = User.objects.create_user(username=name, email=f"{name}@example.invalid")

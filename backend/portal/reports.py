@@ -1230,20 +1230,10 @@ def open_class_card(user, week):
         return
     batch = membership.batch_id
     shown = documents.Shown(start, start + datetime.timedelta(days=6), [batch]).all(batch)
-    notices = (
-        Recipient.objects.filter(
-            user=user,
-            batch=batch,
-            revision__documents__in={coverage.document_id for coverage in shown},
-            revision__state="published",
-            revision__effective_at__lte=timezone.now(),
-        )
-        .select_related("revision")
-        .order_by("revision__number")
-    )
     # A timetable that changes in the middle of the week can have a notice of its own.
-    for notice in {notice.revision.item_id: notice for notice in notices}.values():
-        post_requests.opened(user, notice.revision)
+    for coverage in shown:
+        if notice := documents.notice(coverage.document, batch):
+            post_requests.opened(user, notice)
 
 
 def read(request, parts):

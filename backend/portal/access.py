@@ -510,19 +510,19 @@ def content_allowed(user, action, area, kind):
     return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
 
 
-def class_card_batch_id(user):
+def class_card_batches(user):
+    """The batches whose timetable notices a student reads: their own, and the one they are planned
+    into for an academic year that has not begun."""
     if not user.is_authenticated or not user.is_active:
-        return None
+        return set()
     now = timezone.now()
-    return (
-        Membership.objects.filter(
-            student__user=user, starts__lte=now, cancelled_at=None, status__in=["active", "repeat"]
-        )
-        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
-        .order_by("-starts", "-pk")
-        .values_list("batch_id", flat=True)
-        .first()
-    )
+    placements = Membership.objects.filter(
+        student__user=user, cancelled_at=None, status__in=["active", "repeat"]
+    ).filter(Q(ends__isnull=True) | Q(ends__gt=now))
+    current = placements.filter(starts__lte=now).order_by("-starts", "-pk").values_list("batch_id", flat=True)
+    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    planned = placements.filter(starts__gt=now, batch__period__starts__gt=day)
+    return {*current[:1], *planned.values_list("batch_id", flat=True)}
 
 
 def is_staff(user):
@@ -535,11 +535,10 @@ def require_staff(user):
 
 
 def can_read_class_card(user, area):
-    """Staff read every published class card; a student reads only their current batch's."""
+    """Staff read every published class card; a student reads only their own batch's."""
     if is_staff(user):
         return True
-    batch_id = class_card_batch_id(user)
-    return batch_id is not None and area.scope.batch_id == batch_id
+    return area.scope.batch_id in class_card_batches(user)
 
 
 def require_content(user, action, area, kind):
