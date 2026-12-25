@@ -303,11 +303,19 @@ def explain(actor, target, area):
     }
 
 
-def audit_log(actor):
+AUDIT_PAGE = 200
+
+
+def audit_log(actor, before=None):
+    """One page of the activity log, newest first: the entries before this one, and whether older ones follow."""
     access.require_global(actor, "audit.read")
     from .models import Audit
 
-    return [
+    found = Audit.objects.select_related("actor").order_by("-pk")
+    if before is not None:
+        found = found.filter(pk__lt=before)
+    found = list(found[: AUDIT_PAGE + 1])
+    rows = [
         {
             "id": entry.pk,
             "actor": (entry.actor.get_full_name() or entry.actor.username) if entry.actor else "System",
@@ -317,5 +325,6 @@ def audit_log(actor):
             "details": entry.details,
             "at": entry.at.isoformat(),
         }
-        for entry in Audit.objects.select_related("actor").order_by("-pk")[:300]
+        for entry in found[:AUDIT_PAGE]
     ]
+    return {"rows": rows, "more": len(found) > AUDIT_PAGE}

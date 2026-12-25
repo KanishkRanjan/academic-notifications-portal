@@ -15,11 +15,12 @@ from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
-from . import academic, academic_api, access, audiences, documents, roster, year_change
+from . import academic, academic_api, access, audiences, documents, google_calendar, roster, year_change
 from .models import (
     Area,
     Assignment,
     Batch,
+    CalendarShare,
     ClassSession,
     ContentItem,
     Form,
@@ -118,6 +119,7 @@ def update(actor, data):
 
         audiences.relabel(batch, rename)
         _refresh_names(batch)
+        google_calendar.queue_names(batch)
         for entry in entries:
             if not year_change.matching_entry(draft.batches, entry["year"], name):
                 entry["name"] = name
@@ -300,6 +302,8 @@ def save_labs(actor, data):
     if renames or plan.removed:
         _refresh_names(batch)
     after = sorted(plan.names)
+    if after != before:
+        google_calendar.queue_labs(batch)
     if after != before or moved:
         access.audit(
             actor, "academic.batch.labs", batch.pk, "", {"before": before, "after": after, "moved": moved}
@@ -359,6 +363,8 @@ def _delete_unused_lab(lab):
         lab.membership_set.exists()
         or Offering.objects.filter(labs=lab).exists()
         or ClassSession.objects.filter(lab_groups=lab).exists()
+        # Its class calendar at Google still has to be emptied and closed.
+        or CalendarShare.objects.filter(lab_group=lab).exists()
         or _addressed([f"lab:{lab.pk}"])
     ):
         return False

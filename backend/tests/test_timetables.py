@@ -15,6 +15,7 @@ from django.utils import timezone
 from document_samples import timetable_sheet
 from portal import academic, documents, emails, publishing
 from portal.models import (
+    AcademicPeriod,
     AccountSecurity,
     Assignment,
     Audit,
@@ -536,6 +537,68 @@ class TypedTimetableTests(TestCase):
             with self.subTest(batch.name):
                 notice = ContentItem.objects.get(kind="timetable", area__scope__batch=batch)
                 self.assertIn(start, publishing.operative(notice).body)
+
+    def test_a_copy_says_when_a_newer_timetable_came_out_and_would_be_undone(self):
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 4)))
+        term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")
+        whole = [{"batch_id": b.pk, "lab_id": None} for b in (self.gauss, self.noether)]
+        self.type(self.publisher, term, "Shared", groups=whole)
+        self.publish(self.publisher, term)
+        copy = self.call(self.publisher, "post", f"documents/{term['id']}/copy")
+        early = self.call(self.owner, "post", f"documents/{term['id']}/copy")
+        self.assertNotIn("newer_timetable", {i["code"] for i in copy["issues"]})
+        # Somebody with one batch changes it while the copy of both is still open.
+        newer = self.ready(self.tutor, [self.gauss], "Newer", "2026-11-09", "2026-12-20")
+        self.publish(self.tutor, newer)
+        found = self.call(self.publisher, "get", f"documents/{copy['id']}")
+        issue = next(i for i in found["issues"] if i["code"] == "newer_timetable")
+        self.assertEqual((issue["level"], issue["row"]), ("warning", None))
+        self.assertIn(newer["title"], issue["message"])
+        self.assertIn("Gauss", issue["message"])
+        self.assertNotIn("Noether", issue["message"].split("takes its classes")[1])
+        self.publish(self.publisher, copy, 400)
+        self.assertEqual(self.seen(self.student, "2026-11-09"), ["Newer"])
+        answer = {"issue": issue["id"], "reason": "The older plan counts again"}
+        self.call(self.publisher, "post", f"documents/{copy['id']}/resolve", answer)
+        self.publish(self.publisher, copy)
+        self.assertEqual(self.seen(self.student, "2026-11-09"), ["Shared"])
+        # A copy of the newest one has nothing to undo; the other old copy now has.
+        again = self.call(self.publisher, "post", f"documents/{copy['id']}/copy")
+        self.assertNotIn("newer_timetable", {i["code"] for i in again["issues"]})
+        early = self.call(self.owner, "get", f"documents/{early['id']}")
+        self.assertIn("newer_timetable", {i["code"] for i in early["issues"]})
+
+    def test_two_people_changing_different_batches_do_not_stop_each_other(self):
+        self.enterContext(patch("portal.documents.today", return_value=datetime.date(2026, 11, 4)))
+        term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")
+        whole = [{"batch_id": b.pk, "lab_id": None} for b in (self.gauss, self.noether)]
+        self.type(self.publisher, term, "Shared", groups=whole)
+        self.publish(self.publisher, term)
+        own = self.call(self.tutor, "post", f"documents/{term['id']}/copy")  # Gauss alone
+        other = self.ready(self.publisher, [self.noether], "Rings", "2026-11-09", "2026-12-20")
+        self.publish(self.publisher, other)
+        own = self.call(self.tutor, "get", f"documents/{own['id']}")
+        self.assertNotIn("newer_timetable", {i["code"] for i in own["issues"]})
+
+    def test_next_years_batches_can_get_their_timetable_early(self):
+        self.assertIsNone(self.call(self.tutor, "get", "timetables")["next"])
+        starts = self.period.ends + datetime.timedelta(days=1)
+        coming = AcademicPeriod.objects.create(
+            name="Synthetic next year", starts=starts, ends=starts + datetime.timedelta(days=300)
+        )
+        self.assertIsNone(self.call(self.tutor, "get", "timetables")["next"])  # no batches yet
+        batch = Batch.objects.create(name="Euler", year=self.gauss.year, period=coming)
+        academic.batch_areas(batch)
+        found = self.call(self.publisher, "get", "timetables")
+        self.assertNotIn("Euler", [b["name"] for b in found["batches"]])
+        self.assertEqual(found["next"]["period"]["starts"], str(starts))
+        self.assertEqual([(b["id"], b["can_write"]) for b in found["next"]["batches"]], [(batch.pk, True)])
+        self.assertFalse(self.call(self.tutor, "get", "timetables")["next"]["batches"][0]["can_write"])
+        dates = str(starts), str(coming.ends)
+        early = self.draft(self.publisher, [batch], *dates)
+        self.type(self.publisher, early, "Early", groups=[{"batch_id": batch.pk, "lab_id": None}])
+        self.publish(self.publisher, early)
+        self.draft(self.publisher, [batch, self.gauss], *dates, status=400)  # one year at a time
 
     def test_classes_of_a_removed_lab_are_named_and_come_along_in_a_copy(self):
         term = self.draft(self.publisher, [self.gauss, self.noether], "2026-11-02", "2027-06-30")

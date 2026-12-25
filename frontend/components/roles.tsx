@@ -1420,21 +1420,34 @@ const ACTION_LABELS: Record<string, string> = {
 
 function ActivityTab({ data }: { data: RolesData }) {
   const { label } = useCatalogue(data.catalogue);
-  const [rows, setRows] = useState<z.infer<typeof auditSchema> | null>(null);
+  const [log, setLog] = useState<z.infer<typeof auditSchema> | null>(null);
   const [error, setError] = useState("");
-  const load = useCallback(async () => {
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async (before?: number) => {
+    setBusy(true);
     try {
-      setRows(await api("audit", auditSchema));
+      const page = await api(
+        before ? `audit?before=${before}` : "audit",
+        auditSchema,
+      );
+      setLog((shown) => ({
+        rows: before ? [...(shown?.rows ?? []), ...page.rows] : page.rows,
+        more: page.more,
+      }));
       setError("");
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      setBusy(false);
     }
   }, []);
   useEffect(() => {
     void load();
   }, [load]);
-  if (error) return <LoadError message={error} retry={load} />;
-  if (!rows) return <p className="muted">Loading activity…</p>;
+  if (error && !log)
+    return <LoadError message={error} retry={() => void load()} />;
+  if (!log) return <p className="muted">Loading activity…</p>;
+  const { rows, more } = log;
 
   function summary(details: Record<string, unknown>) {
     const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -1459,40 +1472,57 @@ function ActivityTab({ data }: { data: RolesData }) {
   }
 
   return (
-    <div
-      className="table-wrap"
-      role="region"
-      aria-label="Activity log"
-      tabIndex={0}
-    >
-      <table className="assignment-table activity-table stacked-table">
-        <thead>
-          <tr>
-            <th>When</th>
-            <th>Who</th>
-            <th>What</th>
-            <th>Reason</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <td className="nowrap">{moment(row.at)}</td>
-              <td data-label="Who">{row.actor}</td>
-              <td data-label="What">
-                <div>
-                  {ACTION_LABELS[row.action] ??
-                    capital(row.action.replaceAll(".", " "))}
-                </div>
-                <div className="muted small">{summary(row.details)}</div>
-              </td>
-              <td data-label="Reason" className="small">
-                {row.reason}
-              </td>
+    <>
+      <div
+        className="table-wrap"
+        role="region"
+        aria-label="Activity log"
+        tabIndex={0}
+      >
+        <table className="assignment-table activity-table stacked-table">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Who</th>
+              <th>What</th>
+              <th>Reason</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td className="nowrap">{moment(row.at)}</td>
+                <td data-label="Who">{row.actor}</td>
+                <td data-label="What">
+                  <div>
+                    {ACTION_LABELS[row.action] ??
+                      capital(row.action.replaceAll(".", " "))}
+                  </div>
+                  <div className="muted small">{summary(row.details)}</div>
+                </td>
+                <td data-label="Reason" className="small">
+                  {row.reason}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
+      {more && (
+        <button
+          type="button"
+          className="button report-more"
+          disabled={busy}
+          onClick={() => void load(rows[rows.length - 1].id)}
+        >
+          {busy ? "Loading…" : "Show older activity"}
+        </button>
+      )}
+    </>
   );
 }

@@ -1046,6 +1046,7 @@ def handle(request, route):
                         )
                     if version.deadline <= timezone.now():
                         raise ValidationError("Choose a future deadline.")
+                    audiences.check_current(version.form.audience_keys)
                     version.audience.set(audiences.recipients(version.form.audience_keys).keys())
                     version.published = True
                     version.save()
@@ -1220,7 +1221,10 @@ def handle(request, route):
             )
         )
     if route == "audit" and method == "GET":
-        return Response(management_views.audit_log(request.user))
+        before = request.query_params.get("before")
+        if before is not None and not (before.isascii() and before.isdigit() and len(before) < 19):
+            raise ValidationError("Expected an integer ID.")
+        return Response(management_views.audit_log(request.user, before and int(before)))
     if parts[0] == "export" and method == "GET":
         return reports.download(request, parts[1:])
     if route == "google/status" and method == "GET":

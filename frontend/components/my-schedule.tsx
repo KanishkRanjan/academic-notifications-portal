@@ -94,10 +94,13 @@ const WEEKS = ["Last week", "This week", "Next week"];
 /** The signed-in student's classes and exams for a week, from published documents. */
 export function MySchedule() {
   const [week, setWeek] = useState(1);
-  const [shown, setShown] = useState<{ monday: string; data: Schedule }>();
+  const [loaded, setLoaded] = useState<{ monday: string; data: Schedule }>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const monday = addDays(mondayOf(collegeToday()), (week - 1) * 7);
+  // Never another week's classes under this week's name.
+  const shown = loaded?.monday === monday ? loaded : undefined;
   const entries = useMemo(
     () => (shown ? weekEntries(shown.data) : []),
     [shown],
@@ -108,12 +111,11 @@ export function MySchedule() {
   }, []);
   useEffect(() => {
     let active = true;
-    const monday = addDays(mondayOf(collegeToday()), (week - 1) * 7);
     setError("");
     api(`my-schedule?week=${monday}`, scheduleSchema).then(
       (data) => {
         if (!active) return;
-        setShown({ monday, data });
+        setLoaded({ monday, data });
         // Seeing the week counts as opening its timetable post. Reading still works if this fails.
         void api("my-schedule/open", okSchema, { week: monday }).catch(
           () => {},
@@ -126,7 +128,7 @@ export function MySchedule() {
     return () => {
       active = false;
     };
-  }, [week, attempt]);
+  }, [monday, attempt]);
   const holidays = shown?.data.classes.holidays ?? [];
   const missing =
     shown && !shown.data.classes.covered

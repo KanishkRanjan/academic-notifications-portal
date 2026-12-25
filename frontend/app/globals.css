@@ -1529,6 +1529,10 @@ main {
 .question-choices[aria-invalid="true"] label {
   border-color: var(--error-700);
 }
+.question-clear {
+  min-height: 40px;
+  margin-top: 4px;
+}
 .question-missing {
   margin: 8px 0 0;
   color: var(--error-700);

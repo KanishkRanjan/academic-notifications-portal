@@ -17,7 +17,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import academic, academic_api, access, roster
+from . import academic, academic_api, access, google_calendar, roster
 from .models import (
     AcademicPeriod,
     Batch,
@@ -538,6 +538,7 @@ def _create_year(actor, draft):
         for name in entry["labs"]:
             lab = have.get(name.strip().casefold()) or LabGroup.objects.create(batch=batch, name=name)
             labs[entry["key"], name] = lab
+        google_calendar.queue_labs(batch)
     taught = set(
         Offering.objects.filter(period=period).values_list("subject_id", flat=True)
     )  # A subject staff already added for next year is left as they set it up.

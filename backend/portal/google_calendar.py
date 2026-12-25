@@ -21,11 +21,11 @@ from urllib.parse import quote
 import httpx
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from . import documents
-from .models import CalendarEvent, CalendarShare, LabGroup, Membership, Seat
+from .models import CalendarEvent, CalendarShare, LabGroup, Membership, Seat, TimetableCoverage
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +186,25 @@ def queue_members():
             due.append(share)
     CalendarShare.objects.bulk_update(due, ["status", "attempts", "next_attempt"])
     return len(due)
+
+
+def queue_labs(batch):
+    """After lab groups were added, removed or renamed: calendars for the new ones, and the names as they are now."""
+    if not configured():
+        return 0
+    last = TimetableCoverage.objects.filter(batch=batch, document__status="published").aggregate(
+        last=Max("ends")
+    )["last"]
+    queue_names(batch)
+    return _queue_dates([batch.pk], documents.today(), last) if last else 0
+
+
+def queue_names(batch):
+    """Bring the names of a batch's class calendars up to date."""
+    if configured():
+        CalendarShare.objects.filter(lab_group__batch=batch).exclude(calendar_id="").update(
+            status="queued", attempts=0, next_attempt=timezone.now(), error=""
+        )
 
 
 def _class_key(lab_id, session):
@@ -383,15 +402,16 @@ def members(**only):
 
 
 def sync_share(share):
-    owner = settings.GOOGLE_CALENDAR_OWNER
-    if not share.calendar_id:
-        group = share.lab_group
+    owner, group = settings.GOOGLE_CALENDAR_OWNER, share.lab_group
+    name = f"Classes · {group.batch.name} · {group.name}"
+    fresh = not share.calendar_id
+    if fresh:
         made = call(
             "POST",
             f"{API}/calendars",
             owner,
             json={
-                "summary": f"Classes · {group.batch.name} · {group.name}",
+                "summary": name,
                 "description": "Weekly classes from the academic portal. Read-only.",
                 "timeZone": settings.ACADEMIC_TIME_ZONE,
             },
@@ -424,6 +444,8 @@ def sync_share(share):
                 raise
         share.shared_with = sorted(set(share.shared_with) | {email})
         share.save(update_fields=["shared_with"])
+    if not fresh:
+        call("PATCH", f"{API}/calendars/{calendar}", owner, json={"summary": name})
     share.status = "synced"
 
 
@@ -449,6 +471,7 @@ def _claim(model):
 
 
 def _finish(row, work):
+    claimed = row.next_attempt
     try:
         work(row)
         if row.status != "skipped":
@@ -464,7 +487,13 @@ def _finish(row, work):
             row.next_attempt = timezone.now() + timedelta(seconds=30 * 2**row.attempts)
         else:
             row.status = "failed"
-    row.save()
+    # Somebody may have queued this row again meanwhile, to remove an event or point it at another class. That
+    # wish stays, and only what Google just said is added to it.
+    kept = [f for f in ("google_id", "fingerprint") if hasattr(row, f)]
+    mine = type(row).objects.filter(pk=row.pk)
+    values = {f: getattr(row, f) for f in [*kept, "status", "attempts", "next_attempt", "error"]}
+    if not mine.filter(status="running", next_attempt=claimed).update(**values) and kept:
+        mine.update(**{f: values[f] for f in kept})
 
 
 def process_one():

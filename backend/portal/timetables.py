@@ -14,7 +14,7 @@ from django.utils import timezone
 
 
 from . import documents, roster
-from .models import Batch, with_labs
+from .models import AcademicPeriod, Batch, with_labs
 
 
 def _date(value, default):
@@ -34,20 +34,32 @@ def _batches():
 
 
 def directory(user):
-    """This academic year's batches, and which of them this person may add a timetable for."""
+    """This academic year's batches, and which of them this person may add a timetable for.
+
+    Next year's come along once it has batches, so that its timetables can be ready on the first day.
+    """
     period, batches = _batches()
     rights = documents.TimetableRights(user)
-    return {
-        "period": period and period_dates(period),
-        "batches": [
+
+    def listed(found):
+        return [
             {
                 "id": batch.pk,
                 "name": batch.name,
                 "year": batch.year.number,
                 "can_write": rights.may("write", batch.pk),
             }
-            for batch in batches
-        ],
+            for batch in found
+        ]
+
+    coming = AcademicPeriod.objects.filter(starts__gt=documents.today()).order_by("starts").first()
+    upcoming = coming and listed(
+        Batch.objects.open().filter(period=coming).select_related("year").order_by("year__number", "name")
+    )
+    return {
+        "period": period and period_dates(period),
+        "batches": listed(batches),
+        "next": {"period": period_dates(coming), "batches": upcoming} if upcoming else None,
     }
 
 

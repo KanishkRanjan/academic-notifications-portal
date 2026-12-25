@@ -4,7 +4,7 @@ RUN pip install --no-cache-dir uv==0.13.6
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev
 COPY backend ./backend
-COPY scripts/clamav-ask ./scripts/clamav-ask
+COPY --chmod=755 scripts/clamav-ask ./scripts/clamav-ask
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 RUN useradd --create-home --uid 10001 portal && mkdir -p /app/.runtime/tmp /app/.runtime/scan /app/.runtime/static /app/.runtime/mail && chown -R portal:portal /app
 USER portal
@@ -16,6 +16,7 @@ FROM app AS scanner
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends clamav clamav-freshclam && rm -rf /var/lib/apt/lists/* \
     && install -d -o portal -g portal /var/lib/clamav && chown -R portal:portal /var/lib/clamav
-COPY scripts/clamav-scan scripts/clamav-service /app/scripts/
-COPY deploy/freshclam.conf /app/freshclam.conf
+# Its own user has to read these, whatever rights the files had where the image was built.
+COPY --chmod=755 scripts/clamav-scan scripts/clamav-service /app/scripts/
+COPY --chmod=644 deploy/freshclam.conf /app/freshclam.conf
 USER portal

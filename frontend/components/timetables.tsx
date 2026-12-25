@@ -368,6 +368,8 @@ function DateFields({
           : date
       : date;
   const range = !!values.starts_on && !!values.ends_on;
+  const early = !!period && addDays(monday, 6) < period.starts;
+  const week = early ? mondayOf(period.starts) : monday;
   return (
     <fieldset className="timetable-fieldset">
       <legend>Which dates?</legend>
@@ -403,12 +405,12 @@ function DateFields({
           className="button"
           onClick={() =>
             set({
-              starts_on: within(monday),
-              ends_on: within(addDays(monday, 6)),
+              starts_on: within(week),
+              ends_on: within(addDays(week, 6)),
             })
           }
         >
-          Just this week
+          {early ? "Just the first week" : "Just this week"}
         </button>
         {period && (
           <button
@@ -488,9 +490,9 @@ function DateFields({
   );
 }
 
-function batchNodes(
-  batches: z.infer<typeof timetableDirectorySchema>["batches"],
-): PickerNode[] {
+type Batches = z.infer<typeof timetableDirectorySchema>["batches"];
+
+function batchNodes(batches: Batches): PickerNode[] {
   const years = [...new Set(batches.map((b) => b.year))];
   return years.map((year) => ({
     label: `Year ${year}`,
@@ -510,10 +512,29 @@ function NewTimetable() {
   const asked = (params.get("batches") ?? "").split(",").filter(Boolean);
   const [way, setWay] = useState<"type" | "upload">("type");
   const [chosen, setChosen] = useState<string[]>(asked);
+  const [wanted, setWanted] = useState<"now" | "next" | null>(null);
   const [values, setValues] = useState<Values | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const period = directory.data?.period;
+  const may = (found?: Batches) => (found ?? []).filter((b) => b.can_write);
+  const years = {
+    now: {
+      period: directory.data?.period,
+      batches: may(directory.data?.batches),
+    },
+    next: {
+      period: directory.data?.next?.period,
+      batches: may(directory.data?.next?.batches),
+    },
+  };
+  const both = !!years.now.batches.length && !!years.next.batches.length;
+  const year =
+    (both && wanted) ||
+    (years.next.batches.some((b) => asked.includes(String(b.id))) ||
+    !years.now.batches.length
+      ? "next"
+      : "now");
+  const { period, batches: writable } = years[year];
   const monday = mondayOf(collegeToday());
   const usual: Values = {
     starts_on: period && monday < period.starts ? period.starts : monday,
@@ -526,7 +547,6 @@ function NewTimetable() {
   if (directory.error)
     return <LoadError message={directory.error} retry={directory.retry} />;
   if (!directory.data) return <p role="status">Loading batches…</p>;
-  const writable = directory.data.batches.filter((b) => b.can_write);
   if (!writable.length)
     return (
       <p className="empty">
@@ -611,6 +631,22 @@ function NewTimetable() {
           </label>
         </div>
       </fieldset>
+      {both && (
+        <label className="field">
+          Academic year
+          <select
+            value={year}
+            onChange={(e) => {
+              setWanted(e.target.value === "next" ? "next" : "now");
+              setChosen([]);
+              setValues(null);
+            }}
+          >
+            <option value="now">{years.now.period?.name} (this year)</option>
+            <option value="next">{years.next.period?.name} (next year)</option>
+          </select>
+        </label>
+      )}
       {way === "type" ? (
         <div className="field">
           <Picker
@@ -745,7 +781,11 @@ function DraftDetails({
   });
   const [chosen, setChosen] = useState(doc.context.batches.map(String));
   const [title, setTitle] = useState(doc.title);
-  const known = directory.data?.batches ?? [];
+  const next = directory.data?.next?.batches ?? [];
+  // A timetable is for the batches of one academic year.
+  const known = next.some((b) => doc.context.batches.includes(b.id))
+    ? next
+    : (directory.data?.batches ?? []);
   return (
     <form
       className="panel stack"

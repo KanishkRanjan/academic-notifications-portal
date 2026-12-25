@@ -22,6 +22,7 @@ from portal.models import (
     Membership,
     Poll,
     Recipient,
+    Revision,
     Role,
     Scope,
     Student,
@@ -274,6 +275,47 @@ class AudienceTests(TestCase):
         expected = {self.student.pk, self.student2.pk, *(u.pk for u in self.in_enigma + self.in_lambda)}
         self.assertEqual(sorted(reached), sorted(expected))
         self.assertEqual(revision.item.area.category.name, "Examinations")
+
+    def test_a_draft_for_last_years_batches_is_not_published_to_nobody(self):
+        values = {"kind": "general", "body": "Text", "summary": "Short"}
+        mine, both = [f"batch:{self.batch_a.pk}"], [f"batch:{b.pk}" for b in (self.batch_a, self.batch_b)]
+        post = self.post(self.owner, "posts", {**values, "title": "Old draft", "audience": mine}).json()[
+            "revision_id"
+        ]
+        two = self.post(self.owner, "posts", {**values, "title": "Two", "audience": both}).json()[
+            "revision_id"
+        ]
+        form = self.post(
+            self.owner,
+            "forms",
+            {
+                "title": "Old form",
+                "audience": mine,
+                "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+                "schema": {"fields": [{"id": "q", "type": "text", "label": "Question", "required": True}]},
+            },
+        ).json()["version_id"]
+        self.batch_a.archived_at = timezone.now()
+        self.batch_a.save()
+        for route in (f"revisions/{post}/publish", f"revisions/{two}/publish", f"forms/{form}/publish"):
+            with self.subTest(route):
+                refused = self.post(self.owner, route, {})
+                self.assertEqual(refused.status_code, 400, refused.content)
+                self.assertIn("not in the current academic year any more", str(refused.json()))
+        self.assertFalse(FormVersion.objects.get(pk=form).published)
+
+        # A new version of a post keeps its students, so it still goes to those who are left.
+        item = Revision.objects.get(pk=two).item
+        self.batch_a.archived_at = None
+        self.batch_a.save()
+        self.assertEqual(self.post(self.owner, f"revisions/{two}/publish", {}).status_code, 200)
+        newer = publishing.write_revision(self.owner, {**values, "title": "Two, corrected"}, item)
+        self.batch_a.archived_at = timezone.now()
+        self.batch_a.save()
+        self.assertEqual(self.post(self.owner, f"revisions/{newer.pk}/publish", {}).status_code, 200)
+        told = set(Recipient.objects.filter(revision=newer).values_list("user", flat=True))
+        self.assertIn(self.student2.pk, told)
+        self.assertNotIn(self.student.pk, told)
 
     def test_forms_polls_and_meetings_choose_who_only(self):
         lab_key = f"offering:{self.lab_offering.pk}/lab:{self.lambda_lab.pk}"

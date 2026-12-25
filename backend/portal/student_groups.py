@@ -14,7 +14,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
-from . import access, academic, account_domains, onboarding, roster, roster_upload
+from . import access, academic, account_domains, google_calendar, onboarding, roster, roster_upload
 from .academic_api import StrictInput
 from .models import (
     AccountMail,
@@ -452,6 +452,8 @@ def create_groups(actor, result, period, year):
             else:
                 group = LabGroup.objects.get(pk=lab["id"])
             labs[item["key"], lab["key"]] = group
+        if any(lab["id"] is None for lab in item["labs"]):
+            google_calendar.queue_labs(batch)
     return batches, labs
 
 

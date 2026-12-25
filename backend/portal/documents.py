@@ -771,6 +771,32 @@ def _date_checks(document, active, mapping):
     return found
 
 
+def _newer_checks(document):
+    """Timetables that came out after the one this draft changes, whose classes it would take away again."""
+    if document.status != "review" or not document.replaces_id or not (dates := span(document)):
+        return []
+    batches = {b.pk: batch_name(b) for b in _typed_batches(document)}
+    shown, newer = Shown(*dates, list(batches)), {}
+    for pk in batches:
+        for coverage in shown.all(pk):
+            if coverage.document.published_at > document.replaces.published_at:
+                newer.setdefault(coverage.document, []).append(pk)
+    return [
+        issue(
+            "newer_timetable",
+            "warning",
+            f"“{other.title}” was published {spoken(other.published_at.astimezone(zone()).date())} at "
+            f"{other.published_at.astimezone(zone()):%H:%M}, after the timetable this draft started from. "
+            f"Publishing this draft takes its classes away from {', '.join(batches[pk] for pk in found)}. "
+            "To keep them, delete this draft and change that timetable instead.",
+            str(other.pk),
+            _digest(found),
+        )
+        | {"row": None}
+        for other, found in newer.items()
+    ]
+
+
 def _permission_checks(document, mapping, rights):
     if is_typed(document):
         named = {str(b.pk): (batch_name(b), b.pk) for b in _typed_batches(document)}
@@ -788,7 +814,7 @@ def _permission_checks(document, mapping, rights):
 
 
 def timetable_checks(document, active, mapping, rights=None):
-    found = _date_checks(document, active, mapping)
+    found = _date_checks(document, active, mapping) + _newer_checks(document)
     if rights is not None:
         found += _permission_checks(document, mapping, rights)
     if is_typed(document):
