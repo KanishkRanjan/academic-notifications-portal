@@ -8,6 +8,7 @@ import { api, dateLabel } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { Dialog, FileField } from "./interaction";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 
 const personSchema = z.object({
   id: z.number(),
@@ -106,15 +107,11 @@ function useStudentGroups() {
   const [directory, setDirectory] = useState<Directory | null>(null);
   const [error, setError] = useState("");
   async function refresh() {
-    try {
-      setDirectory(await api("student-groups", groupsSchema));
-      setError("");
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
+    setDirectory(await api("student-groups", groupsSchema));
+    setError("");
   }
   useEffect(() => {
-    void refresh();
+    refresh().catch((failure) => setError(errorMessage(failure)));
   }, []);
   return { directory, error, refresh };
 }
@@ -434,8 +431,7 @@ export function StudentGroupSetup({
           ? `Group setup applied for ${result.count} ${result.count === 1 ? "student" : "students"}.`
           : "Group setup saved.",
       );
-      await refresh();
-      await changed();
+      await reread(refresh, changed);
     } catch (err) {
       setFailure(errorMessage(err));
     } finally {
@@ -1153,7 +1149,7 @@ export function MinorAllocations() {
     setMessage("");
     try {
       await action();
-      await refresh();
+      await reread(refresh);
     } catch (err) {
       setFailure(errorMessage(err));
     } finally {
@@ -1236,7 +1232,7 @@ export function MinorAllocations() {
           minor={directory.minors.find((minor) => minor.id === editing)}
           onClose={() => setEditing(null)}
           saved={async (id, text) => {
-            await refresh();
+            await reread(refresh);
             if (editing === "new") {
               setFilter("minor");
               setSelected([]);

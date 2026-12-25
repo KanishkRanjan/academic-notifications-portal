@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { dateLabel } from "../lib/documents";
 import { plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { FormDialog } from "./interaction";
 
 type Period = AcademicData["periods"][number];
@@ -111,7 +112,7 @@ function ChangeYear({
           ...fields(value),
           period: period.id,
         });
-        await changed();
+        await reread(changed);
       }}
     >
       <DateFields value={value} onChange={setValue} />
@@ -139,7 +140,7 @@ function AddYear({ changed }: { changed: Changed }) {
               Object.fromEntries(new FormData(form)),
             );
             form.reset();
-            await changed();
+            await reread(changed);
             setMessage("Academic year added.");
           } catch (error) {
             setMessage(errorMessage(error));
@@ -228,7 +229,7 @@ function HolidayWindow({
                 await api("academic/holiday-remove", savedSchema, {
                   holiday: holiday.id,
                 });
-                await changed();
+                await reread(changed);
               },
             }
           : undefined
@@ -239,7 +240,7 @@ function HolidayWindow({
           ...fields(value),
           ...(holiday ? { holiday: holiday.id } : { tell: tell && !over }),
         });
-        await changed();
+        await reread(changed);
       }}
     >
       <DateFields value={value} onChange={setValue} />

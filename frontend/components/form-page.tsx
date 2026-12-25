@@ -15,6 +15,7 @@ import { dateLabel as dayLabel } from "../lib/documents";
 import { returnToPortalList } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { draftOf, keepDraft, useConnection } from "../lib/saved";
+import { reread } from "../lib/reread";
 import { Due } from "./announcements";
 import { isClosed, openForm } from "./form-list";
 import { answered, FormFields, unreadable } from "./forms";
@@ -161,7 +162,7 @@ export function FormPage({
       setChanging(false);
       setSaved(true);
       window.scrollTo(0, 0);
-      changed().catch(() => {});
+      void reread(changed);
     } catch (e) {
       setError(e instanceof Error ? e.message : "The form was not sent.");
     } finally {

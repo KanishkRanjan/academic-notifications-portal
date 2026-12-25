@@ -65,7 +65,11 @@ export function PasswordDialog({
             setCurrent("");
             setPassword("");
             setConfirmation("");
-            await changed();
+            await changed().catch(() => {
+              throw new Error(
+                "Your new password is saved. Load the page again to go on.",
+              );
+            });
           } catch (e) {
             setError(errorMessage(e));
           } finally {

@@ -27,6 +27,7 @@ import { MinorAllocations } from "./student-groups";
 import { CalendarPanel, DocumentImports } from "./document-import";
 import { addTimetablePath } from "./timetables";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 
 const tabSchema = z.enum([
   "students",
@@ -110,16 +111,9 @@ export function AcademicAdmin({
   );
   const [data, setData] = useState<AcademicData | null>(null);
   const [error, setError] = useState("");
-  const [old, setOld] = useState(false);
-  /** Never fails: what was saved before it is saved, also when the newest records do not load. */
   async function refresh() {
-    try {
-      setData(await api("academic", academicSchema));
-      await changed();
-      setOld(false);
-    } catch {
-      setOld(true);
-    }
+    setData(await api("academic", academicSchema));
+    await changed();
   }
   async function load() {
     setError("");
@@ -141,19 +135,6 @@ export function AcademicAdmin({
         <p className="notice">
           You do not have access to academic administration. Ask an
           administrator for a role that includes it.
-        </p>
-      )}
-      {old && (
-        <p className="notice" role="alert">
-          The newest records could not be loaded, so this page may show old
-          ones.{" "}
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => void refresh()}
-          >
-            Try again
-          </button>
         </p>
       )}
       {current && (
@@ -284,7 +265,7 @@ function AcademicStructure({
         }
       }
       await api(`academic/${kind}`, z.object({ id: z.number() }), payload);
-      await changed();
+      await reread(changed);
       setName("");
       setCode("");
       setSelected([]);
@@ -530,7 +511,7 @@ function AcademicStructure({
                             z.object({ id: z.number() }),
                             { batch: b.id },
                           );
-                          await changed();
+                          await reread(changed);
                           setMessage("Publishing areas enabled.");
                         } catch (e) {
                           setMessage(errorMessage(e));
@@ -691,7 +672,7 @@ function StudentAccounts({
                 setLast("");
                 setRegistration("");
                 setOpen(false);
-                await changed();
+                await reread(changed);
                 setMessage(
                   "Student account created. They can sign in with their registered Google account.",
                 );
@@ -943,7 +924,7 @@ function StudentAccounts({
           student={statusFor}
           onClose={() => setStatusFor(null)}
           saved={async (text) => {
-            await changed();
+            await reread(changed);
             setStatusFor(null);
             setMessage(text);
           }}
@@ -981,7 +962,7 @@ function EditStudent({
           registration: registration.trim(),
           reason: reason.trim(),
         });
-        await changed();
+        await reread(changed);
       }}
     >
       <label className="field">

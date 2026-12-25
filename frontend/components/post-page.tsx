@@ -16,6 +16,7 @@ import {
   type Session,
 } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
+import { reread } from "../lib/reread";
 import { dayName, Due } from "./announcements";
 import { PdfPreview } from "./pdf-preview";
 import { PolicyArt, policyColours } from "./policy-categories";
@@ -180,7 +181,7 @@ export function PostPage({
     if (!mine || !post.requests.some((r) => r.kind === kind && !r.done)) return;
     setError("");
     api(`revisions/${post.revision_id}/open-${kind}`, okSchema, {})
-      .then(changed)
+      .then(() => reread(changed))
       .catch(() =>
         setError(`Could not record that you opened the ${kind}. Try again.`),
       );

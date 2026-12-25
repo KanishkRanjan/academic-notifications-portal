@@ -113,6 +113,7 @@ import {
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
+import { reread, useMissed } from "../lib/reread";
 import { plural } from "../lib/reports";
 
 const navigation = [
@@ -252,12 +253,22 @@ export default function Portal() {
   }
   // Only the newest reading counts. A late one could show what the person before had.
   const asked = useRef(0);
+  const readFor = useRef<number>(undefined);
+  const readAgain = useMissed();
   const refresh = useCallback(async () => {
     const turn = ++asked.current;
     const late = () => turn !== asked.current;
     const current = await loadSession();
     if (late()) return;
     setSession(current);
+    if (readFor.current !== current.user?.id) {
+      // What the person before had goes at once, also when the rest does not load.
+      readFor.current = current.user?.id;
+      setInbox([]);
+      setForms([]);
+      setPolls([]);
+      setPersonal("none");
+    }
     const signedIn = current.user && !current.user.must_change_password;
     const mine = signedIn
       ? Promise.all([
@@ -266,6 +277,8 @@ export default function Portal() {
           api("polls", z.array(pollSchema)),
         ])
       : null;
+    const missing = () =>
+      setPersonal((state) => (state === "ready" ? state : "failed"));
     // Read below. Until then a failure here must not count as one that nobody handles.
     mine?.catch(() => {});
     const [currentPosts, currentNotices, audienceTree] = await Promise.all([
@@ -273,7 +286,10 @@ export default function Portal() {
       api("public/announcements", z.array(postSchema)),
       // Only the audience filter needs this, so updates still load without it.
       api("public/audiences", z.array(readingNodeSchema)).catch(() => []),
-    ]);
+    ]).catch((e: unknown) => {
+      if (mine && !late()) missing();
+      throw e;
+    });
     if (late()) return;
     setPosts(currentPosts);
     setReadingTree(audienceTree);
@@ -281,8 +297,7 @@ export default function Portal() {
     setLoaded(true);
     if (mine) {
       const [i, f, p] = await mine.catch((e: unknown) => {
-        if (!late())
-          setPersonal((state) => (state === "ready" ? state : "failed"));
+        if (!late()) missing();
         throw e;
       });
       if (late()) return;
@@ -569,6 +584,17 @@ export default function Portal() {
       }),
     [refresh, readPost, postId, revisionId, sourceNotice],
   );
+  /** The pages of the person who signed out never stay on the screen. */
+  async function afterSignOut() {
+    try {
+      await refresh();
+    } catch {
+      window.location.assign("/");
+      return;
+    }
+    setPasswordOpen(false);
+    navigate("overview");
+  }
   function go(destination: string, replace = false) {
     if (!updatePortalLocation(destination, replace)) return false;
     setError("");
@@ -923,8 +949,7 @@ export default function Portal() {
                   if (!mayLeave()) return;
                   try {
                     await signOut();
-                    await refresh();
-                    navigate("overview");
+                    await afterSignOut();
                   } catch {
                     setError(
                       "You may still be signed in. Check your connection and sign out again.",
@@ -1012,6 +1037,19 @@ export default function Portal() {
                 <X size={16} />
               </button>
             </div>
+          )}
+          {readAgain && (
+            <p className="notice" role="alert">
+              That worked, but the newest records could not be loaded, so this
+              page may show old ones.{" "}
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => void readAgain()}
+              >
+                Try again
+              </button>
+            </p>
           )}
           {loading || (postId && reading?.key !== readingKey) ? (
             <div className="loading">
@@ -1310,7 +1348,7 @@ export default function Portal() {
               {view === "workspace" && session && (
                 <Workspace
                   session={session}
-                  changed={() => void refresh()}
+                  changed={() => void reread(refresh)}
                   build={(form) =>
                     go(
                       form
@@ -1331,7 +1369,7 @@ export default function Portal() {
                       `${workspacePath("forms", "drafts")}?draft=${version}`,
                       true,
                     );
-                    void refresh();
+                    void reread(refresh);
                   }}
                 />
               )}
@@ -1402,7 +1440,7 @@ export default function Portal() {
           }}
           close={() => setLoginOpen(false)}
           loggedIn={async () => {
-            await refresh();
+            await reread(refresh);
             setLoginOpen(false);
             setMobile(false);
             requestAnimationFrame(() => {
@@ -1419,7 +1457,7 @@ export default function Portal() {
           requestNew={() => setRecovery({ kind: "request" })}
           close={() => setRecovery(null)}
           signIn={async () => {
-            await refresh();
+            await reread(refresh);
             setRecovery(null);
             setLoginOpen(true);
           }}
@@ -1435,9 +1473,7 @@ export default function Portal() {
           }}
           signOut={async () => {
             await signOut();
-            await refresh();
-            setPasswordOpen(false);
-            navigate("overview");
+            await afterSignOut();
           }}
         />
       )}

@@ -8,6 +8,7 @@ import { controlsSchema, ruleSchema, type Management } from "../lib/management";
 import { ScopeSection, type Place } from "./audience-picker";
 import { Picker } from "./picker";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 const ruleLabels = {
   inherit: "Inherit from parent",
   forced: "Always mandatory",
@@ -96,7 +97,7 @@ function CategoryRule({
             rule,
             reason,
           });
-          await changed();
+          await reread(changed);
           setReason("");
           setMessage("Rule saved for future publications.");
         } catch (e) {
@@ -311,8 +312,7 @@ function AreaControls({
                     });
                     setSync(null);
                     setTargetKey("");
-                    await refresh();
-                    await changed();
+                    await reread(refresh, changed);
                     setMessage("Permission synchronization updated.");
                   });
                 }}
@@ -528,8 +528,7 @@ function AreaControls({
                             },
                           );
                           setReview(false);
-                          await refresh();
-                          await changed();
+                          await reread(refresh, changed);
                           setMessage(
                             "Permission overrides saved. Effective permissions still include other applicable roles and overrides.",
                           );

@@ -26,6 +26,7 @@ import { Picker, groupedOptions, singleValue } from "./picker";
 import { mayLeave } from "../lib/portal-location";
 import { moment } from "../lib/reports";
 import { useGuard } from "../lib/unsaved";
+import { reread } from "../lib/reread";
 
 type Role = RolesData["roles"][number];
 type Assignment = RolesData["assignments"][number];
@@ -109,16 +110,16 @@ export function RolesManager() {
     "roles",
   );
   const refresh = useCallback(async () => {
-    try {
-      setData(await api("roles", rolesSchema));
-      setError("");
-    } catch (e) {
-      setError(errorText(e));
-    }
+    setData(await api("roles", rolesSchema));
+    setError("");
   }, []);
+  const load = useCallback(
+    () => refresh().catch((e) => setError(errorText(e))),
+    [refresh],
+  );
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void load();
+  }, [load]);
 
   const tabs = [
     ...(data?.can_manage || data?.can_assign
@@ -140,7 +141,7 @@ export function RolesManager() {
         title="Permissions"
         help="Roles are bundles of permissions you name yourself. People can hold several roles, each within an academic scope."
       />
-      {error && !data && <LoadError message={error} retry={refresh} />}
+      {error && !data && <LoadError message={error} retry={load} />}
       {data && current && (
         <SectionTabs
           label="Permission tools"
@@ -191,7 +192,7 @@ function RolesTab({
         direction,
         reason: `Moved ${target.name} ${direction} in the role order`,
       });
-      await refresh();
+      await reread(refresh);
       setMessage(`${target.name} moved ${direction}.`);
     } catch (e) {
       setMessage(errorText(e));
@@ -369,12 +370,12 @@ function RoleEditor({
         reason,
       });
       setReason("");
-      await refresh();
+      await reread(refresh);
       onSaved(result.id);
       setMessage("Role saved.");
     } catch (e) {
       // When somebody else changed the role, this shows their version.
-      if (role) await refresh();
+      if (role) await reread(refresh);
       setMessage(errorText(e));
     } finally {
       setBusy(false);
@@ -556,7 +557,7 @@ function RoleEditor({
           onConfirm={async (why) => {
             await api(`roles/${role.id}/delete`, okSchema, { reason: why });
             setDeleting(false);
-            await refresh();
+            await reread(refresh);
             onDeleted();
           }}
         />
@@ -831,7 +832,7 @@ function AssignDialog({
               ends: ends || null,
               reason,
             });
-            await refresh();
+            await reread(refresh);
             onClose();
           } catch (err) {
             const fields = err instanceof ApiError ? err.fields : {};
@@ -1088,7 +1089,7 @@ function AssignmentTable({
               reason,
             });
             setRemoving(null);
-            await refresh();
+            await reread(refresh);
           }}
         />
       )}

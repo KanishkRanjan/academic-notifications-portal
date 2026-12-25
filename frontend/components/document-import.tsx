@@ -27,6 +27,7 @@ import {
 import { updatePortalParams, usePortalLocation } from "../lib/portal-location";
 import { Dialog, LoadError, FileField } from "./interaction";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 
 const STATUS_LABEL = {
   scanning: "Waiting for malware scan",
@@ -230,10 +231,12 @@ export function CalendarPanel() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [retryError, setRetryError] = useState("");
+  const read = async () =>
+    setState(await api("calendar/status", calendarStatusSchema));
   async function load() {
     setError("");
     try {
-      setState(await api("calendar/status", calendarStatusSchema));
+      await read();
     } catch (err) {
       setError(message(err));
     }
@@ -302,7 +305,7 @@ export function CalendarPanel() {
                   z.object({ queued: z.number() }),
                   {},
                 );
-                await load();
+                await reread(read);
               } catch (err) {
                 setRetryError(message(err));
               }

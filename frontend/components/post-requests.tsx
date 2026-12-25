@@ -17,6 +17,7 @@ import {
   type RequestFields,
 } from "../lib/api";
 import { dueLabel, moment, plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { Due } from "./announcements";
 import { Picker } from "./picker";
 
@@ -434,7 +435,7 @@ export function Checklist({
     setMessage("");
     try {
       await api(`revisions/${post.revision_id}/${action}`, okSchema, body);
-      await changed();
+      await reread(changed);
       setMessage(saved);
       return true;
     } catch (e) {

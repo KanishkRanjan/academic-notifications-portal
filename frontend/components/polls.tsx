@@ -22,6 +22,7 @@ import { mayLeave, openItem, returnToPortalList } from "../lib/portal-location";
 import { plural } from "../lib/reports";
 import { dayInText, dayName, Due } from "./announcements";
 import { useUnsaved } from "../lib/unsaved";
+import { reread } from "../lib/reread";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
 import { FormDialog, PageHeading, RestoredNote, usePage } from "./interaction";
@@ -254,7 +255,7 @@ function ChangePoll({
             mode,
           }),
         });
-        await changed();
+        await reread(changed);
       }}
     >
       {words ? (
@@ -369,12 +370,6 @@ function PollPage({
   const open = waiting(poll);
   const privacy = `${poll.mode === "anonymous" ? "Staff can see that you voted, not what you chose." : "Staff can see your name and what you chose."} You cannot change your vote.`;
 
-  const reload = () =>
-    changed().then(
-      () => setError(""),
-      () => setError("This was saved. Load the page again to see it."),
-    );
-
   async function vote(event: FormEvent) {
     event.preventDefault();
     if (choice === null || busy || offline) return;
@@ -387,7 +382,7 @@ function PollPage({
       });
       setVoted(true);
       setSaved(true);
-      await reload();
+      await reread(changed);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Your vote was not saved.");
     } finally {
@@ -546,7 +541,11 @@ function PollPage({
         </aside>
       </div>
       {poll.change && shown === "change" && (
-        <ChangePoll poll={poll} changed={reload} close={() => setShown(null)} />
+        <ChangePoll
+          poll={poll}
+          changed={changed}
+          close={() => setShown(null)}
+        />
       )}
       {poll.change && shown === "close" && (
         <FormDialog
@@ -555,7 +554,7 @@ function PollPage({
           danger
           save={async () => {
             await api(`polls/${poll.id}/close`, okSchema, {});
-            await reload();
+            await reread(changed);
           }}
           close={() => setShown(null)}
         >
@@ -617,11 +616,7 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
             operation: attempt.current.id,
           });
           work.saved();
-          await created().catch(() => {
-            throw new Error(
-              "The poll is open. Load the page again to see it in the list.",
-            );
-          });
+          await created();
         } catch (e) {
           setMessage(e instanceof Error ? e.message : "Create failed.");
           setBusy(false);
@@ -742,7 +737,7 @@ export function Polls({
       {creating && (
         <PollCreator
           created={async () => {
-            await changed();
+            await reread(changed);
             setCreating(false);
           }}
         />

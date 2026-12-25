@@ -9,6 +9,7 @@ import {
   type TopicUsage,
 } from "../lib/api";
 import { plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { Dialog, FormDialog } from "./interaction";
 
 type Topic = { id: string; label: string; usage: TopicUsage };
@@ -53,7 +54,7 @@ function CategoryForm({
           announcementTopicSchema,
           { label: label.trim(), usage },
         );
-        await saved();
+        await reread(saved);
       }}
     >
       <label className="field">
@@ -145,7 +146,7 @@ export function Categories({
         danger
         save={async () => {
           await api(`${pathOf(topic)}/delete`, okSchema, {});
-          await saved();
+          await reread(saved);
         }}
         close={back}
       >

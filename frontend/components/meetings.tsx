@@ -37,6 +37,7 @@ import {
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
+import { reread } from "../lib/reread";
 import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
@@ -548,7 +549,7 @@ function MeetingAccount({
                 account: current.id,
                 capacity,
               });
-              await reload();
+              await reread(reload);
               return `One call now takes ${capacity} people.`;
             });
           }}
@@ -623,7 +624,7 @@ function MeetingAccount({
           close={() => setRemoving(null)}
           save={async () => {
             await api("google/disconnect", okSchema, { account: removing.id });
-            await reload();
+            await reread(reload);
           }}
         >
           <p className="muted">
@@ -747,7 +748,7 @@ function StaffTools({
         kind,
         ...more,
       });
-      await reload();
+      await reread(reload);
     });
   const calls = [...meeting.conferences].sort(
     (a, b) => Date.parse(b.starts ?? "") - Date.parse(a.starts ?? ""),
@@ -1104,7 +1105,7 @@ function ChangeMeeting({
             calls.some((call) => call.change?.entry !== entry) && { entry }),
           ...(typed && link && link !== change.join_uri && { join_uri: link }),
         });
-        await reload();
+        await reread(reload);
       }}
     >
       <WhichCalls choice={choice} all={all} setAll={setAll} />
@@ -1188,7 +1189,7 @@ function CancelMeeting({
           reason: reason.trim(),
           all_calls: all,
         });
-        await reload();
+        await reread(reload);
       }}
     >
       <WhichCalls choice={choice} all={all} setAll={setAll} />
@@ -1549,7 +1550,7 @@ export function Meetings({
           busy={busy}
           run={act}
           created={async (id) => {
-            await reload();
+            await reread(reload);
             updatePortalParams({ new: null, meeting: String(id) });
           }}
         />

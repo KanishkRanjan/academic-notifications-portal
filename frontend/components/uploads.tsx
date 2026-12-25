@@ -5,6 +5,7 @@ import { FileText, RefreshCw } from "lucide-react";
 import { api, okSchema, upload } from "../lib/api";
 import { uploadStatusSchema } from "../lib/uploads";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { FileField } from "./interaction";
 
 const labels = {
@@ -90,7 +91,7 @@ export function UploadStatus({ id }: { id: string }) {
             onClick={() =>
               void action(async () => {
                 await api(`files/${id}/retry`, okSchema, {});
-                await refresh();
+                await reread(refresh);
               })
             }
           >
