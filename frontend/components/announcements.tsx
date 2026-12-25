@@ -88,6 +88,10 @@ export function dayName(
   });
 }
 
+/** A day inside a sentence: "5 Dec", or "yesterday". */
+export const dayInText = (value: string) =>
+  dayName(value, "date").replace(/^[TY]/, (letter) => letter.toLowerCase());
+
 export function Due({ at, closes }: { at: string; closes?: boolean }) {
   const late = Date.parse(at) < Date.now();
   return (

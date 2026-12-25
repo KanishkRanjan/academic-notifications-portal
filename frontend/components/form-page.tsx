@@ -11,12 +11,13 @@ import { ArrowLeft, Check } from "lucide-react";
 import { z } from "zod";
 import { api, dateLabel, type Field, type PortalForm } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
+import { dateLabel as dayLabel } from "../lib/documents";
 import { returnToPortalList } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { draftOf, keepDraft, useConnection } from "../lib/saved";
 import { Due } from "./announcements";
 import { isClosed, openForm } from "./form-list";
-import { answered, FormFields } from "./forms";
+import { answered, FormFields, unreadable } from "./forms";
 import { PostArt, postTile } from "./post-art";
 
 const sentSchema = z.object({ receipt: z.string(), updated_at: z.string() });
@@ -25,7 +26,12 @@ const sentSchema = z.object({ receipt: z.string(), updated_at: z.string() });
 function inWords(field: Field, value: unknown): ReactNode {
   if (!answered(value)) return <span className="muted">No answer</span>;
   if (field.type === "checkbox") return "Confirmed";
-  if (field.type === "date") return dateLabel(`${String(value)}T00:00`);
+  if (field.type === "date")
+    return dayLabel(String(value), {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
   if (field.type === "upload")
     return (
       <a href={`/api/files/${String(value)}`} target="_blank" rel="noreferrer">
@@ -40,7 +46,7 @@ function inWords(field: Field, value: unknown): ReactNode {
  * questions, and a phone starts with a coloured band and keeps the button at the bottom.
  */
 export function FormPage({
-  form,
+  form: given,
   person,
   next,
   changed,
@@ -52,6 +58,12 @@ export function FormPage({
   next: PortalForm[];
   changed: () => Promise<void>;
 }) {
+  // What was sent from this page counts at once, also when the portal cannot be read again after it.
+  const [mine, setMine] = useState<Partial<PortalForm>>({});
+  const form =
+    (mine.updated_at ?? "") > (given.updated_at ?? "")
+      ? { ...given, ...mine }
+      : given;
   const id = useId();
   const heading = useId();
   const { offline } = useConnection();
@@ -67,6 +79,7 @@ export function FormPage({
   const [changing, setChanging] = useState(form.submitted && !!draft);
   const [kept, setKept] = useState(true);
   const [missing, setMissing] = useState<string[]>([]);
+  const [unclear, setUnclear] = useState<string[]>([]);
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -103,19 +116,26 @@ export function FormPage({
     setDraft(null);
     setChanging(false);
     setMissing([]);
+    setUnclear([]);
     setError("");
   }
 
   async function send(event: FormEvent) {
     event.preventDefault();
     if (busy || offline || waitsForFile) return;
+    const bad = unreadable(fields);
     const empty = fields.filter(
-      (field) => field.required && !answered(values[field.id]),
+      ({ id, required }) =>
+        required && !answered(values[id]) && !bad.includes(id),
     );
+    setUnclear(bad);
     setMissing(empty.map((field) => field.id));
     setError("");
-    if (empty.length) {
-      const question = document.getElementById(`question-${empty[0].id}`);
+    const first = fields.find(
+      (field) => empty.includes(field) || bad.includes(field.id),
+    );
+    if (first) {
+      const question = document.getElementById(`question-${first.id}`);
       question?.scrollIntoView({ block: "center" });
       question
         ?.querySelector<HTMLElement>("input, select, textarea")
@@ -124,16 +144,24 @@ export function FormPage({
     }
     setBusy(true);
     try {
-      await api(`forms/${form.version_id}/submit`, sentSchema, {
-        answers: values,
-        seen: draft ? seen : sent,
-      });
+      const { receipt, updated_at } = await api(
+        `forms/${form.version_id}/submit`,
+        sentSchema,
+        { answers: values, seen: draft ? seen : sent },
+      );
       keepDraft(form.version_id, person, null);
-      await changed();
+      setMine({
+        submitted: true,
+        answers: values,
+        receipt,
+        submitted_at: form.submitted_at ?? updated_at,
+        updated_at,
+      });
       setDraft(null);
       setChanging(false);
       setSaved(true);
       window.scrollTo(0, 0);
+      changed().catch(() => {});
     } catch (e) {
       setError(e instanceof Error ? e.message : "The form was not sent.");
     } finally {
@@ -202,13 +230,25 @@ export function FormPage({
             <p className="form-description">{form.description}</p>
           )}
           {open ? (
-            <form id={id} noValidate onSubmit={(event) => void send(event)}>
+            <form
+              id={id}
+              noValidate
+              onSubmit={(event) => void send(event)}
+              onInput={({ target }) => {
+                const question =
+                  target instanceof Element && target.closest(".question")?.id;
+                setUnclear((keys) =>
+                  keys.filter((key) => `question-${key}` !== question),
+                );
+              }}
+            >
               <FormFields
                 fields={fields}
                 values={values}
                 versionId={form.version_id}
                 disabled={busy}
                 missing={left}
+                unclear={unclear}
                 onUploadBusy={(key, pending) =>
                   setUploading((current) => ({ ...current, [key]: pending }))
                 }
@@ -298,6 +338,13 @@ export function FormPage({
                 {left.length === 1
                   ? "1 question still needs an answer."
                   : `${left.length} questions still need an answer.`}
+              </p>
+            )}
+            {unclear.length > 0 && (
+              <p className="error" role="alert">
+                {unclear.length === 1
+                  ? "1 answer cannot be read."
+                  : `${unclear.length} answers cannot be read.`}
               </p>
             )}
             {error && (

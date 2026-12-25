@@ -1,5 +1,10 @@
 "use client";
-import { useId, useState, type CSSProperties } from "react";
+import {
+  useId,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+} from "react";
 import { z } from "zod";
 import {
   Plus,
@@ -81,6 +86,44 @@ export const answered = (value: unknown) =>
     (Array.isArray(value) && !value.length)
   );
 
+/**
+ * One line that is typed. What stands in it stays as it was typed: a number that is written back
+ * while somebody types turns "9.0" into "9", and 9.05 into 95.
+ */
+function TypedAnswer({
+  value,
+  onChange,
+  ...input
+}: Omit<ComponentProps<"input">, "value" | "onChange"> & {
+  value: unknown;
+  onChange: (value: string | number) => void;
+}) {
+  // The text and the answer it stands for. Another answer from outside takes its place.
+  const [typed, setTyped] = useState({ text: String(value ?? ""), value });
+  return (
+    <input
+      {...input}
+      value={typed.value === value ? typed.text : String(value ?? "")}
+      onChange={(e) => {
+        const text = e.target.value;
+        const next = input.type === "number" && text ? Number(text) : text;
+        setTyped({ text, value: next });
+        onChange(next);
+      }}
+    />
+  );
+}
+
+/** The questions whose number or date the browser cannot read. It gives those as empty. */
+export const unreadable = (fields: Field[]) =>
+  fields
+    .filter(
+      ({ id }) =>
+        document.getElementById(`question-${id}`)?.querySelector("input")
+          ?.validity.badInput,
+    )
+    .map(({ id }) => id);
+
 export function FormFields({
   fields,
   values,
@@ -89,6 +132,7 @@ export function FormFields({
   disabled = false,
   onUploadBusy,
   missing = [],
+  unclear = [],
 }: {
   fields: Field[];
   values: Record<string, unknown>;
@@ -98,18 +142,26 @@ export function FormFields({
   onUploadBusy?: (key: string, busy: boolean) => void;
   /** Required questions that were still empty when the form was sent. */
   missing?: string[];
+  /** Questions whose answer could not be read when the form was sent. */
+  unclear?: string[];
 }) {
   const instance = useId();
   return (
     <div className="questions">
       {fields.map((field) => {
         const label = `${instance}-${field.id}`;
-        const empty = missing.includes(field.id);
+        const problem = unclear.includes(field.id)
+          ? field.type === "date"
+            ? "Enter the whole date."
+            : "Enter one number, such as 12 or 7.5."
+          : missing.includes(field.id)
+            ? "Answer this question to send the form."
+            : "";
         const about = {
           "aria-labelledby": label,
           "aria-required": field.required || undefined,
-          "aria-invalid": empty || undefined,
-          "aria-describedby": empty ? `${label}-missing` : undefined,
+          "aria-invalid": !!problem || undefined,
+          "aria-describedby": problem ? `${label}-missing` : undefined,
         };
         const options = field.options ?? [];
         const one =
@@ -164,7 +216,9 @@ export function FormFields({
               >
                 <option value="">Choose an option</option>
                 {options.map((option) => (
-                  <option key={option}>{option}</option>
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
                 ))}
               </select>
             ) : field.type === "textarea" ? (
@@ -193,24 +247,18 @@ export function FormFields({
                 versionId={versionId}
                 value={values[field.id]}
                 disabled={disabled}
+                optional={!field.required}
                 onChange={(value) => onChange(field.id, value)}
                 onBusyChange={(busy) => onUploadBusy?.(field.id, busy)}
               />
             ) : (
-              <input
+              <TypedAnswer
                 {...about}
                 disabled={disabled}
-                type={field.type === "text" ? "text" : field.type}
+                type={field.type}
                 step={field.type === "number" ? "any" : undefined}
-                value={String(values[field.id] ?? "")}
-                onChange={(e) =>
-                  onChange(
-                    field.id,
-                    field.type === "number" && e.target.value !== ""
-                      ? Number(e.target.value)
-                      : e.target.value,
-                  )
-                }
+                value={values[field.id]}
+                onChange={(value) => onChange(field.id, value)}
               />
             )}
             {one && !field.required && !disabled && !!values[field.id] && (
@@ -229,9 +277,9 @@ export function FormFields({
                 Clear answer
               </button>
             )}
-            {empty && (
+            {problem && (
               <p id={`${label}-missing`} className="question-missing">
-                Answer this question to send the form.
+                {problem}
               </p>
             )}
           </div>
@@ -323,7 +371,11 @@ export function FormBuilder({
       <div className="form-meta">
         <label className="field">
           Form title
-          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input
+            value={title}
+            maxLength={200}
+            onChange={(e) => setTitle(e.target.value)}
+          />
         </label>
         <AudiencePicker
           kind="form"
@@ -467,6 +519,7 @@ export function FormBuilder({
                   Label
                   <input
                     value={field.label}
+                    maxLength={200}
                     onChange={(e) => patch({ label: e.target.value })}
                   />
                 </label>
