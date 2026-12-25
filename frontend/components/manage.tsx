@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Plus, Save, Download, Tags, X } from "lucide-react";
 import {
   api,
+  ApiError,
   announcementTopicSchema,
   topicUsageSchema,
   type TopicUsage,
@@ -617,6 +618,8 @@ export function Workspace({
               window.scrollTo(0, 0);
             } catch (e) {
               setDraftError(errorText(e));
+              // Somebody may have changed or published it, so opening it again shows that.
+              if (e instanceof ApiError) void refresh();
             } finally {
               setSaving(false);
             }

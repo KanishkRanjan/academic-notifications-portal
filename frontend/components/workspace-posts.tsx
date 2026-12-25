@@ -264,7 +264,7 @@ function PublishDialog({
                   [
                     "drop",
                     one ? "Drop the planned version" : "Drop them",
-                    "Students never see it. This version stays.",
+                    `Students never see ${one ? "it" : "them"}. This version stays.`,
                   ],
                   [
                     "keep",
