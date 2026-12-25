@@ -360,13 +360,18 @@ export function clockLabel(value: string) {
     timeZone: ZONE,
   });
 }
-/** What a date and time field starts with. */
-export function dateTimeInput(value: string | null | undefined) {
-  if (!value) return "";
-  const date = new Date(value);
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
+/** The clock at the college at a moment, as a field writes it: "2026-12-30T17:00:00". */
+export const collegeClock = (value: string | number) =>
+  new Date(value).toLocaleString("sv-SE", { timeZone: ZONE }).replace(" ", "T");
+/** The moment that a field stands for. It is college time, also on a device that is set to another zone. */
+export function collegeMoment(typed: string) {
+  const time = Date.parse(`${typed}Z`);
+  const ahead = Date.parse(`${collegeClock(time)}Z`) - time;
+  return new Date(time - ahead).toISOString();
 }
+/** What a date and time field starts with. */
+export const dateTimeInput = (value: string | null | undefined) =>
+  value ? collegeClock(value).slice(0, 16) : "";
 /** The moment a field stands for: the exact one from before until somebody changes it. */
 export const typedMoment = (
   typed: string,
@@ -375,7 +380,7 @@ export const typedMoment = (
   before && typed === dateTimeInput(before)
     ? before
     : typed
-      ? new Date(typed).toISOString()
+      ? collegeMoment(typed)
       : null;
 export function dayLabel(value: string) {
   return new Date(value).toLocaleDateString("en-IN", {

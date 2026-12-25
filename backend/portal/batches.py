@@ -137,11 +137,14 @@ def update(actor, data):
 
 
 def _placements(batch):
-    """The students in this batch, or planned into it when its academic year has not started."""
+    """The students in this batch, or planned into it when its academic year has not started.
+
+    Deactivated ones too: they may come back, and then need a lab group that still exists.
+    """
     now = timezone.now()
-    found = Membership.objects.filter(
-        batch=batch, cancelled_at=None, status__in=STUDYING | AWAY, student__user__is_active=True
-    ).filter(Q(ends=None) | Q(ends__gt=now))
+    found = Membership.objects.filter(batch=batch, cancelled_at=None, status__in=STUDYING | AWAY).filter(
+        Q(ends=None) | Q(ends__gt=now)
+    )
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     found = found.filter(starts__gt=now) if batch.period.starts > day else found.filter(starts__lte=now)
     return list(found.select_related("student__user", "lab_group").order_by("student__registration"))
@@ -171,12 +174,24 @@ class LabPlan:
             else:
                 target = self.removed.get(m.lab_group_id)
                 self.lab[m.pk] = year_change.matching(self.names, target) if target else None
+        # Some come later: they are not split, but must not arrive in a lab that is gone.
+        here = {m.pk for m in self.placements}
+        self.coming = list(
+            Membership.objects.filter(
+                batch=batch, lab_group__in=self.removed, cancelled_at=None, starts__gt=timezone.now()
+            )
+            .exclude(pk__in=here)
+            .order_by("starts", "pk")
+        )
+        for m in self.coming:
+            target = self.removed[m.lab_group_id]
+            self.lab[m.pk] = year_change.matching(self.names, target) if target else None
         self.assigned = {}
         if data["split"] != "none" and self.names:
             self._split(everyone=data["split"] == "everyone")
 
     def _split(self, everyone):
-        studying = [m for m in self.placements if m.status in STUDYING]
+        studying = [m for m in self.placements if m.status in STUDYING and m.student.user.is_active]
         waiting = [m for m in studying if everyone or self.lab[m.pk] is None]
         sizes = dict.fromkeys(self.names, 0)
         if not everyone:
@@ -206,14 +221,14 @@ class LabPlan:
         ]
 
     def reviewed(self):
-        rows = [[m.pk, m.lab_group_id, m.status, self.lab[m.pk]] for m in self.placements]
+        rows = [[m.pk, m.lab_group_id, m.status, self.lab[m.pk]] for m in [*self.placements, *self.coming]]
         return hashlib.sha256(json.dumps(sorted(rows, key=lambda r: r[0])).encode()).hexdigest()[:16]
 
     def preview(self):
         totals = dict.fromkeys(self.names, 0)
         without = 0
         for m in self.placements:
-            if m.status not in STUDYING:
+            if m.status not in STUDYING or not m.student.user.is_active:
                 continue
             if self.lab[m.pk]:
                 totals[self.lab[m.pk]] += 1
@@ -232,7 +247,7 @@ class LabPlan:
                 for name in self.names
             ],
             "without": without,
-            "moving": len(self.moving),
+            "moving": len({m.student_id for m in [*self.moving, *self.coming]}),
             "subjects": sorted(set(taught)),
             "classes": documents.classes_only_for(self.batch, self.removed),
             "reviewed": self.reviewed(),
@@ -253,10 +268,10 @@ def save_labs(actor, data):
     """Rename, add and remove lab groups, and give students their new ones, all or nothing."""
     batch = _open(actor, data["batch"])
     plan = LabPlan(batch, data)
-    moving = plan.moving
-    if moving and data["reviewed"] != plan.reviewed():
+    moving, coming = plan.moving, plan.coming
+    if (moving or coming) and data["reviewed"] != plan.reviewed():
         raise ValidationError("This batch's students changed since you checked. Look at the split again.")
-    if moving:
+    if moving or coming:
         academic.require(actor, "roster.manage")
     before = sorted(lab.name for lab in plan.existing.values())
     # Another lab may take the name of one being removed, so those go first.
@@ -297,6 +312,7 @@ def save_labs(actor, data):
         if not lab["id"]:
             labs[lab["name"]] = LabGroup.objects.create(batch=batch, name=lab["name"])
     moved = _move_labs(actor, batch, plan, moving, labs, data["split"]) if moving else 0
+    moved += _correct(plan, coming, labs)
     for pk in plan.removed:
         _delete_unused_lab(plan.existing[pk])
     if renames or plan.removed:
@@ -311,17 +327,25 @@ def save_labs(actor, data):
     return moved
 
 
+def _correct(plan, placements, labs):
+    """Give placements that have not started yet their lab group, in place."""
+    starting = {}
+    for m in placements:
+        m.lab_group = labs.get(plan.lab[m.pk])
+        starting.setdefault(m.starts, []).append(m.student_id)
+    Membership.objects.bulk_update(placements, ["lab_group"])
+    for starts, ids in starting.items():
+        roster.rebuild_enrolments(ids, starts)
+    return len(placements)
+
+
 def _move_labs(actor, batch, plan, moving, labs, split):
     now = timezone.now()
     ids = [m.student_id for m in moving]
     if moving[0].starts > now:
         # Next year's plan has not happened yet, so it is corrected in place. Undoing the year change
         # still covers these students.
-        for m in moving:
-            m.lab_group = labs.get(plan.lab[m.pk])
-        Membership.objects.bulk_update(moving, ["lab_group"])
-        roster.rebuild_enrolments(ids, moving[0].starts)
-        return len(moving)
+        return _correct(plan, moving, labs)
     later = set(
         Membership.objects.filter(student__in=ids, starts__gt=now, cancelled_at=None).values_list(
             "student_id", flat=True

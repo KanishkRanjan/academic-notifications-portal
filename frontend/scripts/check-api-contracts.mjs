@@ -34,14 +34,15 @@ async function schemas(name) {
   );
   return import(pathToFileURL(file).href);
 }
-await schemas("saved"); // The next one imports it.
+// The next one imports these two.
+await schemas("saved");
+const documents = await schemas("documents");
 const client = await schemas("api");
 const academic = await schemas("academic");
 const management = await schemas("management");
 const onboarding = await schemas("onboarding");
 const meetings = await schemas("meetings");
 const uploads = await schemas("uploads");
-const documents = await schemas("documents");
 const audiences = await schemas("audiences");
 const reporting = await schemas("reports");
 const cookies = new Map();

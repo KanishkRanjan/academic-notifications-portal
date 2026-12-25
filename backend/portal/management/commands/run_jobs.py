@@ -18,7 +18,13 @@ OFTEN = (
     ("process_meet_jobs", {"limit": 20}),
 )
 # After a restart these run again on the same day. That asks nobody twice.
-DAILY = (("queue_reminders", {}), ("prune_auth_limits", {}), ("prune_uploads", {}), ("clearsessions", {}))
+DAILY = (
+    ("queue_reminders", {}),
+    ("prune_auth_limits", {}),
+    ("prune_uploads", {}),
+    ("prune_previews", {}),
+    ("clearsessions", {}),
+)
 MORNING = 7  # o’clock at the college
 
 

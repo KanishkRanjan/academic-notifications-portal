@@ -82,6 +82,13 @@ const listed = (meeting: Meeting) =>
   !meeting.cancelled || collegeDate(meeting.starts) >= collegeToday();
 const isToday = (meeting: Meeting) =>
   collegeDate(meeting.starts) === collegeToday();
+/** One that starts late in the evening goes on after midnight. Django counts it the same way. */
+const LONGEST = 3 * 60 * MINUTE;
+const isOver = (meeting: Meeting, now: number) =>
+  at(meeting) < now - LONGEST && !isToday(meeting);
+/** Whether it is a meeting to join: today's, or one that began before midnight. */
+const isCurrent = (meeting: Meeting, now: number) =>
+  isToday(meeting) || (at(meeting) <= now && !isOver(meeting, now));
 const part = (value: string, options: Intl.DateTimeFormatOptions) =>
   new Date(value).toLocaleDateString("en-IN", { ...options, timeZone: ZONE });
 /** Whether this person looks after the meeting, and does not only attend it. */
@@ -150,7 +157,7 @@ export function arrange(meetings: Listed[], now: number) {
     next &&
     isToday(next) &&
     (at(next) - now <= 15 * MINUTE || now - at(last) >= 60 * MINUTE);
-  const first = last && isToday(last) && !replaced ? last : next;
+  const first = last && isCurrent(last, now) && !replaced ? last : next;
   return {
     first,
     rest: sorted.filter(
@@ -178,7 +185,7 @@ function distance(meeting: Meeting, now: number) {
   const left = at(meeting) - now;
   if (Math.abs(left) < MINUTE) return "Starting now";
   if (left < 0)
-    return isToday(meeting)
+    return isCurrent(meeting, now)
       ? `Started ${span(-left)} ago`
       : `Was on ${part(meeting.starts, { day: "numeric", month: "short" })}`;
   if (isToday(meeting)) return `Starts in ${span(left)}`;
@@ -322,7 +329,7 @@ function MeetingList({
   const { first, rest, earlier } = arrange(together(meetings, now), now);
   const coming = usePage(rest, "coming");
   const past = usePage(earlier, "earlier");
-  const today = first && isToday(first);
+  const today = first && isCurrent(first, now);
   const joins = first?.joinable && today;
   const waiting = earlier.filter(({ calls }) => calls.some(toImport)).length;
   return (
@@ -1188,8 +1195,8 @@ function MeetingPage({
   const heading = useId();
   const now = useNow();
   const { offline } = useConnection();
-  const today = isToday(meeting);
-  const over = !today && at(meeting) < now;
+  const today = isCurrent(meeting, now);
+  const over = isOver(meeting, now);
   const [shown, setShown] = useState<"change" | "cancel" | null>(null);
   const { change } = meeting;
   const changeable = calls.filter((call) => call.change);

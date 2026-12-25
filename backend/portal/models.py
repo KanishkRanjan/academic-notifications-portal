@@ -648,6 +648,11 @@ class FormVersion(models.Model):
             self.published_at = timezone.now()
         super().save(*args, **kwargs)
 
+    @property
+    def replaced(self):
+        """Whether a newer version of the form is out, so that nobody can answer this one any more."""
+        return FormVersion.objects.filter(form=self.form_id, published=True, number__gt=self.number).exists()
+
 
 class Submission(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -725,6 +730,13 @@ class AnonymousAnswer(models.Model):
 
 class GoogleIdentity(models.Model):
     user = models.OneToOneField(USER, on_delete=models.PROTECT)
+    subject = models.CharField(max_length=200, unique=True)
+
+
+class FormerGoogleIdentity(models.Model):
+    """A Google account that somebody used before. The attendance of older calls still names it."""
+
+    user = models.ForeignKey(USER, on_delete=models.CASCADE)
     subject = models.CharField(max_length=200, unique=True)
 
 

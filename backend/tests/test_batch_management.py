@@ -286,6 +286,29 @@ class BatchManagementTests(TestCase):
         self.labs(removed=[(fresh.pk, None)])
         self.assertFalse(LabGroup.objects.filter(pk=fresh.pk).exists())
 
+    def test_a_removed_lab_keeps_nobody_who_comes_later(self):
+        coming, away = self.add(self.other), self.people[0]
+        starts = timezone.now() + timedelta(days=5)
+        move = {
+            "student_id": coming.pk,
+            "batch_id": self.batch.pk,
+            "lab_group_id": self.enigma.pk,
+            "status": "active",
+        }
+        roster.confirm(self.owner, roster.prepare(self.owner, uuid.uuid4(), [move], starts))
+        User.objects.filter(pk=away.user_id).update(is_active=False)
+        preview = self.labs(removed=[(self.enigma.pk, "Lambda")])
+        self.assertEqual(preview["moving"], 4)
+        # The deactivated student is not counted as somebody who studies there.
+        self.assertEqual([lab["students"] for lab in preview["labs"]], [2])
+        self.assertEqual(self.lab_of(away), "Lambda")
+        planned = Membership.objects.get(student=coming, starts=starts, cancelled_at=None)
+        self.assertEqual(planned.lab_group, self.lambda_lab)
+        self.assertIsNone(self.lab_of(coming))
+        self.labs(removed=[(self.lambda_lab.pk, None)])
+        planned.refresh_from_db()
+        self.assertIsNone(planned.lab_group)
+
     def test_stale_split_is_refused(self):
         data = {
             "batch": self.batch,

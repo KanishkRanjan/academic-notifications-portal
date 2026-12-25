@@ -8,6 +8,7 @@ import {
   type AcademicData,
   errorMessage,
 } from "../lib/academic";
+import { collegeMoment } from "../lib/documents";
 import { updatePortalLocation, usePortalTab } from "../lib/portal-location";
 import {
   Dialog,
@@ -646,7 +647,7 @@ function StudentAccounts({
                   admission_cohort: cohort,
                   batch,
                   placement_exception: placementException,
-                  ...(starts ? { starts: new Date(starts).toISOString() } : {}),
+                  ...(starts ? { starts: collegeMoment(starts) } : {}),
                 };
                 await api(
                   "academic/students",
@@ -774,8 +775,7 @@ function StudentAccounts({
               />
             </label>
             <p className="fine-print">
-              Times use your device timezone. Academic dates are checked in{" "}
-              {data.time_zone}.
+              Dates and times are college time ({data.time_zone}).
             </p>
             <button
               className="button primary"

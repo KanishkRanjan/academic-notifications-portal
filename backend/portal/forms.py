@@ -188,7 +188,7 @@ def _check(user, version, data):
         or not version.audience.filter(pk=user.pk).exists()
     ):
         raise ValidationError("This form is closed or you are outside its audience.")
-    if FormVersion.objects.filter(form=version.form, published=True, number__gt=version.number).exists():
+    if version.replaced:
         raise ValidationError("This version was replaced. Open the current form.")
     validate_answers(version, data, user)
     previous = Submission.objects.filter(version=version, user=user).first()

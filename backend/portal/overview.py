@@ -394,10 +394,12 @@ def _day(moment):
 
 def meetings_ahead(user, days, resolver=None):
     """The meetings of these days that still take place, today first, that this person sees on the Meetings page."""
-    start = documents.at(documents.today(), "00:00")
+    today = documents.at(documents.today(), "00:00")
     found = list(
         Meeting.objects.filter(
-            cancelled_at=None, starts__gte=start, starts__lt=start + datetime.timedelta(days=days)
+            cancelled_at=None,
+            starts__gte=meetings.not_over_since(),
+            starts__lt=today + datetime.timedelta(days=days),
         )
         .select_related("area__scope__batch", "area__scope__offering", "area__category")
         .order_by("starts", "pk")
@@ -416,7 +418,15 @@ def meetings_ahead(user, days, resolver=None):
         return meeting.pk in invited if meeting.audience_snapshotted else meetings.member(user, meeting)
 
     return [
-        {"id": m.pk, "title": m.title, "starts": m.starts.isoformat(), "audience": m.audience_label}
+        {
+            "id": m.pk,
+            "title": m.title,
+            "starts": m.starts.isoformat(),
+            "minutes": m.minutes,
+            "audience": m.audience_label,
+            # Staff see the calls of a divided meeting together. A student has only their own.
+            "group": str(m.group) if m.group and resolver else None,
+        }
         for m in found
         if sees(m)
     ]

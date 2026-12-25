@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from google.auth import crypt, jwt
 
-from portal.models import AccountMail, Batch, GoogleIdentity, Scope, Student
+from portal.models import AccountMail, Batch, FormerGoogleIdentity, GoogleIdentity, Scope, Student
 
 
 @override_settings(
@@ -146,6 +146,8 @@ class StudentSignInTests(TestCase):
         self.student.refresh_from_db()
         self.assertEqual(self.student.email, request["email"])
         self.assertEqual(GoogleIdentity.objects.get(user=self.student).subject, "7802")
+        # Attendance of earlier calls still finds them by the old account.
+        self.assertEqual(FormerGoogleIdentity.objects.get(user=self.student).subject, "7801")
         self.assertIsNone(old_browser.get("/api/session").json()["user"])
         self.assertEqual(self.post(Client(), "student-google/redeem", {"token": token}).status_code, 400)
 

@@ -101,7 +101,11 @@ def _document(recipient):
             place = re.sub(r"\b[A-Z][a-z]+\b", lambda word: word[0].lower(), seat.position)
             ends = timezone.localtime(seat.ends, reports.zone())
             own = f"Room {seat.room}, {place.replace(' · ', ', ')}\n{when(seat.starts)} to {ends:%H:%M}"
-        news = ["The seating plan has changed."] if changed and seat else []
+        corrected = document.revisions.filter(item=revision.item, number__lt=revision.number).exists()
+        if corrected:
+            news = [line(revision)]  # Staff changed the words of the notice, not the plan.
+        else:
+            news = ["The seating plan has changed."] if changed and seat else []
         return [*news, own, f"See your exams:\n{address('/examinations')}"]
     note = document.context.get("note", "").strip()
     return [

@@ -14,7 +14,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 from . import access
-from .models import GoogleIdentity, MeetAccount, MeetAuthorization
+from .models import FormerGoogleIdentity, GoogleIdentity, MeetAccount, MeetAuthorization
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -211,6 +211,7 @@ def complete(request):
             raise ValidationError(
                 "This Google identity conflicts with an existing connection. Contact an administrator."
             )
+        FormerGoogleIdentity.objects.filter(subject=subject).delete()
         GoogleIdentity.objects.get_or_create(user=request.user, subject=subject)
         access.audit(request.user, "google.connected", purpose, "Verified Google account connection")
 

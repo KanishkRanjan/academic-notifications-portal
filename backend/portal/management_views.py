@@ -4,7 +4,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from . import access, audiences, publishing, reports
 from .models import Area, Category, Role, Scope, Overwrite, Outbox
@@ -189,10 +189,9 @@ def role_overview(actor):
     college = access.college_scope()
     now = timezone.now()
     roles = list(Role.objects.filter(archived_at=None).order_by("-rank", "name", "pk"))
-    members = {}
     current = Assignment.objects.filter(revoked_at=None).filter(Q(ends__isnull=True) | Q(ends__gt=now))
-    for role_id in current.values_list("role_id", flat=True):
-        members[role_id] = members.get(role_id, 0) + 1
+    # Somebody may hold a role in several places, and is still one person.
+    members = dict(current.values_list("role_id").annotate(Count("user", distinct=True)).order_by())
     role_rows = []
     for role in roles:
         problem = delegation.problem(role, college)

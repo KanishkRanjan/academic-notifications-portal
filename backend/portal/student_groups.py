@@ -461,7 +461,9 @@ def create_groups(actor, result, period, year):
 def confirm(actor, operation_id, reason):
     require(actor, "accounts.provision")
     state = access.lock_portal()
-    operation = GroupSetupPreview.objects.select_for_update().get(pk=operation_id, actor=actor)
+    operation = GroupSetupPreview.objects.select_for_update().filter(pk=operation_id, actor=actor).first()
+    if operation is None:
+        raise ValidationError("This preview expired. Preview the group setup again.")
     data, result = operation.inputs, operation.result
     if operation.confirmed:
         return {"count": len(result["rows"]), "confirmed": True}

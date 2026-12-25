@@ -18,7 +18,7 @@ import {
   dateLabel,
 } from "../lib/api";
 
-import { dateTimeInput, typedMoment } from "../lib/documents";
+import { collegeMoment, dateTimeInput, typedMoment } from "../lib/documents";
 import { useConnection } from "../lib/saved";
 import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
@@ -797,9 +797,7 @@ export function Workspace({
                   <p>{summary}</p>
                 </div>
               </div>
-              {deadline && (
-                <p>Deadline {dateLabel(new Date(deadline).toISOString())}</p>
-              )}
+              {deadline && <p>Deadline {dateLabel(collegeMoment(deadline))}</p>}
               {includeAction && actionLabel && (
                 <p className="muted">{actionLabel}</p>
               )}

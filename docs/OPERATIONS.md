@@ -124,7 +124,7 @@ Limits use hashed identifiers and PostgreSQL transactions across workers. Recove
 
 The application uses `REMOTE_ADDR`. Behind the supplied gateway that would be the gateway for everybody, so the gateway writes the real address into `X-Client-Address`, replacing whatever a visitor sent. Never set `TRUST_CLIENT_ADDRESS=1` where Django can be reached without that gateway. If another proxy is put in front of the gateway, such as Cloudflare's, name its addresses in Caddy's `trusted_proxies` first, or all its visitors count as one. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
 
-`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions and form files that were never sent. To run them alone:
+`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions, form files that were never sent and previews of uploaded student lists. To run them alone:
 
 ```sh
 ./scripts/manage deliver_account_mail

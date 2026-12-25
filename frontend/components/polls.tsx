@@ -13,6 +13,7 @@ import { api, okSchema, type Poll } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
   collegeDate,
+  collegeMoment,
   collegeToday,
   dateTimeInput,
   typedMoment,
@@ -586,7 +587,7 @@ function PollCreator({ created }: { created: () => void }) {
             options: lines(options),
             mode,
             audience,
-            deadline: new Date(deadline).toISOString(),
+            deadline: collegeMoment(deadline),
           };
           const key = JSON.stringify(poll);
           if (attempt.current.key !== key)

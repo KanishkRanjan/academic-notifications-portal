@@ -19,6 +19,7 @@ from portal.models import (
     AttendanceSession,
     Audit,
     Conference,
+    FormerGoogleIdentity,
     GoogleIdentity,
     MeetAccount,
     MeetAuthorization,
@@ -89,6 +90,8 @@ class ProviderFixture(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/userinfo":
             return self.reply(self.server.info)
+        if path.startswith("/v2/spaces/"):
+            return self.reply({"name": path.removeprefix("/v2/")}, self.server.space_status)
         record = {
             "name": "conferenceRecords/call1",
             "space": self.server.space,
@@ -201,7 +204,7 @@ class MeetConnectorTests(TestCase):
         self.server.fail_create = self.server.fail_import = self.server.fail_token = self.server.active = (
             False
         )
-        self.server.space = "spaces/space1"
+        self.server.space, self.server.space_status = "spaces/space1", 200
         self.server.made, self.server.access, self.server.members, self.server.patch = 0, None, {}, 200
         self.key = Fernet.generate_key().decode()
         self.settings_override = override_settings(
@@ -495,6 +498,10 @@ class MeetConnectorTests(TestCase):
         self.assertTrue(matched["in_audience"])
         self.assertEqual(len([r for r in report["rows"] if r["user_id"] is None]), 1)
         self.assertNotIn(self.student.pk, [r["user_id"] for r in report["without_matched_session"]])
+        # With another Google account since then, the old call is still theirs.
+        GoogleIdentity.objects.filter(user=self.student).update(subject="333")
+        FormerGoogleIdentity.objects.create(user=self.student, subject="222")
+        self.assertEqual(self.client.get(f"/api/conferences/{conference.pk}/attendance").json(), report)
         self.import_conference(conference)
         self.assertEqual(AttendanceSession.objects.count(), 4)
         self.assertTrue(any("pageToken=page-two" in r[1] for r in self.server.requests))
@@ -806,6 +813,104 @@ class MeetConnectorTests(TestCase):
         self.later()
         self.assertEqual(len(self.sent("POST", path)), everyone + 2)
         self.assertEqual(self.client.get("/api/meetings").json()[0]["guests"]["refused"], 0)
+
+    def test_a_google_account_that_may_not_invite_blames_no_address(self):
+        self.connect()
+        self.many(10)
+        path = "/v2/spaces/space1/members"
+        # Google does not let the account at the call at all.
+        self.server.members, self.server.space_status = {self.student.email: 403}, 403
+        for n in range(10):
+            self.server.members[f"extra{n}@example.invalid"] = 403
+        meeting = self.made(entry="invited")
+        MeetJob.objects.filter(kind="guests").update(next_attempt=timezone.now())
+        while meetings.process_one():
+            pass
+        job = MeetJob.objects.get(kind="guests")
+        self.assertEqual((job.status, job.error[:25]), ("failed", "Google did not allow this"))
+        self.assertFalse(meeting.guests.filter(status="refused").exists())
+        # Or it may see the call, but not invite anybody. A few tries are enough to know.
+        User.objects.filter(pk__in=meeting.audience.exclude(username__startswith="extra")).update(
+            is_active=False
+        )
+        self.server.space_status, before = 200, len(self.sent("POST", path))
+        again = {"operation": str(uuid.uuid4()), "kind": "guests"}
+        self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", again).status_code, 200)
+        self.later()
+        self.assertEqual(MeetJob.objects.get(pk=again["operation"]).status, "failed")
+        self.assertEqual(len(self.sent("POST", path)) - before, meetings.TOO_MANY_REFUSED)
+        self.assertFalse(meeting.guests.filter(status="refused").exists())
+
+    def test_guests_are_invited_after_whoever_made_the_meeting_has_left(self):
+        self.connect()
+        staff = self.staff("leaver", ["meeting.create"])
+        response = self.post(
+            "meetings",
+            {
+                "operation": str(uuid.uuid4()),
+                "title": "Synthetic viva",
+                "audience": audience(self.area.pk),
+                "starts": timezone.now().isoformat(),
+                "mode": "create",
+                "join_uri": "",
+                "entry": "invited",
+            },
+            staff,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        meeting = Meeting.objects.get(pk=response.json()["id"])
+        User.objects.filter(username="leaver").update(is_active=False)
+        self.later()
+        guests = meeting.guests.filter(cohost=False)
+        self.assertTrue(guests.filter(user=self.student, status="added").exists())
+        self.student.email = "new.address@example.invalid"
+        self.student.save()
+        meetings.address_changed(self.student)
+        self.later()
+        self.assertIn({"email": self.student.email}, self.sent("POST", f"/v2/{meeting.space}/members"))
+        self.assertFalse(guests.exclude(status="added").exists())
+
+    def test_a_deactivated_student_is_invited_only_after_coming_back(self):
+        from portal import academic
+
+        self.connect()
+        self.server.members = {self.student.email: 429}
+        meeting = self.made(entry="invited")
+        self.later()
+        self.assertEqual(meeting.guests.get(user=self.student).status, "waiting")
+        self.server.members, before = {}, len(self.server.requests)
+        change = {"student": self.student.student, "reason": "Test"}
+        academic.set_student_active(self.owner, {**change, "active": False})
+        self.later()
+        self.assertFalse([r for r in self.server.requests[before:] if self.student.email in r[2]])
+        self.assertEqual(meeting.guests.get(user=self.student).status, "waiting")
+        self.assertEqual(MeetJob.objects.get(kind="guests").status, "succeeded")
+        academic.set_student_active(self.owner, {**change, "active": True})
+        self.later()
+        self.assertEqual(meeting.guests.get(user=self.student).status, "added")
+
+    def test_an_evening_meeting_goes_on_after_midnight(self):
+        from datetime import datetime
+
+        from portal import overview, reports
+
+        start = datetime(2027, 1, 12, 23, 30, tzinfo=reports.zone())
+        self.connect()
+        meeting = self.made(starts=start.isoformat())
+        for minutes, over in ((35, False), (170, False), (185, True)):
+            with (
+                self.subTest(minutes=minutes),
+                patch("django.utils.timezone.now", return_value=start + timedelta(minutes=minutes)),
+            ):
+                self.assertEqual(meetings.over(meeting), over)
+                self.assertEqual(len(overview.meetings_ahead(self.student, 14)), 0 if over else 1)
+                [row] = meetings.listing(self.owner)
+                self.assertEqual(row["change"] is None, over)
+        # In the daytime the whole day counts, as before.
+        Meeting.objects.filter(pk=meeting.pk).update(starts=start.replace(hour=9))
+        meeting.refresh_from_db()
+        with patch("django.utils.timezone.now", return_value=start):
+            self.assertFalse(meetings.over(meeting))
 
     def test_a_busy_google_does_not_lose_or_repeat_a_guest(self):
         self.connect()
