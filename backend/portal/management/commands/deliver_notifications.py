@@ -6,7 +6,7 @@ from django.db.models import Max
 from django.utils import timezone
 from portal import emails, meetings, phones, reminders, reports
 from portal.models import DeliveryAttempt, Outbox, Preference, ScanOverrideAlert, Seat
-from portal.access import class_card_batch_id, has_global
+from portal.access import class_card_batches, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message, told_newer
 from portal.ses_mail import NO_ANSWER, NOT_SENT
 
@@ -87,8 +87,7 @@ class Command(BaseCommand):
         if not recipient.user.is_active:
             return "The account is inactive."
         if item.kind == "timetable":
-            batch_id = item.area.scope.batch_id
-            if batch_id is None or batch_id != class_card_batch_id(recipient.user):
+            if item.area.scope.batch_id not in class_card_batches(recipient.user):
                 return "Class card does not match the recipient’s current batch."
         if reminding and not reminders.still_needed(recipient, now):
             return "Reminder is no longer required."

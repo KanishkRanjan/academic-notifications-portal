@@ -22,6 +22,7 @@ from .models import (
     Submission,
     Upload,
 )
+from .roster import studying
 
 SHOWN = 5
 AHEAD = 14  # days to look for classes and meetings
@@ -43,10 +44,9 @@ def read(user):
 def inbox(user, *related):
     """This person's notices, newest first, with what is left to do and whether each one is unread."""
     now = timezone.now()
-    batch_id = access.class_card_batch_id(user)
-    visible = ~Q(revision__item__kind="timetable")
-    if batch_id is not None:
-        visible |= Q(revision__item__area__scope__batch_id=batch_id)
+    visible = ~Q(revision__item__kind="timetable") | Q(
+        revision__item__area__scope__batch_id__in=access.class_card_batches(user)
+    )
     records = list(
         Recipient.objects.filter(
             visible,
@@ -159,7 +159,7 @@ def next_classes(user, now):
     covered, off = False, documents.holidays(today, today).get(today)
     found_on = {
         "today": today.isoformat(),
-        "placed": access.class_card_batch_id(user) is not None,
+        "placed": studying(now).filter(student__user=user).exists(),
         "holiday": off,
     }
     for week in range(AHEAD // 7 + 1):

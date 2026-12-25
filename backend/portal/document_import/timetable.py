@@ -2,6 +2,7 @@
 
 import datetime
 import re
+import unicodedata
 from collections import defaultdict
 
 from ..dates import FIRST, LAST
@@ -69,7 +70,18 @@ def clock(value):
 
 
 def normal(text):
-    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+    """Text to compare names by: letters of every script, digits, and the signs in “C++” and “C#”."""
+    text = unicodedata.normalize("NFC", (text or "").casefold())
+    signs = {n for m in re.finditer(r"(?<=[^\W_])[+#]+(?!\w)", text) for n in range(*m.span())}
+    kept = (
+        c
+        if n in signs or unicodedata.category(c)[0] in "LMN"
+        else ""
+        if unicodedata.category(c) == "Cf"
+        else " "
+        for n, c in enumerate(text)
+    )
+    return " ".join("".join(kept).split())
 
 
 def describe(text, room_pattern):
@@ -122,7 +134,15 @@ class Columns:
                 continue
             self.slots.append({"x0": cell.x0, "x1": cell.x1, "start": start, "end": end, "label": cell.text})
         for previous, slot in zip(self.slots, self.slots[1:]):
-            if slot["start"] != previous["end"]:
+            if slot["start"] < previous["end"]:
+                issues.block(
+                    "slot_order",
+                    f"The heading “{slot['label']}” was read as {clock(slot['start'])}–{clock(slot['end'])}, "
+                    f"but the one before it ends at {clock(previous['end'])}. Write afternoon times as 13:30, "
+                    "then upload the sheet again.",
+                    page=self.page,
+                )
+            elif slot["start"] != previous["end"]:
                 issues.warn(
                     "slot_gap",
                     f"Time headings jump from {clock(previous['end'])} to {clock(slot['start'])}.",
@@ -380,6 +400,7 @@ def _check(sessions, issues):
                     "double_booked",
                     f"{a['text']} and {b['text']} overlap for the same group on {a['day_label']}.",
                     session=b,
+                    other=a,
                 )
             rooms = set(a["rooms"]) & set(b["rooms"])
             if rooms and normal(a["subject"]) != normal(b["subject"]):
@@ -388,4 +409,5 @@ def _check(sessions, issues):
                     f"Room {', '.join(sorted(rooms))} hosts {a['text']} and {b['text']} at the same time on "
                     f"{a['day_label']}.",
                     session=b,
+                    other=a,
                 )

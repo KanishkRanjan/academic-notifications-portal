@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, okSchema } from "../lib/api";
 import {
+  holidaysShown,
   addDays,
   classTitle,
   clockLabel,
@@ -129,7 +130,11 @@ export function MySchedule() {
       active = false;
     };
   }, [monday, attempt]);
-  const holidays = shown?.data.classes.holidays ?? [];
+  const holidays = holidaysShown(
+    monday,
+    shown?.data.classes.holidays ?? [],
+    entries.map((entry) => entry.date),
+  );
   const missing =
     shown && !shown.data.classes.covered
       ? "No timetable has been published for this week yet."
@@ -173,9 +178,10 @@ export function MySchedule() {
           <StaffNote note={shown.data.classes.note} />
           {entries.length || holidays.length ? (
             <>
-              {!shown.data.classes.sessions.length && !holidays.length && (
-                <p className="staff-note">{missing}</p>
-              )}
+              {!shown.data.classes.sessions.length &&
+                !(shown.data.classes.covered && holidays.length) && (
+                  <p className="staff-note">{missing}</p>
+                )}
               <WeekCalendar
                 key={shown.monday}
                 monday={shown.monday}

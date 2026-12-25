@@ -660,6 +660,32 @@ def _take_over(revision, last):
     GuestViewDaily.objects.filter(revision=last).update(revision=revision)
 
 
+def show_again(actor, earlier, last):
+    """Put the words of an earlier version back in the place of the last one, without telling anybody."""
+    revision = Revision(
+        item=earlier.item,
+        number=last.item.revisions.order_by("-number").values_list("number", flat=True).first() + 1,
+        author=actor,
+        title=earlier.title,
+        body=earlier.body,
+        summary=earlier.summary,
+        announce=earlier.announce,
+        state="published",
+    )
+    revision.save()
+    _take_over(revision, last)
+    revision.fingerprint = fingerprint(revision)
+    revision.save()
+    waiting = Outbox.objects.filter(status__in=["queued", "retry"])
+    # Who never got a message about the earlier version still gets this one.
+    untold = waiting.filter(recipient__revision__item=revision.item).exclude(recipient__revision=revision)
+    waiting.filter(recipient__revision=revision).exclude(
+        recipient__user__in=untold.values("recipient__user")
+    ).update(status="skipped", error="The timetable was taken down before this was sent.")
+    audit(actor, "revision.publish", revision.pk, details={"quiet": True, "replaces": last.pk})
+    return revision
+
+
 @transaction.atomic
 def transition(actor, revision, action, targets=None, tell=True, seen=None):
     """Move a revision through review and publication.

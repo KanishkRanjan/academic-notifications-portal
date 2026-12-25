@@ -117,7 +117,9 @@ def update(actor, data):
             batch.name = name
             batch.save(update_fields=["name"])
 
+        named = documents.named_after(batch)
         audiences.relabel(batch, rename)
+        documents.rename(named)
         _refresh_names(batch)
         google_calendar.queue_names(batch)
         for entry in entries:

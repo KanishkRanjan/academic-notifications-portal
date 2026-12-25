@@ -123,8 +123,10 @@ def _document(recipient):
             news = ["The seating plan has changed."] if changed and seat else []
         return [*news, own, f"See your exams:\n{address('/examinations')}"]
     note = document.context.get("note", "").strip()
+    first = documents.span(document)[0]
     return [
         "Your timetable has changed." if changed else "Your timetable is ready.",
+        *([f"It counts from {documents.spoken(first, True)}."] if first > documents.today() else []),
         *([note] if note else []),
         f"See your classes:\n{address('/class-card')}",
     ]

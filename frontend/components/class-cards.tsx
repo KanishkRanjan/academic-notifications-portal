@@ -5,6 +5,7 @@ import { Pencil, Plus } from "lucide-react";
 import type { z } from "zod";
 import { api } from "../lib/api";
 import {
+  holidaysShown,
   addDays,
   classTitle,
   batchWeekSchema,
@@ -249,7 +250,9 @@ function BatchWeek({
                 }
               />
             ) : (
-              !(found.covered && found.holidays.length) && (
+              !(
+                found.covered && holidaysShown(week, found.holidays, []).length
+              ) && (
                 <p className="empty">
                   {found.covered
                     ? `Batch ${batch.name} has no classes`

@@ -8,7 +8,7 @@
     "start": "next start --hostname 127.0.0.1 --port 3100",
     "typecheck": "next typegen && tsc --noEmit",
     "test:contracts": "node scripts/check-api-contracts.mjs",
-    "test:times": "node scripts/check-times.mjs && node --no-warnings --experimental-strip-types scripts/check-next-classes.mjs",
+    "test:times": "node scripts/check-times.mjs && node --no-warnings --experimental-strip-types scripts/check-next-classes.mjs && node --no-warnings --experimental-strip-types scripts/check-timetables.mjs",
     "postinstall": "node scripts/copy-pdf-assets.mjs"
   },
   "dependencies": {
