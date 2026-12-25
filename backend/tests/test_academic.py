@@ -390,7 +390,7 @@ class AcademicAdministrationTests(TestCase):
 
     def test_subject_codes_are_explained_and_differ_in_more_than_capitals(self):
         self.assertIn(
-            "without spaces", str(self.post("subjects", {"name": "Maths", "code": "MA 201"}).json())
+            "no spaces, such as", str(self.post("subjects", {"name": "Maths", "code": "MA 201"}).json())
         )
         self.assertEqual(self.post("subjects", {"name": "Maths", "code": "MA201"}).status_code, 201)
         again = self.post("subjects", {"name": "Maths", "code": "ma201"})

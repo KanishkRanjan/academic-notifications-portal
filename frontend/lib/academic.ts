@@ -19,6 +19,8 @@ export const academicSchema = z.object({
       name: z.string(),
       starts: z.string(),
       ends: z.string(),
+      /** An announcement about it is up. */
+      told: z.boolean(),
     }),
   ),
   /** Whether this person may also send an announcement to the whole college. */
@@ -35,9 +37,9 @@ export const academicSchema = z.object({
       areas: z.array(z.object({ id: z.number(), category__name: z.string() })),
     }),
   ),
-  cohorts: z.array(
+  admission_years: z.array(
     z.object({
-      id: z.number(),
+      year: z.number(),
       name: z.string(),
       study_year: z.number().nullable(),
     }),

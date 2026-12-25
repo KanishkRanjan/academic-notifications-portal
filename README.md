@@ -112,7 +112,7 @@ Name,Email,Roll No.,Batch,Lab group,Minor,Minor group
 Example Student,student@example.invalid,000247,Hopper,Lambda,Entrepreneurship,E2
 ```
 
-The first three columns are required. Enter roll numbers as text in Excel to preserve leading zeros. Staff can use the file’s batch and lab assignments or ask the portal to balance them. Existing students keep their placements unless staff explicitly select them for a change. The preview shows before and after assignments, group counts, and row errors. Confirmation applies the reviewed plan in a transaction and records the reason.
+The first three columns are required. “Roll No” and “Roll Number” work too. Enter roll numbers as text in Excel to preserve leading zeros. Staff can use the file’s batch and lab assignments or ask the portal to balance them. Existing students keep their placements unless staff explicitly select them for a change. The preview shows before and after assignments, group counts, and row errors. Confirmation applies the reviewed plan in a transaction and records the reason.
 
 Use **Minor allocations** to set up minors and optional groups or assign them to existing students in Year 2 or later. Students become eligible when their new Year 2 placement takes effect. During setup, staff can optionally queue Google sign-in instructions for new students.
 

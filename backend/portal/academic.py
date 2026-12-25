@@ -1,5 +1,6 @@
 """Academic setup services. Mutations share the roster transaction lock."""
 
+import re
 from datetime import timedelta
 
 from django.contrib.auth.models import User
@@ -390,6 +391,8 @@ def enable_batch_areas(actor, data):
 def create_subject(actor, data):
     require(actor)
     access.lock_portal()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", data["code"]):
+        raise ValidationError("Write the subject code with letters and numbers and no spaces, such as CS201.")
     # Codes that differ only in capitals would look like the same subject.
     if Subject.objects.filter(code__iexact=data["code"]).exists():
         raise ValidationError(f"There is already a subject with the code {data['code']}.")

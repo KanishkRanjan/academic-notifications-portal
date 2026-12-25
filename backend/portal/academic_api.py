@@ -80,14 +80,7 @@ class BatchAreasInput(StrictInput):
 
 class SubjectInput(StrictInput):
     name = serializers.CharField(max_length=100)
-    code = serializers.RegexField(
-        r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
-        max_length=30,
-        error_messages={
-            "invalid": "Use letters and numbers without spaces, such as CS201. "
-            "Dots, hyphens and underscores may follow."
-        },
-    )
+    code = serializers.CharField(max_length=30)
 
 
 class OfferingInput(StrictInput):
@@ -116,7 +109,7 @@ class StudentInput(StrictInput):
     def validate(self, attrs):
         year = attrs.pop("admission_year", None)
         if (year is None) == ("admission_cohort" not in attrs):
-            raise serializers.ValidationError("Choose the admission year.")
+            raise serializers.ValidationError({"admission_year": "Choose one admission year."})
         if year:
             # A year without students has no record yet. It is saved with its first student.
             attrs["admission_cohort"] = AdmissionCohort.objects.filter(
