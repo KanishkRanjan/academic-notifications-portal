@@ -8,6 +8,7 @@ from .issues import Issues
 DEFAULT_ROLL = r"[A-Z]\d{2}[A-Z]\d{2}[A-Z]?\d{4}"
 ROOM = re.compile(r"\bRoom\s*(?:No\.?\s*)?[:\-]?\s*([A-Z0-9][A-Z0-9\-]*)", re.I)
 ROW_LABEL = re.compile(r"^(?:(seat|bench|row)\s*)?(\d{1,3})$", re.I)
+SENTENCE = 60  # a longer text alone in its row is a note, not a heading
 EMPTY = {"", "—", "–", "-", "--", "x", "nil", "empty", "vacant", "n/a"}
 
 
@@ -40,6 +41,7 @@ def parse(grid, pattern=None):
     issues = Issues()
     seats, rooms = [], []
     room = None
+    doubt = None  # why the next seats may belong to another room
     tol = grid.tolerance
     for band in grid.bands():
         filled = [c for c in band if c.text]
@@ -47,6 +49,7 @@ def parse(grid, pattern=None):
             continue
         header = next((c for c in filled if ROOM.search(c.text) and not find_rolls(c.text, pattern)), None)
         if header:
+            doubt = None
             room = {
                 "name": ROOM.search(header.text).group(1),
                 "pages": [header.page],
@@ -74,25 +77,43 @@ def parse(grid, pattern=None):
             continue
         if band[0].page not in room["pages"]:
             room["pages"].append(band[0].page)
-            issues.note(
-                "room_continues",
-                f"Room {room['name']} continues on page {band[0].page}; its column headings carry over.",
-                band[0],
-            )
+            if grid.format == "xlsx":
+                doubt = (f"the tab “{grid.pages[band[0].page - 1]['name']}”, which names no room", filled[0])
+            else:
+                issues.note(
+                    "room_continues",
+                    f"Room {room['name']} continues on page {band[0].page}; its column headings carry over.",
+                    band[0],
+                )
         label_cell = filled[0] if ROW_LABEL.match(filled[0].text) else None
         has_roll = any(find_rolls(c.text, pattern) for c in filled)
         only_labels = len(filled) > 1 and all(ROW_LABEL.match(c.text) for c in filled)
         if not has_roll and (not label_cell or (only_labels and not room["data"])):
-            if room["data"]:
+            alone = filled[0].text if len(filled) == 1 else ""
+            if len(alone) > SENTENCE:
+                issues.note("ignored_text", f"Ignored the text “{alone}” in Room {room['name']}.", filled[0])
+                continue
+            if room["data"] and alone and alone not in (t for _, _, t in room["columns"]):
+                doubt = (f"“{alone}”", filled[0])
+            elif room["data"]:
                 issues.warn(
                     "headings_changed",
                     f"New column headings appear partway through Room {room['name']}.",
                     filled[0],
                 )
+            if room["data"]:
                 room["columns"] = []
                 room["data"] = False
             room["columns"].extend((c.x0, c.x1, c.text) for c in filled)
             continue
+        if doubt and has_roll:
+            issues.block(
+                "other_room",
+                f"The seats after {doubt[0]} were read into Room {room['name']}. If they are in another room, "
+                "write “Room” and its name above them in the sheet and upload it again.",
+                doubt[1],
+            )
+            doubt = None
         room["data"] = True
         if label_cell is None:
             issues.block(
