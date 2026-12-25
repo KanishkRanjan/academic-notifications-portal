@@ -27,7 +27,10 @@ LATER = {
     "Throttling",
     "ThrottlingException",
 }
+ASK_AGAIN = 3600  # seconds, because SES can raise or lower the rate
+AFTER_FAILURE = 60
 _next = 0.0
+_rates = {}  # region: the rate, and until when it holds
 
 
 class Postponed(Exception):
@@ -49,14 +52,20 @@ def client(region):
     )
 
 
-@lru_cache(maxsize=1)
 def rate(region):
     """How many emails a second the account may send."""
-    try:
-        return max(client(region).get_account()["SendQuota"]["MaxSendRate"], 0.1)
-    except (BotoCoreError, ClientError) as error:
-        logger.warning("SES did not tell its sending rate, so one email a second: %s", reason(error))
-        return 1
+    now = time.monotonic()
+    known, until = _rates.get(region, (1, None))
+    if until is None or now >= until:
+        try:
+            known, until = max(client(region).get_account()["SendQuota"]["MaxSendRate"], 0.1), now + ASK_AGAIN
+        except (BotoCoreError, ClientError) as error:
+            logger.warning(
+                "SES did not tell its sending rate, so %g a second for now: %s", known, reason(error)
+            )
+            until = now + AFTER_FAILURE
+        _rates[region] = known, until
+    return known
 
 
 def _pace(region):

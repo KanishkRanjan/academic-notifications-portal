@@ -12,11 +12,12 @@ from portal.ses_mail import Postponed
 
 class Command(BaseCommand):
     help = "Deliver due emails and phone notifications. The default email transport writes local files."
+    stealth_options = ("go_on",)  # `run_jobs` says with it when to stop.
 
-    def handle(self, *args, **kwargs):
+    def handle(self, *args, go_on=lambda: True, **kwargs):
         delivered = 0
         channels = list(Outbox.Channel)
-        while True:
+        while go_on():
             with transaction.atomic():
                 row = (
                     Outbox.objects.select_for_update(skip_locked=True)
@@ -88,7 +89,7 @@ class Command(BaseCommand):
                 row.save()
                 DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
         if Outbox.Channel.EMAIL in channels:
-            delivered += self.deliver_scan_alerts()
+            delivered += self.deliver_scan_alerts(go_on)
         else:
             self.stdout.write("The email service asks to wait. The other emails stay queued.")
         self.stdout.write(
@@ -112,10 +113,10 @@ class Command(BaseCommand):
         DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
         return int(row.status == "sent")
 
-    def deliver_scan_alerts(self):
+    def deliver_scan_alerts(self, go_on):
         """Staff alerts for announcements published with an overridden attachment scan."""
         delivered = 0
-        while True:
+        while go_on():
             with transaction.atomic():
                 alert = (
                     ScanOverrideAlert.objects.select_for_update(skip_locked=True)
@@ -124,7 +125,7 @@ class Command(BaseCommand):
                     .first()
                 )
                 if alert is None:
-                    return delivered
+                    break
                 user = alert.user
                 skip = (
                     "The account is inactive."
@@ -146,7 +147,7 @@ class Command(BaseCommand):
                     alert.status, alert.error, alert.sent_at = "sent", "", timezone.now()
                     delivered += 1
                 except Postponed:
-                    return delivered
+                    break
                 except Exception:
                     alert.status = "failed" if alert.attempts >= 5 else "retry"
                     alert.next_attempt = timezone.now() + timedelta(minutes=2**alert.attempts)
@@ -154,3 +155,4 @@ class Command(BaseCommand):
                         "Email transport failed. Check provider logs without logging message contents."
                     )
                 alert.save()
+        return delivered

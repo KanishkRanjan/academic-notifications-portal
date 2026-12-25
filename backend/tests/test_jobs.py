@@ -6,9 +6,14 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.test import SimpleTestCase, override_settings
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
+from portal import onboarding
 from portal.management.commands import run_jobs
+from portal.models import AccountMail, Outbox
+
+from test_reports import ReportData
 
 OFTEN = [name for name, _ in run_jobs.OFTEN]
 DAILY = [name for name, _ in run_jobs.DAILY]
@@ -85,3 +90,59 @@ class JobTests(SimpleTestCase):
             call_command("run_jobs", "--watch", "--interval", "1")
         self.assertEqual(self.ran.count("queue_reminders"), 3)
         self.assertEqual(self.ran.count("clearsessions"), 1)
+
+
+@override_settings(DEBUG=True)
+class LongRunTests(ReportData, TestCase):
+    """What happens while many notices go out."""
+
+    def setUp(self):
+        Outbox.objects.all().delete()
+        self.publish()
+        self.waiting = Outbox.objects.filter(status="queued", channel="email")
+        self.many = self.waiting.count()
+        self.assertGreater(self.many, 5)
+        self.sent, self.now = [], 1000.0
+
+    def run_jobs(self, during, *options):
+        def notice(*args, **kwargs):
+            self.sent.append("notice")
+            self.now += 10
+            during()
+
+        commands = "portal.management.commands"
+        with (
+            patch(f"{commands}.run_jobs.close_old_connections"),
+            patch(f"{commands}.run_jobs.time.monotonic", lambda: self.now),
+            patch(f"{commands}.run_jobs.time.sleep"),
+            patch(f"{commands}.run_jobs.DAILY", ()),
+            patch(f"{commands}.deliver_notifications.send_mail", notice),
+            patch(
+                f"{commands}.deliver_account_mail.send_mail", lambda *a, **k: self.sent.append("sign-in link")
+            ),
+        ):
+            call_command("run_jobs", *options, verbosity=0)
+
+    def test_a_sign_in_link_does_not_wait_for_the_end(self):
+        def ask():
+            if len(self.sent) == 1:
+                AccountMail.objects.create(
+                    user=self.publisher, purpose="reset", credential_stamp=onboarding.stamp(self.publisher)
+                )
+
+        self.run_jobs(ask)
+        self.assertEqual(self.sent.index("sign-in link"), 2)
+        self.assertEqual((len(self.sent), self.waiting.count()), (self.many + 1, 0))
+
+    def test_a_stop_ends_after_the_email_that_is_under_way(self):
+        def stop():
+            if len(self.sent) == 3:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        self.run_jobs(stop, "--watch")
+        self.assertEqual((len(self.sent), self.waiting.count()), (3, self.many - 3))
+        self.run_jobs(lambda: None)
+        self.assertEqual((len(self.sent), self.waiting.count()), (self.many, 0))
+
+    def test_a_silent_mail_server_is_given_up(self):
+        self.assertLessEqual(settings.EMAIL_TIMEOUT, 30)

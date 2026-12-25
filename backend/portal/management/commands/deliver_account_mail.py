@@ -14,10 +14,11 @@ from portal.models import AccountMail, AccountSecurity
 
 class Command(BaseCommand):
     help = "Deliver queued invitations and recovery links through the configured mail transport."
+    stealth_options = ("go_on",)  # `run_jobs` says with it when to stop.
 
-    def handle(self, *args, **kwargs):
+    def handle(self, *args, go_on=lambda: True, **kwargs):
         sent = 0
-        while True:
+        while go_on():
             with transaction.atomic():
                 row = (
                     AccountMail.objects.select_for_update(skip_locked=True, of=("self",))
