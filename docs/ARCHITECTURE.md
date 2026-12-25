@@ -134,7 +134,7 @@ Rules and permission overrides use the existing category and scope resolver. The
 
 `account_recovery.py` uses Django's default token generator and SetPasswordForm. Tokens are bound to account credentials, email and login state, expire according to Django's timeout and are invalidated by resetting. Confirmation locks the user row so two requests cannot consume the same token successfully. Existing Django sessions become invalid through their authentication hash. Recovery does not automatically sign the user in.
 
-`AccountMail` stores purpose, status and an HMAC credential stamp, not raw links or tokens. The worker generates a link at delivery, checks for inactive/stale accounts and records generic failures. Recovery uses a configured trusted origin and URL fragments that are cleared before normal navigation; the server does not receive tokens in page URLs. Public recovery requests are generic and queued asynchronously. PostgreSQL rate counters store only hashed identifiers. They use the actual connection IP rather than trusting forwarding headers.
+`AccountMail` stores purpose, status and an HMAC credential stamp, not raw links or tokens. The worker generates a link at delivery, checks for inactive/stale accounts and records generic failures. Recovery uses a configured trusted origin and URL fragments that are cleared before normal navigation; the server does not receive tokens in page URLs. Public recovery requests are generic and queued asynchronously. PostgreSQL rate counters store only hashed identifiers. They use the address of the connection. Behind the supplied gateway they use the one that the gateway writes into `X-Client-Address`, which replaces whatever a visitor sent.
 
 
 ## Signed-out view aggregates
