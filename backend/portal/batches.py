@@ -309,9 +309,10 @@ def save_labs(actor, data):
         for lab in plan.labs
         if lab["id"] and plan.existing[lab["id"]].name != lab["name"]
     }
+    renamed = {lab.name: name for lab, name in renames.items()}
     if renames:
         draft, entries = _draft_entries(batch, batch.name)
-        swaps = {lab.name.casefold(): name for lab, name in renames.items()}
+        swaps = {old.casefold(): name for old, name in renamed.items()}
         for entry in entries:
             names = [swaps.get(name.casefold(), name) for name in entry["labs"]]
             if len({name.casefold() for name in names}) == len(names):
@@ -342,13 +343,13 @@ def save_labs(actor, data):
         _delete_unused_lab(plan.existing[pk])
     if renames or plan.removed:
         _refresh_names(batch)
-    after = sorted(plan.names)
-    if after != before:
+    # Two labs may have swapped names, and a new one may have the name of one that went.
+    changed = bool(renames or plan.removed or any(not lab["id"] for lab in plan.labs))
+    if changed:
         google_calendar.queue_labs(batch)
-    if after != before or moved:
-        access.audit(
-            actor, "academic.batch.labs", batch.pk, "", {"before": before, "after": after, "moved": moved}
-        )
+    if changed or moved:
+        details = {"before": before, "after": sorted(plan.names), "renamed": renamed, "moved": moved}
+        access.audit(actor, "academic.batch.labs", batch.pk, "", details)
     return moved
 
 

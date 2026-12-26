@@ -11,6 +11,6 @@ class Command(BaseCommand):
 
     def handle(self, *args, go_on=lambda: True, **options):
         count = 0
-        while count < max(0, options["limit"]) and go_on() and process_one():
+        while count < max(0, options["limit"]) and go_on() and process_one(go_on=go_on):
             count += 1
         self.stdout.write(f"{count} connector jobs processed. Inspect their recorded status for results.")

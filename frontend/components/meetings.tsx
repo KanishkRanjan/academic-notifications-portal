@@ -13,6 +13,7 @@ import { ArrowLeft, ChevronRight, Clock, Copy, Plus } from "lucide-react";
 import { api, capital, okSchema, type Session } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
+  changedFields,
   clockLabel,
   collegeDate,
   collegeToday,
@@ -1088,6 +1089,10 @@ function ChangeMeeting({
   const typed = !all && change.join_uri !== null && meeting.status !== "queued";
   const calls = all ? choice.calls : [meeting];
   const told = invitedTo(calls);
+  const differ = calls.some(
+    (call) =>
+      call.title !== meeting.title || call.change?.entry !== change.entry,
+  );
   return (
     <FormDialog
       title="Change meeting"
@@ -1097,12 +1102,11 @@ function ChangeMeeting({
         const link = uri.trim();
         await api(`meetings/${meeting.id}/change`, okSchema, {
           all_calls: all,
-          ...(calls.some((call) => call.title !== title.trim()) && {
-            title: title.trim(),
-          }),
+          ...changedFields(
+            { title: meeting.title, entry: change.entry },
+            { title: title.trim(), entry },
+          ),
           ...(starts !== before && { starts: collegeMoment(starts) }),
-          ...(entry &&
-            calls.some((call) => call.change?.entry !== entry) && { entry }),
           ...(typed && link && link !== change.join_uri && { join_uri: link }),
         });
         await reread(reload);
@@ -1140,6 +1144,11 @@ function ChangeMeeting({
         </label>
       ) : (
         entry && <EntryField value={entry} onChange={setEntry} />
+      )}
+      {differ && (
+        <p className="muted">
+          These calls differ. Each keeps what you do not change here.
+        </p>
       )}
       {starts !== before && told > 0 && (
         <p className="muted" role="status">

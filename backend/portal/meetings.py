@@ -139,7 +139,8 @@ def _days(calls, by=timedelta()):
     return {
         reports.local_day(call.starts + by + timedelta(minutes=length))
         for call in calls
-        for length in (0, call.minutes or 0)
+        # One that ends at midnight does not touch the next day.
+        for length in (0, call.minutes - 1 if call.minutes else 0)
     }
 
 
@@ -616,7 +617,7 @@ def conference_data(row, space):
     return name, start, end
 
 
-def fetch_sessions(meeting, conference, go_on):
+def fetch_sessions(meeting, conference, carry_on):
     record = google.api(meeting.account_id, "GET", conference.resource)
     name, start, end = conference_data(record, meeting.space)
     if name != conference.resource or not end:
@@ -624,7 +625,7 @@ def fetch_sessions(meeting, conference, go_on):
     rows = []
     names = set()
     for participant in google.pages(meeting.account_id, name + "/participants", "participants"):
-        go_on()
+        carry_on()
         parent = resource(participant.get("name"), re.escape(name) + r"/participants/[A-Za-z0-9_-]+")
         signed = participant.get("signedinUser", {})
         identity = signed or participant.get("anonymousUser") or participant.get("phoneUser") or {}
@@ -659,8 +660,14 @@ def fetch_sessions(meeting, conference, go_on):
     return rows, start, end
 
 
-def _go_on(job):
-    """Say that a long request is still being worked on, so that nobody takes it for interrupted."""
+class Stopped(Exception):
+    """The worker has to end. What is left of the request waits for its next start."""
+
+
+def _carry_on(job, go_on):
+    """Between the parts of a long request: end when the worker stops, and say that somebody still works on it."""
+    if not go_on():
+        raise Stopped
     now = timezone.now()
     if now - job.started < timedelta(minutes=1):
         return
@@ -669,7 +676,7 @@ def _go_on(job):
     job.started = now
 
 
-def run_remote(job, timeout=google.PATIENCE):
+def run_remote(job, timeout=google.PATIENCE, go_on=lambda: True):
     meeting = job.meeting
     if job.kind == "create":
         wanted = ACCESS[meeting.entry]
@@ -692,7 +699,7 @@ def run_remote(job, timeout=google.PATIENCE):
             json={"config": {"accessType": ACCESS[meeting.entry]}},
         )
     if job.kind == "guests":
-        return add_guests(meeting)
+        return add_guests(meeting, lambda: _carry_on(job, go_on))
     if job.kind == "discover":
         return [
             conference_data(row, meeting.space)
@@ -703,7 +710,7 @@ def run_remote(job, timeout=google.PATIENCE):
                 {"filter": 'space.name = "' + meeting.space + '"'},
             )
         ]
-    return fetch_sessions(meeting, job.conference, lambda: _go_on(job))
+    return fetch_sessions(meeting, job.conference, lambda: _carry_on(job, go_on))
 
 
 # Google allows an account 10 new links and 100 other changes a minute. Some room is left for people who join.
@@ -712,7 +719,7 @@ LINKS_A_MINUTE, GUESTS_A_MINUTE = 8, 80
 TOO_MANY_REFUSED = 5
 
 
-def add_guests(meeting):
+def add_guests(meeting, carry_on):
     """Put the next invited students on the guest list, and say whether some are left for the next minute."""
     listed = set(meeting.guests.values_list("user_id", flat=True))
     MeetGuest.objects.bulk_create(
@@ -731,6 +738,7 @@ def add_guests(meeting):
     )
     added, forbidden = 0, []
     for pk in list(waiting.values_list("pk", flat=True)[: max(0, GUESTS_A_MINUTE - just_now)]):
+        carry_on()
         # Since the round began, staff may have opened or cancelled the call.
         guest = waiting.filter(pk=pk, meeting__entry="invited", meeting__cancelled_at=None).first()
         if guest is None:
@@ -812,7 +820,8 @@ def _still_allowed(job, meeting):
         raise PermissionDenied("A required permission is missing.")
 
 
-def process_one(pk=None, timeout=google.PATIENCE):
+def process_one(pk=None, timeout=google.PATIENCE, go_on=lambda: True):
+    """Do one request. A long one asks `go_on` between its parts, and stays queued when that says no."""
     with transaction.atomic():
         job = _claim(pk)
     if not job:
@@ -821,7 +830,7 @@ def process_one(pk=None, timeout=google.PATIENCE):
         if job.meeting.cancelled_at:
             raise google.ProviderError("The meeting was cancelled.")
         _still_allowed(job, job.meeting)
-        result = run_remote(job, timeout)
+        result = run_remote(job, timeout, go_on)
         with transaction.atomic():
             current = MeetJob.objects.select_for_update().get(pk=job.pk)
             if current.status != "running" or current.started != job.started:
@@ -870,6 +879,11 @@ def process_one(pk=None, timeout=google.PATIENCE):
                     status="imported", imported_at=timezone.now(), starts=start, ends=end
                 )
             current.save()
+    except Stopped:
+        # Not a try: nothing went wrong.
+        MeetJob.objects.filter(pk=job.pk, status="running", started=job.started).update(
+            status="queued", attempts=job.attempts - 1, next_attempt=timezone.now()
+        )
     except Exception as error:
         _failed(job, error)
     return True
@@ -1079,7 +1093,7 @@ def listing(user):
             .annotate(Count("pk"))
         )
         for pk, status, count in (
-            MeetGuest.objects.filter(meeting__in=managed, cohost=False)
+            MeetGuest.objects.filter(meeting__in=managed, cohost=False, user__is_active=True)
             .values_list("meeting_id", "status")
             .annotate(Count("pk"))
         ):

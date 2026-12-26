@@ -352,14 +352,15 @@ class DividedMeetingTests(TestCase):
             body = {"starts": (first.starts + timedelta(**by)).isoformat(), "all_calls": True}
             return self.send(f"meetings/{first.pk}/change", body, status=status)
 
-        self.assertIn("midnight", json.dumps(move(400, hours=11)))  # the last one would end at 24:00
-        move(hours=10)
+        self.assertIn("midnight", json.dumps(move(400, hours=11, minutes=1)))
+        move(hours=11)  # the last one ends at midnight
+        move(hours=-1)
         # Once a call was moved to another day, the others can still move with it.
         tomorrow = (third.starts + timedelta(days=1)).isoformat()
         self.send(f"meetings/{third.pk}/change", {"starts": tomorrow})
         move(hours=-1)
         self.assertEqual([reports.local_day(c.starts).day for c in self.calls()].count(self.starts.day), 2)
-        self.assertIn("midnight", json.dumps(move(400, hours=3)))
+        self.assertIn("midnight", json.dumps(move(400, hours=4)))
 
     def test_the_window_shows_only_calls_that_can_be_created(self):
         user = User.objects.create_user(username="yr", email="yr@example.org")
@@ -381,6 +382,10 @@ class DividedMeetingTests(TestCase):
         self.assertEqual(
             [r["starts"] for r in rows], [r["starts"] for r in self.plan(minutes=15, gap=5)["calls"]]
         )
+        # The last call may end at midnight, and not later.
+        late = self.starts + timedelta(hours=11)
+        self.assertEqual(len(self.plan(starts=late.isoformat(), minutes=60)["calls"]), 3)
+        self.plan(starts=(late + timedelta(minutes=1)).isoformat(), minutes=60, status=400)
         # A time has the same limits as the start.
         for route in (self.plan, self.create):
             self.assertIn("2099", json.dumps(route(times=["9999-12-31T23:59:59Z"], status=400)))
