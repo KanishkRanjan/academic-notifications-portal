@@ -17,6 +17,26 @@ class TableTests(TestCase):
             cursor.execute("SHOW search_path")
             self.assertNotIn("portal_check", cursor.fetchone()[0])
 
+    def test_the_tables_still_fit_after_a_backup_is_restored(self):
+        """A restore makes every index and rule anew from PostgreSQL's own words for it."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT indexname, indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename LIKE 'portal%%' AND indexdef LIKE '%% WHERE %%'"
+            )
+            for name, words in cursor.fetchall():
+                cursor.execute(f'DROP INDEX "{name}"')
+                cursor.execute(words)
+            cursor.execute(
+                "SELECT c.relname, r.conname, pg_get_constraintdef(r.oid) FROM pg_constraint r "
+                "JOIN pg_class c ON c.oid = r.conrelid "
+                "WHERE r.contype = 'c' AND c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'portal%%'"
+            )
+            for table, name, words in cursor.fetchall():
+                cursor.execute(f'ALTER TABLE "{table}" DROP CONSTRAINT "{name}"')
+                cursor.execute(f'ALTER TABLE "{table}" ADD CONSTRAINT "{name}" {words}')
+        self.check()
+
     def test_an_older_database_stops_it_and_migrate_does_not_notice(self):
         for change, table in (
             ("DROP TABLE portal_formergoogleidentity", "portal_formergoogleidentity"),

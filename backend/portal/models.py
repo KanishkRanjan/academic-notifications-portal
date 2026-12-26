@@ -629,7 +629,11 @@ class Outbox(models.Model):
         # Almost every row is sent. The few others are looked for with each message that goes out.
         indexes = [
             models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery"),
-            models.Index(fields=["id"], condition=Q(status__in=["queued", "retry"]), name="next_delivery"),
+            # Not `status__in`: PostgreSQL words that rule anew when a backup is restored, and then
+            # `check_tables` would take the tables for those of another version.
+            models.Index(
+                fields=["id"], condition=Q(status="queued") | Q(status="retry"), name="next_delivery"
+            ),
         ]
 
 
@@ -1049,7 +1053,9 @@ class CalendarEvent(models.Model):
         # Every class of every year stays here, and the next job is looked for before each one.
         indexes = [
             models.Index(
-                fields=["next_attempt"], condition=Q(status__in=["queued", "running"]), name="next_event"
+                fields=["next_attempt"],
+                condition=Q(status="queued") | Q(status="running"),
+                name="next_event",
             )
         ]
 

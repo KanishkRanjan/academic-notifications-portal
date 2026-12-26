@@ -332,7 +332,10 @@ class PhoneTests(ReportData, TestCase):
             gone = requests.ConnectionError(MaxRetryError(None, "/", "No route"))
             self.service.answers[browser.endpoint] = gone
         self.deliver()
-        self.assertCountEqual([url for url, _ in self.service.calls], [google[0].endpoint, apple.endpoint])
+        asked = [url for url, _ in self.service.calls]
+        # One of the two students at Google, whoever comes first, and the one at Apple.
+        self.assertEqual((len(asked), len({b.endpoint for b in google} & {*asked})), (2, 1))
+        self.assertIn(apple.endpoint, asked)
         waiting = self.queued(post, status="queued")
         self.assertEqual(set(waiting.values_list("attempts", flat=True)), {0})
         self.assertEqual(waiting.count(), 2)
