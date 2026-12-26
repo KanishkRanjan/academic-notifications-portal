@@ -188,8 +188,16 @@ def latest(submissions):
     ]
 
 
-def _check(user, version, data):
-    """Refuse answers that cannot be saved now. Returns what this person sent before, if anything."""
+def _check(user, version, data, seen):
+    """What this person sent before, if anything, and whether these very answers count already.
+
+    Refuses answers that cannot be saved now, or that would replace some this page never showed.
+    """
+    previous = Submission.objects.filter(version=version, user=user).first()
+    sent = latest([previous])[0] if previous else None
+    # Sent again, such as after a lost reply. They are saved, so nothing can refuse them any more.
+    if sent and sent["data"] == data:
+        return previous, True
     if (
         not version.published
         or version.deadline <= timezone.now()
@@ -199,31 +207,25 @@ def _check(user, version, data):
     if version.replaced:
         raise ValidationError("This version was replaced. Open the current form.")
     validate_answers(version, data, user)
-    previous = Submission.objects.filter(version=version, user=user).first()
     if previous and not version.editable:
-        raise ValidationError("A response has already been recorded. This form does not allow changes.")
-    return previous
-
-
-def _already_sent(previous, data, seen):
-    """Whether these very answers count already. Refuses to replace answers this page never showed."""
-    sent = latest([previous])[0] if previous else None
-    if sent and sent["data"] == data:
-        return True
+        raise ValidationError(
+            "You sent this form already, and it does not allow changes. "
+            "Load the page again to see what you sent."
+        )
     if seen is not None and seen != (sent["at"].isoformat() if sent else ""):
         raise ValidationError(
             "You sent other answers after you opened this form here, maybe on another device. "
             "Load the page again to see them."
         )
-    return False
+    return previous, False
 
 
 def submit(user, version, data, seen=None):
     """Save the answers. `seen` is when the answers on the person's screen were sent, or "" for none."""
     from .files import verified_bytes
 
-    previous = _check(user, version, data)
-    if _already_sent(previous, data, seen):
+    previous, saved = _check(user, version, data, seen)
+    if saved:
         return previous
     # Every send that gets this far counts, also a first one: it reads the files from the storage.
     if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES + 1, 86400):
@@ -235,8 +237,8 @@ def submit(user, version, data, seen=None):
     with transaction.atomic():
         lock_portal()
         version = FormVersion.objects.get(pk=version.pk)
-        previous = _check(user, version, data)
-        if _already_sent(previous, data, seen):
+        previous, saved = _check(user, version, data, seen)
+        if saved:
             return previous
         submission = previous or Submission.objects.create(version=version, user=user)
         SubmissionRevision.objects.create(submission=submission, data=data)
