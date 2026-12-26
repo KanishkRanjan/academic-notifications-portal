@@ -677,6 +677,29 @@ class HolidayTests(CorrectionData, TestCase):
             self.save(status=400, holiday=pk)
         self.assertEqual(Audit.objects.filter(action="academic.holiday.remove").count(), 1)
 
+    def test_an_announcement_that_no_longer_fits_its_holiday_is_not_put_back(self):
+        day = lambda number: str(MONDAY + number * DAY)  # noqa: E731
+        pk = self.save(name="Break", starts=day(7), ends=day(7), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        # Staff wrote it in their own words, which does not matter.
+        own = {"title": "Rest", "body": "Enjoy the free day.", "summary": "A free day"}
+        extra = publishing.new_version(self.owner, own, item)
+        publishing.transition(self.owner, extra, "publish")
+        down, back = f"posts/{item.pk}/take-down", f"posts/{item.pk}/put-back"
+        self.send(self.owner, down, {"reason": "Wrong"})
+        for name, number in (("Break", 8), ("Spring", 7)):
+            self.save(holiday=pk, name=name, starts=day(number), ends=day(number))
+            self.refused(self.owner, back, {}, "another name or other days")
+        # It fits again, and then follows the next change.
+        self.save(holiday=pk, name="Break", starts=day(7), ends=day(7))
+        self.send(self.owner, back)
+        self.save(holiday=pk, name="Break", starts=day(9), ends=day(9))
+        self.send(self.owner, down, {"reason": "Wrong"})
+        self.send(self.owner, back)
+        self.send(self.owner, "academic/holiday-remove", {"holiday": pk})
+        self.refused(self.owner, back, {}, "was removed")
+        self.assertEqual(self.client_for().get(f"/api/public/posts/{item.pk}").status_code, 404)
+
     def test_a_changed_holiday_keeps_what_its_announcement_asks(self):
         day = lambda number: str(MONDAY + number * DAY)  # noqa: E731
         pk = self.save(name="Break", starts=day(7), ends=day(7), tell=True)["id"]

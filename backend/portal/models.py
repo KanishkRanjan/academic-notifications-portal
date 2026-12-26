@@ -39,6 +39,11 @@ class Holiday(models.Model):
         """Whether an announcement about it is up, so that it has to follow every change."""
         return bool(self.post_id and not self.post.withdrawn)
 
+    @property
+    def facts(self):
+        """What its announcement tells students."""
+        return [self.name, self.starts.isoformat(), self.ends.isoformat()]
+
 
 class StudyYear(models.Model):
     number = models.PositiveSmallIntegerField(unique=True)
@@ -427,6 +432,8 @@ class ContentItem(models.Model):
     withdrawn = models.BooleanField(default=False)
     audience_keys = models.JSONField(default=list, blank=True)
     audience_label = models.CharField(max_length=500, blank=True)
+    # For the announcement of a holiday: the name, first and last day it tells, also once that is removed.
+    holiday = models.JSONField(null=True, blank=True, editable=False)
 
 
 class Revision(models.Model):

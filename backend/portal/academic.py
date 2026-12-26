@@ -15,6 +15,7 @@ from . import access
 from .models import (
     AcademicPeriod,
     AdmissionCohort,
+    ContentItem,
     Holiday,
     YearChange,
     StudyYear,
@@ -291,6 +292,12 @@ def _announce(actor, holiday):
     publishing.transition(actor, revision, "publish")
     holiday.post = revision.item
     holiday.save(update_fields=["post"])
+    _remember(holiday)
+
+
+def _remember(holiday):
+    """Note on the announcement what it says, so that it is not put back once that is wrong."""
+    ContentItem.objects.filter(pk=holiday.post_id).update(holiday=holiday.facts)
 
 
 def _may_change_post(actor):
@@ -336,6 +343,7 @@ def _correct_post(actor, holiday, old_line, moved):
     )
     # A version that is planned for later has the old days. Its text is in this one.
     publishing.transition(actor, revision, "publish", waiting="drop")
+    _remember(holiday)
 
 
 @transaction.atomic

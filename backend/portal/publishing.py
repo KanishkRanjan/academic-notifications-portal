@@ -18,6 +18,7 @@ from .models import (
     ContentItem,
     Enrolment,
     GuestViewDaily,
+    Holiday,
     Membership,
     Outbox,
     Preference,
@@ -617,6 +618,17 @@ def put_back(actor, item):
         raise ValidationError("The seating plan of this notice is taken down. Upload the plan again instead.")
     if current and current.documents.filter(kind="seating", replacements__status="published").exists():
         raise ValidationError("A newer version of this seating plan has a notice of its own.")
+    if item.holiday:
+        holiday = Holiday.objects.filter(post=item).first()
+        if holiday is None:
+            raise ValidationError(
+                "The holiday this announcement is about was removed. Write a new announcement instead."
+            )
+        if holiday.facts != item.holiday:
+            raise ValidationError(
+                "The holiday this announcement is about has another name or other days now. "
+                "Write a new announcement instead."
+            )
     item.withdrawn = False
     item.save(update_fields=["withdrawn"])
     audit(actor, "post.put_back", item.pk)
