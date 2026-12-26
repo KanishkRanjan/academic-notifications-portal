@@ -434,6 +434,15 @@ class ReportAccessTests(ReportData, TestCase):
         self.read(self.mentor, f"reports/posts/{elsewhere.item_id}", 403)
         self.assertNotIn(elsewhere.item_id, [p["id"] for p in self.read(self.mentor, "reports/posts")])
         self.read(self.mentor, f"export/views/{self.post_all.pk}", 403)
+        # Who reads every report but downloads those of one batch is not offered the views of the post.
+        reader = self.staff("reader", ["content.reports"])
+        role = Role.objects.create(name="Batch downloads", rank=1, capabilities=["content.export"])
+        scope = academic.batch_areas(self.a)
+        Assignment.objects.create(user=reader, role=role, scope=scope, assigned_by=self.owner, reason="Test")
+        for user, may in ((reader, False), (self.owner, True)):
+            report = self.read(user, f"reports/posts/{self.post_all.item_id}")
+            self.assertEqual((report["can_export"], report["guest_views"]["can_export"]), (True, may))
+            self.read(user, f"export/views/{self.post_all.pk}", 200 if may else 403)
 
     def test_year_staff_and_single_type_permissions(self):
         year = Scope.objects.get(year=self.a.year, period=None, batch=None, offering=None)
@@ -459,6 +468,11 @@ class ReportAccessTests(ReportData, TestCase):
         response = reports.safe_csv([["0012", "123456789012", "2024001", "0", "00a", 12, "=1"]])
         row = next(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
         self.assertEqual(row, ['="0012"', '="123456789012"', "2024001", "0", "00a", "12", "'=1"])
+        changed = ["22E0145", "1e5", "2.5E+3", "22-05", "3/4", "22-05-013", "1.10"]
+        kept = ["2026-12-31", "2026-12-31 10:00", "22CS0145", "1.5", "E12", "22-CS-05", "Year 2 · A"]
+        response = reports.safe_csv([changed, [*kept, 1.10, 1e20]])
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(rows, [[f'="{text}"' for text in changed], [*kept, "1.1", "1e+20"]])
 
     def test_form_staff_see_the_batch_of_a_student_without_posts_they_may_see(self):
         version = FormVersion.objects.filter(published=True).first()

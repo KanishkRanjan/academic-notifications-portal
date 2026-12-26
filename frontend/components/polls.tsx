@@ -9,7 +9,7 @@ import {
 } from "react";
 import { ArrowLeft, Check, Plus } from "lucide-react";
 import { z } from "zod";
-import { api, okSchema, type Poll } from "../lib/api";
+import { api, ApiError, okSchema, pollSchema, type Poll } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
   collegeDate,
@@ -385,6 +385,13 @@ function PollPage({
       await reread(changed);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Your vote was not saved.");
+      // A vote whose reply got lost is in all the same.
+      const now = await api("polls", z.array(pollSchema)).catch(() => []);
+      if (now.some(({ id, voted }) => id === poll.id && voted)) {
+        setVoted(true);
+        setSaved(true);
+        if (!(e instanceof ApiError)) setError("");
+      }
     } finally {
       setBusy(false);
     }

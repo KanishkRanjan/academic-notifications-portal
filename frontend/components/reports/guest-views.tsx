@@ -4,11 +4,9 @@ import type { GuestViews } from "../../lib/reports";
 export function GuestViewReport({
   data,
   revision,
-  canExport,
 }: {
   data: GuestViews;
   revision: number;
-  canExport: boolean;
 }) {
   const max = Math.max(1, ...data.daily.map((d) => d.views));
   return (
@@ -67,7 +65,7 @@ export function GuestViewReport({
           First recorded day for this version: {data.first_day}.
         </p>
       )}
-      {canExport && (
+      {data.can_export && (
         <a className="button" href={`/api/export/views/${revision}`}>
           Download signed-out views
         </a>

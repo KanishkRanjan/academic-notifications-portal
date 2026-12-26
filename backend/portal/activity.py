@@ -3,12 +3,14 @@
 An entry keeps only the number of its target. The names are looked up when somebody reads the log, by
 the rules of the pages that show the same things: a post by its public title, or a draft's for staff who
 work with such posts; a student for staff who manage students, and in a report's entries for staff who
-may see that student there. A name the reader may not see is left out.
+may see that student there. A name the reader may not see is left out, and so is the reason, because its
+words can tell the same.
 
 Nothing is written when a student votes, so no entry can tell who took part in a poll or what they chose.
 """
 
 import uuid
+from functools import cached_property
 
 from django.contrib.auth.models import User
 
@@ -77,6 +79,11 @@ EXPORTS = {
     "Form responses": "form",
     "Poll participation": "poll",
 }
+# Entries about posts, meetings and files, whose reason is shown only to those who may see what it was about.
+PRIVATE = {"revision", "item", "recipient", "message", "document", "file", "meeting", "job"}
+ABOUT_STUDENTS = ("student.", "onboarding.", "roster.confirm", "roster.undo")
+# Whoever may do one of these with a kind of post sees its drafts.
+WORK = ("write", "review", "approve", "publish")
 # What the page shows of an entry's details. The rest can hold names and answers of students.
 SHOWN = ("role", "person", "scope", "area", "applies_to", "active")
 AREA = ("area__scope__batch", "area__scope__offering", "area__category")
@@ -115,6 +122,10 @@ class Names:
         self.resolver = self.viewer.resolver
         self.college = set(self.resolver.resolve(scope=access.college_scope())["permissions"])
         self.sees_students = bool(self.college & {"accounts.provision", "accounts.recover", "roster.manage"})
+        # The versions this reader may open, and the words of those that everybody reads.
+        self.opens, self.public = set(), {}
+        # The recipients, messages and files whose reason this reader may see, and all that still exist.
+        self.known, self.kept = set(), set()
         targets = {}
         for entry in entries:
             if kind := target_kind(entry):
@@ -131,6 +142,30 @@ class Names:
         if entry.action == "notification.retry" and entry.target == "all":
             return reports.counted(entry.details["count"], "message")
         return self.found.get(target_kind(entry), {}).get(entry.target, "")
+
+    def reason(self, entry):
+        """Why it was done, or nothing when this reader may not see what it was about."""
+        kind = target_kind(entry)
+        target = (kind, entry.target)
+        if entry.action.startswith(ABOUT_STUDENTS):
+            shown = self.sees_students
+        elif kind not in PRIVATE or entry.action == "report.export" or entry.target == "all":
+            shown = True
+        elif entry.action in {"revision.create", "revision.edit"}:
+            # The reason is what the draft said about itself then, which may never have been published.
+            shown = (
+                entry.target in self.opens
+                or self.public.get(entry.target) == entry.reason
+                or (target not in self.kept and self.opens_all)
+            )
+        elif kind == "file":
+            shown = target in self.known or (target not in self.kept and self.opens_all)
+        elif kind in {"recipient", "message"}:
+            gone = target not in self.kept
+            shown = target in self.known or (gone and self.opens_all and self.sees_students)
+        else:
+            shown = bool(self.about(entry))
+        return entry.reason if shown else ""
 
     def details(self, entry):
         """The part of the details that the page shows."""
@@ -149,8 +184,18 @@ class Names:
     # --- what the reader may see ---
 
     def _works_with(self, area, kind):
-        """Whether the reader also sees drafts and old versions of such posts."""
-        return any(self.resolver.content_allowed(action, area, kind) for action in access.CONTENT_ACTIONS)
+        """Whether the reader also sees drafts of such posts, and those that are taken down."""
+        return any(self.resolver.content_allowed(action, area, kind) for action in WORK)
+
+    @cached_property
+    def opens_all(self):
+        """Whether the reader sees every draft of the college, for one that is gone."""
+        college = access.college_scope()
+        return any(
+            all(self._works_with(area, kind) for kind in access.CONTENT_KINDS)
+            for area in self.viewer.areas()
+            if area.scope_id == college.pk
+        )
 
     def _holds(self, area, *capabilities):
         return any(self.resolver.allows(capability, area) for capability in capabilities)
@@ -163,10 +208,19 @@ class Names:
         shown = publishing.operative_revisions({r.item_id for r in revisions})
         found = {}
         for r in revisions:
-            if self._works_with(r.item.area, r.item.kind):
+            self.kept.add(("revision", str(r.pk)))
+            area, kind = r.item.area, r.item.kind
+            published = r.state == "published" and not r.item.withdrawn
+            if self._works_with(area, kind) or (
+                published and self.resolver.content_allowed("reports", area, kind)
+            ):
+                self.opens.add(str(r.pk))
                 found[r.pk] = r.title
-            elif r.item.kind in access.CONTENT_KINDS and not r.item.withdrawn and r.item_id in shown:
+            elif kind in access.CONTENT_KINDS and not r.item.withdrawn and r.item_id in shown:
                 found[r.pk] = shown[r.item_id].title
+                old = published and kind in publishing.KEEPS_OLD and r.effective_at <= self.viewer.now
+                if old or shown[r.item_id].pk == r.pk:
+                    self.public[str(r.pk)] = r.summary
         return found
 
     # --- the names, by the target as it is written in the log ---
@@ -334,10 +388,12 @@ class Names:
             .defer("revision__body")
         )
         titles = self._titles([r.revision for r in found])
+        self.kept |= {("recipient", str(r.pk)) for r in found}
+        covered = {r.pk for r in found if self.viewer.covers(r.revision, r.batch_id)}
+        self.known |= {("recipient", str(r.pk)) for r in found if r.pk in covered and r.revision_id in titles}
         return {
             str(r.pk): _joined(
-                reports.person_name(r.user) if self.viewer.covers(r.revision, r.batch_id) else "",
-                titles.get(r.revision_id),
+                reports.person_name(r.user) if r.pk in covered else "", titles.get(r.revision_id)
             )
             for r in found
         }
@@ -357,6 +413,10 @@ class Names:
             .values_list("pk", flat=True)
         )
         titles = self._titles([m.recipient.revision for m in sent])
+        self.kept |= {("message", str(m.pk)) for m in sent}
+        self.known |= {
+            ("message", str(m.pk)) for m in sent if m.pk in listed and m.recipient.revision_id in titles
+        }
         return {
             str(m.pk): _joined(
                 reports.person_name(m.recipient.user) if m.pk in listed else "",
@@ -389,9 +449,16 @@ class Names:
         found = {}
         for file in files:
             if file.revision:
-                found[str(file.pk)] = titles.get(file.revision_id, "")
+                title, number = titles.get(file.revision_id, ""), str(file.revision_id)
+                shown = number in self.opens or number in self.public
             elif document := getattr(file, "document_file", None):
-                found[str(file.pk)] = self._document_title(document.document)
+                shown = title = self._document_title(document.document)
             elif file.form_version:
-                found[str(file.pk)] = self._form_title(file.form_version)
+                shown = title = self._form_title(file.form_version)
+            else:
+                continue  # It was taken out of a draft, so nothing tells whose it was.
+            found[str(file.pk)] = title
+            self.kept.add(("file", str(file.pk)))
+            if shown:
+                self.known.add(("file", str(file.pk)))
         return found

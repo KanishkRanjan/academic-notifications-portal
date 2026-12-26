@@ -7,7 +7,7 @@ from datetime import timedelta
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
-from portal.models import FormVersion, Poll
+from portal.models import FormVersion, Poll, SubmissionRevision
 from test_reports import ReportData
 
 
@@ -87,6 +87,26 @@ class FormTests(ReportData, TestCase):
                 )
                 self.assertEqual(status, 400)
                 self.assertIn(words, json.dumps(body, ensure_ascii=False))
+
+    def test_the_same_answers_sent_again_give_the_receipt_and_others_are_refused(self):
+        version = self.publish([{"id": "t", "type": "text", "label": "Name"}])
+        route, student = f"forms/{version.pk}/submit", self.people["a1"]
+
+        def send(words):
+            return self.send(student, route, {"answers": {"t": words}, "seen": ""})
+
+        first = send("Asha")
+        self.assertEqual(first[0], 200)
+        self.assertEqual(send("Asha"), first)
+        status, body = send("Ravi")
+        self.assertEqual(status, 400)
+        self.assertIn("does not allow changes", str(body))
+        # What is saved stays saved, also when the form closed before the second try.
+        FormVersion.objects.filter(pk=version.pk).update(deadline=timezone.now())
+        self.assertEqual(send("Asha"), first)
+        self.assertEqual(send("Ravi")[0], 400)
+        self.assertEqual(self.send(self.people["a2"], route, {"answers": {"t": "Asha"}})[0], 400)
+        self.assertEqual(SubmissionRevision.objects.filter(submission__version=version).count(), 1)
 
     def open_poll(self, options):
         return self.send(
