@@ -17,6 +17,7 @@ import {
   type Schedule,
   type WeekNote,
 } from "../lib/documents";
+import { NO_BATCH } from "../lib/next-classes";
 import { LoadError, PageHeading } from "./interaction";
 import { PageDrawing } from "./signed-out";
 import { WeekCalendar, weekEntries } from "./week-calendar";
@@ -135,8 +136,11 @@ export function MySchedule() {
     shown?.data.classes.holidays ?? [],
     entries.map((entry) => entry.date),
   );
-  const missing =
-    shown && !shown.data.classes.covered
+  // The portal names no week for a student who is in no batch.
+  const placed = !shown || shown.data.classes.week_start !== null;
+  const missing = !placed
+    ? NO_BATCH
+    : shown && !shown.data.classes.covered
       ? "No timetable has been published for this week yet."
       : "You have no classes in this week.";
   return (
@@ -196,7 +200,7 @@ export function MySchedule() {
                 <PageDrawing view="timetable" />
                 <div>
                   <h2>
-                    {shown.data.classes.covered
+                    {shown.data.classes.covered || !placed
                       ? "No classes"
                       : "No timetable yet"}
                   </h2>

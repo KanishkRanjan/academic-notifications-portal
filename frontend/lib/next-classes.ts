@@ -1,3 +1,6 @@
+export const NO_BATCH =
+  "You are not in a batch at the moment, so you have no classes.";
+
 /** The student's next classes, as Django read them on one day at the college. */
 type NextClasses = {
   /** That day. A phone without a connection shows it for days. */
@@ -15,7 +18,7 @@ export function classNews(classes: NextClasses, today: string) {
   return {
     holiday: fresh ? classes.holiday : null,
     nothing: !classes.placed
-      ? "You are not in a batch at the moment, so you have no classes."
+      ? NO_BATCH
       : !fresh
         ? "Reconnect to see your next class."
         : classes.date

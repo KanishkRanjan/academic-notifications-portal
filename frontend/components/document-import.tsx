@@ -6,6 +6,7 @@ import { ArrowLeft, FileUp } from "lucide-react";
 import { api, postFiles } from "../lib/api";
 import {
   calendarStatusSchema,
+  dateLabel,
   documentDetailSchema,
   documentSummarySchema,
   type CalendarStatus,
@@ -333,7 +334,19 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
   const [focus, setFocus] = useState<Source>(null);
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [unsaved, setUnsaved] = useState(false);
+  const [refused, setRefused] = useState("");
 
+  async function publish(fingerprint?: string) {
+    setRefused("");
+    try {
+      await run("publish", { fingerprint });
+    } catch (err) {
+      setRefused(message(err));
+      // The plan may have changed meanwhile, so show it as it is now.
+      await load();
+    }
+  }
   const toList = (
     <button type="button" className="button" onClick={back}>
       <ArrowLeft size={16} aria-hidden="true" /> All seating plans
@@ -388,7 +401,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
           </p>
         </div>
       </div>
-      {actionError && (
+      {actionError && !(editable && actionError === refused) && (
         <p className="notice" role="alert">
           {actionError}
         </p>
@@ -427,6 +440,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
               doc={doc}
               run={run}
               busy={busy}
+              unsaved={setUnsaved}
             />
           )}
           <Issues
@@ -463,7 +477,9 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
             <Publish
               doc={doc}
               busy={busy}
-              publish={() => run("publish", { fingerprint: doc.fingerprint })}
+              unsaved={unsaved}
+              problem={actionError === refused ? refused : ""}
+              publish={() => void publish(doc.fingerprint)}
               discard={discard}
             />
           )}
@@ -495,7 +511,9 @@ function Summary({ doc }: { doc: DocumentDetail }) {
   const facts: [string, number][] = [
     ["Rooms", doc.rooms?.length ?? 0],
     ["Seats read", doc.rows?.length ?? 0],
-    ["Students to notify", plan.notify ?? 0],
+    doc.status === "review"
+      ? ["Students to notify", plan.notify ?? 0]
+      : ["Students with a seat", plan.students ?? 0],
     ["Not in the portal", plan.not_in_portal ?? 0],
   ];
   return (
@@ -519,11 +537,15 @@ function Details({
   doc,
   run,
   busy,
+  unsaved,
 }: {
   doc: DocumentDetail;
   run: (action: string, body: unknown) => Promise<unknown>;
   busy: boolean;
+  unsaved: (changed: boolean) => void;
 }) {
+  // What is typed goes with this form, which opens anew for every saved change.
+  useEffect(() => () => unsaved(false), []);
   const c = doc.context;
   const text = (key: string) => (c[key] === undefined ? "" : String(c[key]));
   const saved: Record<string, string> = {
@@ -537,6 +559,12 @@ function Details({
       <h3 id="document-details-heading">Exam details</h3>
       <form
         className="document-details"
+        onInput={(event) =>
+          unsaved(
+            Object.keys(changedFields(new FormData(event.currentTarget), saved))
+              .length > 0,
+          )
+        }
         onSubmit={async (event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
@@ -775,7 +803,10 @@ function Rows({
 function changedFields(form: FormData, before: Record<string, string>) {
   const values: Record<string, string> = {};
   for (const [name, old] of Object.entries(before)) {
-    const value = String(form.get(name) ?? "").trim();
+    // The portal keeps single spaces, so more of them are no change.
+    const value = String(form.get(name) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (value !== old) values[name] = value;
   }
   return values;
@@ -784,19 +815,38 @@ function changedFields(form: FormData, before: Record<string, string>) {
 function Publish({
   doc,
   busy,
+  unsaved,
+  problem,
   publish,
   discard,
 }: {
   doc: DocumentDetail;
   busy: boolean;
-  publish: () => Promise<unknown>;
+  /** Whether the exam details hold something that is not saved. */
+  unsaved: boolean;
+  problem: string;
+  publish: () => void;
   discard: () => void;
 }) {
   const plan = doc.plan ?? {};
   const blocked = (doc.open_blocking ?? 0) + (doc.open_warnings ?? 0);
+  const { date, starts, ends } = doc.context;
   return (
     <section className="panel" aria-labelledby="document-publish-heading">
       <h3 id="document-publish-heading">Publish</h3>
+      {date && starts && ends && (
+        <p>
+          <strong>
+            {dateLabel(String(date), {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}
+            , {starts} to {ends}
+          </strong>
+        </p>
+      )}
       <p>
         {plural(plan.notify ?? 0, "student")} will be told their room and seat
         {doc.replaces
@@ -804,7 +854,7 @@ function Publish({
           : ""}
         .
         {(plan.not_in_portal ?? 0) > 0 &&
-          ` ${plural(plan.not_in_portal ?? 0, "roll number")} ${plan.not_in_portal === 1 ? "is" : "are"} not in the portal and will not be notified. Add missing students through the roster import first.`}
+          ` ${plural(plan.not_in_portal ?? 0, "roll number")} ${plan.not_in_portal === 1 ? "is" : "are"} not in the portal and will get no seat and no notice. Add missing students through the roster import first.`}
       </p>
       {blocked > 0 && (
         <p className="notice" role="status">
@@ -812,12 +862,22 @@ function Publish({
           {plural(doc.open_warnings ?? 0, "warning")} first.
         </p>
       )}
+      {unsaved && (
+        <p className="notice" role="status">
+          You changed the exam details. Press Save details first.
+        </p>
+      )}
+      {problem && (
+        <p className="notice" role="alert">
+          {problem}
+        </p>
+      )}
       <div className="document-publish-actions">
         <button
           type="button"
           className="button primary"
-          disabled={busy || blocked > 0}
-          onClick={() => void publish().catch(() => {})}
+          disabled={busy || unsaved || blocked > 0}
+          onClick={publish}
         >
           Publish and notify
         </button>

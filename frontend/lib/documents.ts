@@ -172,6 +172,8 @@ export const timetableDetailSchema = timetableSummarySchema.extend({
     })
     .nullable()
     .optional(),
+  /** The timetables that count on these dates now, as pairs of a batch and a document. */
+  covers: z.array(z.tuple([z.number(), z.string()])).default([]),
   /** Whether students still see the timetable that this draft replaces. */
   replaces_shown: z.boolean().default(false),
   left_out: z

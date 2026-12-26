@@ -595,7 +595,7 @@ class DocumentFlowTests(TestCase):
         notified = set(Recipient.objects.filter(revision=revision).values_list("user_id", flat=True))
         self.assertEqual(notified, {u.pk for u in users})
         self.assertNotIn(inactive.pk, notified)
-        self.assertEqual(Seat.objects.filter(document=document).count(), 3)
+        self.assertEqual(Seat.objects.filter(document=document).count(), 4)
         self.assertNotIn(expected[0]["roll"], revision.body)  # the public notice names nobody
         self.assertNotIn(expected[0]["name"], revision.body)
         lines = documents.personal_lines(revision, users[0])
@@ -1026,6 +1026,44 @@ class DocumentFlowTests(TestCase):
         self.assertIn("1 student has a deactivated account", str(documents.review(newer)["issues"]))
         self.release(newer)
         self.assertFalse(newer.revisions.exists())
+
+    def test_a_deactivated_student_has_a_seat_once_the_account_is_back(self):
+        document, expected, users = self.seating_ready()
+        # The publisher may not write to this batch, and does not have to: nobody there is told.
+        away = self.student(expected[3]["roll"], expected[3]["name"], "Noether", "Ring", active=False)
+        importer = self.gauss_exam_publisher()
+
+        def publish(plan):
+            documents.publish(importer, plan, self.settle(plan)["fingerprint"])
+
+        publish(document)
+        newer = self.replacement(document, title="Another name")
+        publish(newer)
+        self.assertEqual(
+            {r.user for plan in (document, newer) for r in plan.revisions.get().recipients.all()}, set(users)
+        )
+        User.objects.filter(pk=away.pk).update(is_active=True)
+        self.assertEqual(documents.my_seats(away)[0]["position"], expected[3]["position"])
+        # From now on the student counts like everybody else.
+        later = self.replacement(newer, title="Another name", date="2027-01-21")
+        self.assertEqual(documents.plan(later)["changed"], 4)
+        with self.assertRaises(PermissionDenied):
+            documents.withdraw(importer, newer, "Wrong day")
+
+    def test_a_plan_that_went_out_asks_nothing_more(self):
+        document, expected, users = self.seating_ready()
+        self.release(document)
+        accepted = len(documents.review(document)["issues"])
+        User.objects.filter(pk=users[0].pk).update(is_active=False)
+        User.objects.filter(pk=users[1].pk).update(first_name="Renamed", last_name="Person")
+        self.student(expected[3]["roll"], expected[3]["name"])
+        client = Client()
+        client.force_login(self.owner)
+        shown = client.get(f"/api/documents/{document.pk}").json()
+        self.assertEqual((shown["open_blocking"], shown["open_warnings"]), (0, 0))
+        self.assertEqual(len(shown["issues"]), accepted)
+        # Whoever was added later has no seat in this version.
+        self.assertEqual(shown["plan"], {"students": 2, "not_in_portal": len(expected) - 3})
 
     def test_the_list_keeps_every_published_plan(self):
         document, _, _ = self.seating_ready()

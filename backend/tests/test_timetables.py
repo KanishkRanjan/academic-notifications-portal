@@ -902,6 +902,19 @@ class TypedTimetableTests(TestCase):
         self.assertEqual(found["mapping"]["subject"][label]["id"], subject.pk)
         self.assertFalse(LabelAlias.objects.filter(kind="subject").exists())
 
+    def test_a_subject_can_have_no_link_although_its_name_is_known(self):
+        subject = Subject.objects.create(code="ALG", name="Algebra")
+        academic.create_offering(
+            self.owner, {"subject": subject, "period": self.gauss.period, "batches": [self.gauss]}
+        )
+        found = self.upload(self.publisher, self.small_sheet(("Gauss", "ALG Lec (601)")))
+        self.assertEqual(found["mapping"]["subject"]["alg"]["id"], subject.pk)
+        # Not even through a name that a colleague saved, which stays for other sheets.
+        LabelAlias.objects.create(kind="subject", label="alg", subject=subject, updated_by=self.tutor)
+        for target in (None, subject.pk):
+            found = self.change(self.publisher, found, "map", kind="subject", label="alg", target=target)
+            self.assertEqual(found["mapping"]["subject"]["alg"]["id"], target)
+
     def test_a_sheet_without_dates_is_for_this_year_or_else_the_next(self):
         past, coming = (
             AcademicPeriod.objects.create(name=name, starts=start, ends=start + datetime.timedelta(days=300))
@@ -996,10 +1009,14 @@ class TypedTimetableTests(TestCase):
 
     def test_a_timetable_published_meanwhile_needs_another_look(self):
         found = self.ready(self.publisher, [self.gauss], "Mine")
-        seen = self.call(self.publisher, "get", f"documents/{found['id']}")["fingerprint"]
+        seen = self.call(self.publisher, "get", f"documents/{found['id']}")
         colleague = self.ready(self.tutor, [self.gauss], "Colleague")
         self.publish(self.tutor, colleague)
-        self.change(self.publisher, found, "publish", 400, fingerprint=seen)
+        self.change(self.publisher, found, "publish", 400, fingerprint=seen["fingerprint"])
+        # Saving the note reads the draft again, so the page has to see what it would replace now.
+        self.assertEqual(seen["covers"], [])
+        noted = self.change(self.publisher, found, "details", note="Bring a laptop")
+        self.assertEqual(noted["covers"], [[self.gauss.pk, colleague["id"]]])
         self.assertEqual(self.seen(self.student), ["Colleague"])
         self.publish(self.publisher, found)
 
