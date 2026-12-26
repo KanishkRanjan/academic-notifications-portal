@@ -12,7 +12,16 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from portal import academic, access, emails, post_requests, publishing, reminders, reports
-from portal.models import ContentItem, Membership, Outbox, Preference, Recipient, Reminder, Revision
+from portal.models import (
+    Assignment,
+    ContentItem,
+    Membership,
+    Outbox,
+    Preference,
+    Recipient,
+    Reminder,
+    Revision,
+)
 
 from test_reports import ReportData
 
@@ -63,6 +72,8 @@ class ReminderTests(ReportData, TestCase):
     def test_what_changes_while_the_round_waits_for_its_turn_counts(self):
         post = self.publish(deadline=1)
         withdrawn, fixed = self.publish("Withdrawn", deadline=1), self.publish("Fixed", deadline=1)
+        # The clock of the round is noon, which may be before the roles of this run began.
+        Assignment.objects.update(starts=self.now - timedelta(days=1))
         lock, waited = access.lock_portal, []
 
         def changed():
