@@ -98,7 +98,7 @@ class RandomRosterTests(TestCase):
         for student in self.people:
             placements = list(
                 Membership.objects.filter(student=student, cancelled_at=None)
-                .select_related("batch__period", "batch__year", "lab_group")
+                .select_related("batch__period", "batch__year", "lab_group", "roster_operation")
                 .order_by("starts")
             )
             where = [
@@ -115,8 +115,12 @@ class RandomRosterTests(TestCase):
 
     def check_placement(self, m):
         day = timezone.localdate(m.starts, year_change.zone())
+        # Only an undo puts somebody back into a year that has ended.
+        returned = m.roster_operation_id and m.roster_operation.kind == "undo"
         if m.status not in roster.LEFT:
-            self.assertTrue(m.batch.period.starts <= day <= m.batch.period.ends, "outside its year")
+            self.assertTrue(
+                m.batch.period.starts <= day and (returned or day <= m.batch.period.ends), "outside its year"
+            )
         self.assertIn(m.lab_group and m.lab_group.batch_id, (None, m.batch_id))
         if m.ends and m.ends <= self.clock:
             return

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -25,6 +25,8 @@ UNDO_DAYS = 14
 STUDYING = {"active", "repeat"}
 AWAY = {"leave", "defer"}
 LEFT = {"withdraw", "graduate"}
+# What a planned change that is not a move is called.
+PLANNED = {"graduate": "graduation", "withdraw": "withdrawal", "leave": "leave", "defer": "deferral"}
 
 
 def current_membership(student, at):
@@ -210,6 +212,14 @@ def placement_label(batch, lab=None):
     return f"Year {batch.year.number} · Batch {batch.name}" + (f" · {lab.name}" if lab else "")
 
 
+def _planned_row(m):
+    return {
+        "label": placement_label(m.batch, m.lab_group),
+        "starts": m.starts.isoformat(),
+        "status": m.status,
+    }
+
+
 def person(student):
     return student.user.get_full_name() or student.user.username
 
@@ -264,7 +274,7 @@ def _warnings(old, batch, status, plan=None):
     """What makes a move serious enough to ask twice. Empty for a move within the same study year."""
     found = []
     before, after = (old.batch.year.number if old else None), batch.year.number
-    if plan and plan.batch.year_id == batch.year_id:
+    if plan and plan.batch.year_id == batch.year_id and plan.status not in LEFT:
         pass  # Only the batch or lab of the plan changes.
     elif plan and before == after and status == "active":
         found.append(f"Stays in Year {after} next year.")
@@ -302,9 +312,22 @@ def _open_now(data):
 
 
 def _next_year_plan(known, now):
-    """What is planned for the student in an academic year that has not started."""
-    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-    return next((m for m in known if m.starts > now and m.batch.period.starts > day), None)
+    """What is planned for the student in an academic year that has not started, or instead of joining it."""
+    zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
+    day = timezone.localdate(now, zone)
+    return next(
+        (
+            m
+            for m in known
+            if m.starts > now
+            and (
+                m.batch.period.starts > day
+                # Whoever graduates or withdraws when the year ends keeps their last batch.
+                or (m.status in LEFT and timezone.localdate(m.starts, zone) > m.batch.period.ends)
+            )
+        ),
+        None,
+    )
 
 
 def _check_day(student, status, batch, at):
@@ -342,6 +365,15 @@ def check_move(actor, data):
             old = next((m for m in history if m.ends == at), None)
         else:
             old = _placed_at(history, at)
+            if old and at <= old.starts:
+                raise ValidationError(
+                    f"{person(student)} already has a move at this moment. "
+                    + (
+                        "Change it under Next year, or choose another time."
+                        if old == _next_year_plan(history, now)
+                        else "Undo it in Recent moves first, or choose another time."
+                    )
+                )
         rows.append((student, old, plan, _following(history, at)))
     current = {}
     for student_id, code in (
@@ -374,9 +406,8 @@ def check_move(actor, data):
         _check_day(student, status, batch, at)
         warnings = _warnings(old, batch, outcome, plan)
         if later and status in LEFT:
-            warnings.append(
-                f"The planned move to {placement_label(later.batch, later.lab_group)} is cancelled too."
-            )
+            what = PLANNED.get(later.status) or f"move to {placement_label(later.batch, later.lab_group)}"
+            warnings.append(f"The planned {what} is cancelled too.")
             later = None
         before = current.get(student.pk, set())
         coming = found.codes(batch, lab) if status in STUDYING else set()
@@ -393,12 +424,7 @@ def check_move(actor, data):
                 "warnings": warnings,
                 "subjects_end": sorted(before - coming),
                 "subjects_start": sorted(coming - before),
-                "planned": {
-                    "label": placement_label(later.batch, later.lab_group),
-                    "starts": later.starts.isoformat(),
-                }
-                if later
-                else None,
+                "planned": _planned_row(later) if later else None,
             }
         )
     serious = any(change["warnings"] for change in changes)
@@ -408,19 +434,19 @@ def check_move(actor, data):
         "at": at.isoformat(),
         "changes": changes,
         "needs_confirmation": serious,
-        "notes": _size_notes(changes, status, bool(data.get("planned"))),
+        "notes": _size_notes(changes, status),
     }
 
 
-def _size_notes(changes, status, planned):
+def _size_notes(changes, status):
     """Say when a move takes a batch over its size. Staff may still go ahead."""
-    batch = Batch.objects.filter(pk__in={c["batch_id"] for c in changes}).first()
+    batch = Batch.objects.filter(pk__in={c["batch_id"] for c in changes}).select_related("period").first()
     if status not in STUDYING or batch is None or not batch.capacity:
         return []
     now = timezone.now()
     placements = (
         Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
-        if planned
+        if batch.period.starts > timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
         else _current_placements(now)
     )
     there = set(placements.filter(batch=batch, status__in=STUDYING).values_list("student_id", flat=True))
@@ -517,13 +543,17 @@ def replaced_since(placed, known, now):
     )
 
 
-def _return_to(previous, now):
-    """Where an undone student goes: the earlier batch, or its match once that academic year has ended."""
+def _return_to(previous, now, still):
+    """Where an undone student goes: the earlier batch, or its match once the college has left that year.
+
+    `still` is the ended academic year that most students are in, or go back to with this undo.
+    """
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     lab = previous.lab_group if previous.lab_group and not previous.lab_group.archived_at else None
     if previous.batch.archived_at:
         return None, None, None
-    if previous.batch.period.starts <= day <= previous.batch.period.ends:
+    period = previous.batch.period
+    if period.starts <= day <= period.ends or period == still:
         return previous.batch, lab, previous.status
     batch = (
         Batch.objects.open()
@@ -603,6 +633,13 @@ def undo(actor, undo_id, operation_id, reason):
     replaced = {}
     for m in operation.cancelled.select_related(*detail).order_by("starts"):
         replaced.setdefault(m.student_id, []).append(m)
+    from . import year_change
+
+    still = (
+        operation.yearchange.source
+        if operation.kind == "year"
+        else year_change.studied_in(timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE)))
+    )
     returns = {}
     rebuild = {}
     for placed in placements:
@@ -610,10 +647,9 @@ def undo(actor, undo_id, operation_id, reason):
         if placed.cancelled_at:
             if any(m.pk > placed.pk and m.starts >= placed.starts for m in known):
                 skipped.append({"name": person(student), "why": "the planned move was changed since"})
-            else:
-                # It is undone too, so undoing what cancelled it must not bring it back.
-                placed.cancelled_by = result
-                changed[placed.pk] = placed
+            # It is undone too, so undoing what cancelled it must not bring it back.
+            placed.cancelled_by = result
+            changed[placed.pk] = placed
             continue
         if replaced_since(placed, known, now):
             skipped.append({"name": person(student), "why": "changed again since"})
@@ -633,7 +669,7 @@ def undo(actor, undo_id, operation_id, reason):
         if not why and back and placed.starts <= now:
             key = (back.batch_id, back.lab_group_id, back.status)
             if key not in returns:
-                returns[key] = _return_to(back, now)
+                returns[key] = _return_to(back, now, still)
             batch, lab, status = returns[key]
             if batch is None:
                 where = placement_label(back.batch)
@@ -719,10 +755,36 @@ def current_period(now):
     return AcademicPeriod.objects.filter(starts__lte=day, ends__gte=day).first()
 
 
+def _upcoming(day):
+    return AcademicPeriod.objects.filter(starts__gt=day).order_by("starts").first()
+
+
 def _unplaced(now, period):
     """Active accounts with no batch this academic year, except those who graduated or withdrew."""
     placed = _current_placements(now).filter(Q(batch__period=period) | Q(status__in=LEFT))
     return Student.objects.filter(user__is_active=True).exclude(pk__in=placed.values("student"))
+
+
+def _next_year_groups(upcoming, now):
+    """Who is in no batch of next year's plan: those planned to leave before it, and, once the year change is
+    confirmed, those it did not move, such as a student added since."""
+    from . import year_change
+
+    plans = Membership.objects.filter(starts__gt=now, cancelled_at=None)
+    first = datetime.combine(upcoming.starts, time.min, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    gone = plans.filter(status__in=LEFT, starts__gte=first).exclude(batch__period=upcoming)
+    missing = Student.objects.none()
+    if year_change.moved_into(upcoming):
+        away = _current_placements(now).exclude(status__in=STUDYING)
+        missing = (
+            Student.objects.filter(user__is_active=True)
+            .exclude(pk__in=plans.filter(Q(batch__period=upcoming) | Q(status__in=LEFT)).values("student"))
+            .exclude(pk__in=away.values("student"))
+        )
+    return {
+        "leaving": Student.objects.filter(user__is_active=True, pk__in=gone.values("student")),
+        "missing": missing,
+    }
 
 
 def _batches(period, placements):
@@ -777,7 +839,7 @@ def batch_directory(actor):
     now = timezone.now()
     period = current_period(now)
     day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
-    upcoming = AcademicPeriod.objects.filter(starts__gt=day).order_by("starts").first()
+    upcoming = _upcoming(day)
     planned = Membership.objects.filter(starts__gt=now, cancelled_at=None, student__user__is_active=True)
     return {
         "can_move": "roster.manage" in allowed,
@@ -786,7 +848,13 @@ def batch_directory(actor):
         "period": _period_row(period) if period else None,
         "batches": _batches(period, _current_placements(now)) if period else [],
         "unplaced": _unplaced(now, period).count(),
-        "upcoming": {**_period_row(upcoming), "batches": _batches(upcoming, planned)} if upcoming else None,
+        "upcoming": {
+            **_period_row(upcoming),
+            "batches": _batches(upcoming, planned),
+            **{name: found.count() for name, found in _next_year_groups(upcoming, now).items()},
+        }
+        if upcoming
+        else None,
         "year_change": year_change.status(now),
     }
 
@@ -794,18 +862,19 @@ def batch_directory(actor):
 SEARCH_LIMIT = 50
 
 
-def student_rows(actor, *, batch_id=None, term="", unplaced=False):
+def student_rows(actor, *, batch_id=None, term="", unplaced=False, next_year=""):
     """One batch's students, a search across the college, or everyone without a batch this year.
 
-    A batch of the next academic year lists the students planned into it. A batch and a search also list
+    A batch of the next academic year lists the students planned into it, and `next_year` those who are
+    "leaving" before it or "missing" from its plan. A batch and a search also list
     deactivated students, last, because they hold their batch until they are moved or recorded as withdrawn.
     """
     require(actor, "roster.manage", scope=Scope.objects.get(pk=1))
     now = timezone.now()
     students = Student.objects.select_related("user")
     placements = _current_placements(now, everyone=True)
+    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
     if batch_id is not None:
-        day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
         if Batch.objects.filter(pk=batch_id, period__starts__gt=day).exists():
             placements = Membership.objects.filter(
                 starts__gt=now, cancelled_at=None, batch=batch_id
@@ -815,6 +884,14 @@ def student_rows(actor, *, batch_id=None, term="", unplaced=False):
         )
     elif unplaced:
         students = _unplaced(now, current_period(now)).select_related("user")
+    elif next_year:
+        upcoming = _upcoming(day)
+        groups = _next_year_groups(upcoming, now) if upcoming else {}
+        students = groups.get(next_year, Student.objects.none()).select_related("user")
+        if next_year == "leaving":
+            placements = Membership.objects.filter(
+                starts__gt=now, cancelled_at=None, status__in=LEFT
+            ).select_related("batch__year", "batch__period", "lab_group")
     else:
         for word in term.split():
             students = students.filter(
@@ -825,7 +902,9 @@ def student_rows(actor, *, batch_id=None, term="", unplaced=False):
         students = students if term.strip() else students.none()
     total = students.count()
     ordered = students.order_by("-user__is_active", "user__first_name", "user__last_name", "registration")
-    found = list(ordered if batch_id is not None else ordered[: SEARCH_LIMIT if not unplaced else 500])
+    found = list(
+        ordered if batch_id is not None else ordered[: 500 if unplaced or next_year else SEARCH_LIMIT]
+    )
     current = {m.student_id: m for m in placements.filter(student__in=found)}
     planned = {}
     for later in (
@@ -863,10 +942,7 @@ def _student_row(student, placed, later, period):
             "status": placed.status,
         }
     if later and (not placed or later.pk != placed.pk):
-        row["planned"] = {
-            "label": placement_label(later.batch, later.lab_group),
-            "starts": later.starts.isoformat(),
-        }
+        row["planned"] = _planned_row(later)
     return row
 
 

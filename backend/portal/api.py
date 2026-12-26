@@ -1229,6 +1229,7 @@ def handle(request, route):
                 batch_id=int(batch) if batch else None,
                 term=request.query_params.get("q", "")[:100],
                 unplaced=request.query_params.get("unplaced") == "1",
+                next_year=request.query_params.get("next", ""),
             )
         )
     if route == "roster/moves" and method == "GET":

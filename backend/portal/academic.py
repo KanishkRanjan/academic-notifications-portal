@@ -171,12 +171,16 @@ def _keep_timetables(period, starts, ends):
 
 
 def _keep_planned_moves(period, starts, ends):
-    """Refuse dates that leave a move planned for later outside the year."""
+    """Refuse dates that leave a move planned for later outside the year.
+
+    Whoever graduates or withdraws later only keeps their batch, so their day may be outside it.
+    """
     from . import roster
 
     zone = ZoneInfo(settings.ACADEMIC_TIME_ZONE)
     planned = (
         Membership.objects.filter(batch__period=period, cancelled_at=None, starts__gt=timezone.now())
+        .exclude(status__in=roster.LEFT)
         .select_related("student__user", "batch__year", "batch__period", "lab_group")
         .order_by("starts")
     )
