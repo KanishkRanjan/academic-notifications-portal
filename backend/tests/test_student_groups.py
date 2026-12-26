@@ -6,13 +6,16 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
+from django.db import connection
 from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill
 
 from portal.models import (
     AcademicPeriod,
+    AccountMail,
     Assignment,
     Audit,
     Batch,
@@ -90,6 +93,61 @@ class StudentGroupTests(TestCase):
             self.assertFalse(student.user.has_usable_password())
             self.assertEqual((placement.batch.name, placement.lab_group.name), (row["batch"], row["lab"]))
         self.assertEqual(current_membership(self.student, timezone.now()), old)
+
+    def test_queries_do_not_grow_with_students(self):
+        minor = Minor.objects.create(name="Entrepreneurship")
+
+        def count(action, data):
+            with CaptureQueriesContext(connection) as queries:
+                response = self.post(f"student-groups/{action}", data)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertFalse(response.json().get("errors") if action == "preview" else None)
+            return len(queries), response.json()
+
+        def measure(people, labs):
+            groups = self.group(batches=[{"name": "Hopper", "labs": labs}, {"name": "Turing", "labs": labs}])
+            rows = "".join(f"S {n},{n}@example.invalid,{n},{minor.name}\n" for n in people)
+            added, draft = count(
+                "preview", {**groups, "file": "Name,Email,Roll No.,Minor\n" + rows, "send_welcome": True}
+            )
+            counts = [added, count("confirm", {"operation_id": draft["id"], "reason": "New"})[0]]
+            students = list(
+                Student.objects.filter(registration__in=people).values_list("pk", flat=True).order_by("pk")
+            )
+            self.assertEqual(Membership.objects.filter(student__in=students).count(), len(people))
+            self.assertEqual(MinorPlacement.objects.filter(student__in=students).count(), len(people))
+            self.assertEqual(AccountMail.objects.filter(user__student__in=students).count(), len(people))
+            more = [{**group, "labs": [*labs, f"More {people[0]}"]} for group in groups["batches"]]
+            moving = {**groups, "batches": more, "students": students, "change_placements": True}
+            again, draft = count("preview", moving)
+            counts += [again, count("confirm", {"operation_id": draft["id"], "reason": "Split"})[0]]
+            other = Minor.objects.create(name=f"Minor {people[0]}")
+            data = {"students": students, "minor": other.pk, "reason": "Asked"}
+            return [*counts, count("assign-minor", data)[0]]
+
+        measure(["w1", "w2", "w3", "w4"], ["One"])  # creates the batches
+        few = measure(["a1", "a2", "a3", "a4"], ["One", "More w1"])
+        many = measure([f"b{n}" for n in range(40)], ["One", "More w1", "More a1"])
+        for before, after in zip(few, many):
+            self.assertLess(after, before + 12, (few, many))  # one more lab group, 36 more students
+
+    def test_students_are_found_whatever_the_capitals(self):
+        self.student.user.email, self.student.registration = "Mixed@Example.invalid", "Ab-1"
+        self.student.user.save()
+        self.student.save()
+        for email, roll, problem in (
+            ("mixed@example.invalid", "aB-1", ""),
+            ("MIXED@example.invalid", "Other", "must identify the same student"),
+            ("other@example.invalid", "AB-1", "must identify the same student"),
+        ):
+            params = self.group(
+                file=f"Name,Email,Roll No.\nSomebody,{email},{roll}\n", change_placements=True
+            )
+            draft = self.post("student-groups/preview", params).json()
+            if problem:
+                self.assertIn(problem, draft["errors"][0]["message"])
+            else:
+                self.assertEqual([row["student"] for row in draft["rows"]], [self.student.pk], draft)
 
     def test_old_previews_are_deleted_with_the_names_in_them(self):
         data = self.group(file="Name,Email,Roll No.\nStudent,preview@example.invalid,Demo-1\n")
