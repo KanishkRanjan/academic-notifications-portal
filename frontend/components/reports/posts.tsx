@@ -289,7 +289,6 @@ function Post({ id }: { id: number }) {
               <GuestViewReport
                 data={data.guest_views}
                 revision={data.revision_id}
-                canExport={data.can_export}
               />
             )}
           </>

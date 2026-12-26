@@ -290,6 +290,12 @@ export function Workspace({
     session.areas.some(
       (a) => a.id === post.area_id && contentAllowed(a, action, post.kind),
     );
+  const mayDownload = (form: PortalForm) =>
+    ["form.responses", "form.export"].every((wanted) =>
+      session.areas.some(
+        (a) => a.id === form.area_id && a.permissions.includes(wanted),
+      ),
+    );
   const canWrite = availableKinds.includes(category);
   // Staff choose the icon of these posts. The value is the icon when no word in the title fits.
   const ownIcon =
@@ -1043,7 +1049,7 @@ export function Workspace({
                             Delete draft
                           </button>
                         )}
-                        {f.published && (
+                        {f.published && mayDownload(f) && (
                           <a
                             className="button"
                             href={`/api/export/form/${f.version_id}`}

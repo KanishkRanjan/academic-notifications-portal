@@ -714,7 +714,12 @@ def post(viewer, item_id, params):
         "batches": list(batches.values()),
         "recipients": rows,
         # Signed-out views cover the whole post, so they are not shown for one batch.
-        "guest_views": view_analytics.report(revision) if everyone else None,
+        "guest_views": {
+            **view_analytics.report(revision),
+            "can_export": viewer.scope(revision, "export") is EVERYONE,
+        }
+        if everyone
+        else None,
     }
 
 
@@ -1063,14 +1068,22 @@ def poll(viewer, poll_id):
 # --- downloads -----------------------------------------------------------------------------------
 
 
+# Texts that Excel would change: it drops first and last zeros, rounds long numbers, and reads 22E0145 as
+# a power of ten and 22-05 as a day. A whole date such as 2026-12-31 may stay one.
+CHANGED = re.compile(
+    r"0[0-9]+|[0-9]{12,}|[0-9]+\.[0-9]*0|[0-9]+(\.[0-9]*)?[eE][+-]?[0-9]+"
+    r"|(?![0-9]{4}-[0-9]{2}-[0-9]{2}$)[0-9]{1,4}([-/][0-9]{1,4}){1,2}"
+)
+
+
 def _cell(value):
     """A text that Excel would calculate as a formula gets a mark in front. A number stays a number.
 
-    Excel would also drop the first zeros of a roll or phone number and round a long one, so a text of
-    digits like that is written as `="0012"`, which spreadsheets show as it is.
+    A text that Excel would take for a number or a day is written as `="0012"`, which spreadsheets show
+    as it is.
     """
     text = str(value)
-    if isinstance(value, str) and re.fullmatch(r"0[0-9]+|[0-9]{12,}", text):
+    if isinstance(value, str) and CHANGED.fullmatch(text):
         return f'="{text}"'
     if isinstance(value, (int, float)) or not text.lstrip().startswith(("=", "+", "-", "@")):
         return text

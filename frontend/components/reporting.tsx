@@ -10,14 +10,18 @@ import {
   type Delivery,
   type Management,
 } from "../lib/management";
-import { usePortalTab } from "../lib/portal-location";
+import {
+  routeId,
+  usePortalLocation,
+  usePortalTab,
+} from "../lib/portal-location";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ReasonDialog } from "./document-review";
 import { ManagementControls } from "./management-controls";
 import { FormsAndPolls } from "./reports/forms";
 import { Overview } from "./reports/overview";
 import { Posts } from "./reports/posts";
-import { Students } from "./reports/students";
+import { Student, Students } from "./reports/students";
 import { moment, plural } from "../lib/reports";
 
 const tabs = z.enum([
@@ -71,6 +75,10 @@ export function Reports({
   ).filter((item) => item.show);
   const current =
     available.find((item) => item.id === tab)?.id ?? available[0]?.id;
+  // A name in a form or poll opens that student, also for staff without the list of students.
+  const { params } = usePortalLocation();
+  const student =
+    !content && tab === "students" ? routeId(params, "student") : null;
   return (
     <section className="reports">
       <PageHeading
@@ -112,6 +120,8 @@ export function Reports({
                 )
               }
             />
+          ) : current === "forms" && student ? (
+            <Student key={`${generation}-${student}`} id={student} onlyForms />
           ) : current === "forms" ? (
             <FormsAndPolls key={generation} />
           ) : current === "delivery" ? (

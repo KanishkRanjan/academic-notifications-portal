@@ -202,7 +202,14 @@ function PostLines({ posts }: { posts: StudentPost[] }) {
   );
 }
 
-function Student({ id }: { id: number }) {
+export function Student({
+  id,
+  onlyForms = false,
+}: {
+  id: number;
+  /** For staff who see forms and polls, but no reports of posts and no list of students. */
+  onlyForms?: boolean;
+}) {
   const report = useReport(`reports/students/${id}`, studentReportSchema);
   const data = report.data;
   const missing = data?.posts.filter((p) => p.groups.includes("missing")) ?? [];
@@ -214,7 +221,7 @@ function Student({ id }: { id: number }) {
           <>
             <DetailHeading
               title={data.name}
-              back="All students"
+              back={onlyForms ? "Forms & polls" : "All students"}
               close={() => updatePortalParams({ student: null })}
             >
               <p className="muted">
@@ -224,26 +231,32 @@ function Student({ id }: { id: number }) {
                   : "Has never signed in"}
               </p>
             </DetailHeading>
-            <dl className="report-stats">
-              <Stat
-                label="Opened while signed in"
-                value={data.posts.filter((p) => p.opened_at).length}
-                hint={`of ${plural(data.posts.length, "post")} since they joined`}
-              />
-              <Stat
-                label="Something still to do"
-                value={missing.filter((p) => p.asks).length}
-              />
-              <Stat
-                label="Overdue"
-                value={missing.filter((p) => p.groups.includes("late")).length}
-              />
-            </dl>
-            <h3>Missing now</h3>
-            {missing.length ? (
-              <PostLines posts={missing} />
-            ) : (
-              <p className="empty">Nothing missing.</p>
+            {!onlyForms && (
+              <>
+                <dl className="report-stats">
+                  <Stat
+                    label="Opened while signed in"
+                    value={data.posts.filter((p) => p.opened_at).length}
+                    hint={`of ${plural(data.posts.length, "post")} since they joined`}
+                  />
+                  <Stat
+                    label="Something still to do"
+                    value={missing.filter((p) => p.asks).length}
+                  />
+                  <Stat
+                    label="Overdue"
+                    value={
+                      missing.filter((p) => p.groups.includes("late")).length
+                    }
+                  />
+                </dl>
+                <h3>Missing now</h3>
+                {missing.length ? (
+                  <PostLines posts={missing} />
+                ) : (
+                  <p className="empty">Nothing missing.</p>
+                )}
+              </>
             )}
             {data.forms.length > 0 && (
               <>
@@ -290,8 +303,9 @@ function Student({ id }: { id: number }) {
             )}
             <p className="fine-print">
               Only posts, forms and polls you have permission to report on are
-              listed, from every academic year. The list of students counts only
-              the time that is chosen there.
+              listed, from every academic year.
+              {!onlyForms &&
+                " The list of students counts only the time that is chosen there."}
             </p>
           </>
         )}

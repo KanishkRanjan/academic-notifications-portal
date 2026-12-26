@@ -138,6 +138,7 @@ const guestViewsSchema = z.object({
   enabled: z.boolean(),
   total: z.number().int().nonnegative(),
   first_day: z.string().nullable(),
+  can_export: z.boolean(),
   timezone: z.literal("UTC"),
   daily: z.array(
     z.object({ day: z.string(), views: z.number().int().nonnegative() }),
