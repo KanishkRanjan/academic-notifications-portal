@@ -164,23 +164,32 @@ def _due(revision, now, asks):
 
 
 @transaction.atomic
+def _send_due(item):
+    """Send the automatic reminders of one post. Somebody may have answered or changed it a moment ago."""
+    access.lock_portal()
+    now, total = timezone.now(), 0
+    for revision in reports.current_versions(now, item=item):
+        for kind, deadline, recipients in _due(revision, now, post_requests.Asks([revision], now)):
+            if recipients:
+                total += len(_send(revision, recipients, kind, now, deadline=deadline))
+    return total
+
+
 def queue_automatic():
     """Send the automatic reminders due today. Running it again the same day sends nothing more.
 
-    A post with a problem is left out and named in the log, so that the others still get theirs.
+    Looking through the posts of all years takes a while, so the portal is locked only for a post that
+    has some to send. A post with a problem is left out and named in the log, so that the others still
+    get theirs.
     """
-    access.lock_portal()
     now, total = timezone.now(), 0
-    revisions = [r for r in reports.current_versions(now) if post_requests.asked(r)]
-    for revision in revisions:
+    for revision in reports.current_versions(now):
+        if not post_requests.asked(revision):
+            continue
         try:
             with transaction.atomic():
-                asks = post_requests.Asks([revision], now)
-                total += sum(
-                    len(_send(revision, recipients, kind, now, deadline=deadline))
-                    for kind, deadline, recipients in _due(revision, now, asks)
-                    if recipients
-                )
+                due = any(rows for *_, rows in _due(revision, now, post_requests.Asks([revision], now)))
+            total += _send_due(revision.item_id) if due else 0
         except Exception as error:
             # Only the kind: the text of an error can hold an address or a name.
             logger.error("Reminders for version %s failed: %s", revision.pk, type(error).__name__)

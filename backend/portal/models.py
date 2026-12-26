@@ -616,7 +616,10 @@ class Outbox(models.Model):
             models.UniqueConstraint(fields=["recipient", "reason", "channel"], name="unique_delivery")
         ]
         # Almost every row is sent. The few others are looked for with each message that goes out.
-        indexes = [models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery")]
+        indexes = [
+            models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery"),
+            models.Index(fields=["id"], condition=Q(status__in=["queued", "retry"]), name="next_delivery"),
+        ]
 
 
 class DeliveryAttempt(models.Model):
@@ -1030,6 +1033,14 @@ class CalendarEvent(models.Model):
     next_attempt = models.DateTimeField(default=timezone.now)
     error = models.CharField(max_length=300, blank=True)
     deleted = models.BooleanField(default=False)
+
+    class Meta:
+        # Every class of every year stays here, and the next job is looked for before each one.
+        indexes = [
+            models.Index(
+                fields=["next_attempt"], condition=Q(status__in=["queued", "running"]), name="next_event"
+            )
+        ]
 
 
 class CalendarShare(models.Model):

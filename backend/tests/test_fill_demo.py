@@ -2,7 +2,9 @@
 
 from datetime import datetime
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -12,7 +14,7 @@ from django.utils import timezone
 
 from portal import overview
 from portal.management.commands import seed_demo
-from portal.models import AcademicPeriod, Form, Meeting, Membership, Outbox, Poll, Revision, Seat
+from portal.models import AcademicPeriod, Form, Meeting, Membership, Outbox, Poll, Revision, Seat, Submission
 
 
 @override_settings(DEBUG=True)
@@ -61,3 +63,11 @@ class FillDemoTests(TestCase):
                 year = AcademicPeriod.objects.get()
                 self.assertTrue(year.starts <= now.date() <= year.ends)
                 transaction.set_rollback(True)
+
+    def test_the_demo_is_full_right_after_midnight_of_the_first_day(self):
+        now = datetime(2027, 7, 1, 0, 5, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+        with patch("django.utils.timezone.now", return_value=now):
+            call_command("seed_demo", no_credentials=True, verbosity=0)
+            call_command("fill_demo", verbosity=0)
+        self.assertFalse(Membership.objects.filter(starts__gt=now).exists())
+        self.assertTrue(Submission.objects.filter(user__username__startswith="student-").exists())
