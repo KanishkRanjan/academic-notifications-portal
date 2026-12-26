@@ -1,5 +1,6 @@
 import tempfile
 from datetime import timedelta
+from smtplib import SMTPServerDisconnected
 from unittest.mock import patch
 from pathlib import Path
 from django.contrib.auth.models import User
@@ -133,7 +134,12 @@ class ManagementTests(TestCase):
             EMAIL_PORT=9,
             EMAIL_TIMEOUT=1,
         ):
+            # A server that is down is no try. One that ends the connection is.
             call_command("deliver_notifications", verbosity=0)
+            row.refresh_from_db()
+            self.assertEqual((row.status, row.attempts), ("queued", 4))
+            with patch("smtplib.SMTP", side_effect=SMTPServerDisconnected):
+                call_command("deliver_notifications", verbosity=0)
         row.refresh_from_db()
         self.assertEqual(row.status, "failed")
         result = self.post(
@@ -222,7 +228,7 @@ class ManagementTests(TestCase):
             ).status_code,
             200,
         )
-        self.assertFalse(Overwrite.objects.get(area=self.area, role=None, member=None).denies)
+        self.assertFalse(Overwrite.objects.filter(area=self.area, role=None, member=None).exists())
         self.assertEqual(
             self.post(
                 "area-sync",

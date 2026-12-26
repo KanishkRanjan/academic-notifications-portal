@@ -1,22 +1,28 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { api, capital, okSchema, type Session } from "../lib/api";
+import { api, capital, type Session } from "../lib/api";
 import { errorMessage } from "../lib/academic";
 import {
   deliveriesSchema,
   managementSchema,
+  retriedSchema,
   type Delivery,
   type Management,
 } from "../lib/management";
-import { usePortalTab } from "../lib/portal-location";
+import {
+  routeId,
+  usePortalLocation,
+  usePortalTab,
+} from "../lib/portal-location";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
+import { ReasonDialog } from "./document-review";
 import { ManagementControls } from "./management-controls";
 import { FormsAndPolls } from "./reports/forms";
 import { Overview } from "./reports/overview";
 import { Posts } from "./reports/posts";
-import { Students } from "./reports/students";
-import { moment } from "../lib/reports";
+import { Student, Students } from "./reports/students";
+import { moment, plural } from "../lib/reports";
 
 const tabs = z.enum([
   "overview",
@@ -69,6 +75,10 @@ export function Reports({
   ).filter((item) => item.show);
   const current =
     available.find((item) => item.id === tab)?.id ?? available[0]?.id;
+  // A name in a form or poll opens that student, also for staff without the list of students.
+  const { params } = usePortalLocation();
+  const student =
+    !content && tab === "students" ? routeId(params, "student") : null;
   return (
     <section className="reports">
       <PageHeading
@@ -98,13 +108,20 @@ export function Reports({
           ) : current === "students" ? (
             <Students
               key={generation}
-              canExport={session.areas.some((a) =>
-                a.permissions.some(
-                  (p) =>
-                    p === "content.export" || /^content\.\w+\.export$/.test(p),
-                ),
-              )}
+              canExport={(kind) =>
+                session.areas.some((a) =>
+                  a.permissions.some(
+                    (p) =>
+                      p === "content.export" ||
+                      (kind
+                        ? p === `content.${kind}.export`
+                        : /^content\.\w+\.export$/.test(p)),
+                  ),
+                )
+              }
             />
+          ) : current === "forms" && student ? (
+            <Student key={`${generation}-${student}`} id={student} onlyForms />
           ) : current === "forms" ? (
             <FormsAndPolls key={generation} />
           ) : current === "delivery" ? (
@@ -153,12 +170,13 @@ const DELIVERY_STATUS: Record<string, string> = {
   retry: "Waiting to try again",
   queued: "Waiting to be sent",
   sent: "Sent",
-  skipped: "Skipped reminders",
+  skipped: "Not sent",
 };
 function Deliveries() {
   const [filter, setFilter] = useState("failed");
   const [rows, setRows] = useState<Delivery[] | null>(null);
   const [more, setMore] = useState(false);
+  const [failed, setFailed] = useState(0);
   const [error, setError] = useState("");
   const asked = useRef(0);
   const read = useCallback(
@@ -177,6 +195,7 @@ function Deliveries() {
       if (turn !== asked.current) return;
       setRows([...(after ?? []), ...page.rows]);
       setMore(page.more);
+      setFailed(page.failed);
     },
     [filter],
   );
@@ -186,8 +205,8 @@ function Deliveries() {
     void read().catch((e) => setError(errorMessage(e)));
   }, [read]);
   useEffect(load, [load]);
-  const [id, setId] = useState(0);
-  const [reason, setReason] = useState("");
+  // One failed message to send again, or all of them.
+  const [retrying, setRetrying] = useState<Delivery | "all" | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   return (
@@ -212,6 +231,20 @@ function Deliveries() {
           <option value="all">All</option>
         </select>
       </label>
+      {filter === "failed" && failed > 1 && (
+        <p>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setMessage("");
+              setRetrying("all");
+            }}
+          >
+            Retry all {failed.toLocaleString("en-IN")}
+          </button>
+        </p>
+      )}
       <div
         className="table-wrap"
         role="region"
@@ -236,7 +269,8 @@ function Deliveries() {
                   {d.title}
                   <small>
                     {d.channel === "phone" ? "Phone notification" : "Email"} ·
-                    version {d.version} · {d.reason}
+                    version {d.version} ·{" "}
+                    {d.reason.startsWith("reminder:") ? "Reminder" : "Post"}
                   </small>
                 </td>
                 <td data-label="Recipient">
@@ -250,14 +284,18 @@ function Deliveries() {
                   )}
                 </td>
                 <td data-label="Attempts">{d.attempts}</td>
-                <td data-label="Problem">{d.error || "None recorded"}</td>
+                <td data-label="Problem">
+                  {d.error || "None recorded"}
+                  {d.blocked && <small>{d.blocked}</small>}
+                </td>
                 <td>
-                  {d.status === "failed" && (
+                  {d.status === "failed" && !d.blocked && (
                     <button
+                      type="button"
                       className="button"
                       onClick={() => {
-                        setId(d.id);
-                        setReason("");
+                        setMessage("");
+                        setRetrying(d);
                       }}
                     >
                       Retry delivery
@@ -298,46 +336,34 @@ function Deliveries() {
           Show more
         </button>
       )}
-      {id > 0 && (
-        <form
-          className="panel editor section-spaced"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            try {
-              await api("notification-retry", okSchema, {
-                outbox_id: id,
-                reason,
-              });
-              setId(0);
-              await read();
-              setMessage(
-                "Delivery queued for retry. This does not confirm delivery.",
-              );
-            } catch (e) {
-              setMessage(errorMessage(e));
-            } finally {
-              setBusy(false);
-            }
+      {retrying && (
+        <ReasonDialog
+          heading={
+            retrying === "all"
+              ? `Send all ${plural(failed, "failed message")} again?`
+              : `Send this to ${retrying.recipient} again?`
+          }
+          body={
+            retrying === "all"
+              ? "Every failed email and phone notification that can still go out is sent again."
+              : `${retrying.channel === "phone" ? "Phone notification" : "Email"} about “${retrying.title}”.`
+          }
+          required
+          confirm="Send again"
+          run={async (reason) => {
+            const { count } = await api("notification-retry", retriedSchema, {
+              ...(retrying === "all"
+                ? { all: true }
+                : { outbox_id: retrying.id }),
+              reason,
+            });
+            setMessage(
+              `${plural(count, "message")} waiting to be sent again. This does not mean that ${count === 1 ? "it has" : "they have"} arrived.`,
+            );
+            load();
           }}
-        >
-          <label className="field">
-            Reason for retry
-            <input
-              required
-              aria-label="Reason for retry"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              maxLength={500}
-            />
-          </label>
-          <button disabled={busy || !reason.trim()} className="button primary">
-            Confirm retry
-          </button>
-          <button className="button" type="button" onClick={() => setId(0)}>
-            Cancel
-          </button>
-        </form>
+          close={() => setRetrying(null)}
+        />
       )}
     </section>
   );

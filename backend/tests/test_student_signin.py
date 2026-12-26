@@ -1,4 +1,6 @@
+import re
 import time
+import uuid
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -10,7 +12,16 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from google.auth import crypt, jwt
 
-from portal.models import AccountMail, Batch, FormerGoogleIdentity, GoogleIdentity, Scope, Student
+from portal.models import (
+    AccountMail,
+    Audit,
+    Batch,
+    FormerGoogleIdentity,
+    GoogleIdentity,
+    Phone,
+    Scope,
+    Student,
+)
 
 
 @override_settings(
@@ -184,3 +195,169 @@ class StudentSignInTests(TestCase):
         google_browser = Client()
         self.assertEqual(self.google(google_browser, manager.email, "887"), "/?google-signin=success")
         self.assertEqual(google_browser.get("/api/session").json()["user"]["category"], "management")
+
+    def new_staff(self, name):
+        data = {
+            "username": name,
+            "email": f"{name}@newtonschool.co",
+            "first_name": "New",
+            "last_name": "Staff",
+        }
+        made = self.post(
+            self.owner, "onboarding/staff", {"operation_id": str(uuid.uuid4()), **data, "reason": "Synthetic"}
+        )
+        self.assertEqual(made.status_code, 200, made.content)
+        return User.objects.get(pk=made.json()["id"])
+
+    def link(self):
+        call_command("deliver_account_mail", verbosity=0)
+        found = re.search(r"#reset_uid=([^&]+)&reset_token=(\S+)", mail.outbox[-1].body)
+        return {"uid": found[1], "token": found[2]}
+
+    def choose(self, link, password):
+        return self.post(
+            Client(), "password-reset/confirm", {**link, "password": password, "confirmation": password}
+        ).status_code
+
+    def test_new_staff_may_start_with_google_and_choose_a_password_later(self):
+        staff, browser = self.new_staff("first.google"), Client()
+        invitation = self.link()
+        self.assertEqual(self.google(browser, staff.email, "701"), "/?google-signin=success")
+        self.assertFalse(browser.get("/api/session").json()["user"]["must_change_password"])
+        self.assertEqual(browser.get("/api/inbox").status_code, 200)
+        for route in ("roles", "academic", "management", "onboarding"):
+            self.assertEqual(browser.get("/api/" + route).status_code, 403)
+        refused = self.post(
+            browser, "password", {"current_password": "x", "new_password": "Quite-Long#8821x"}
+        )
+        self.assertIn("have no password yet", str(refused.json()))
+        self.assertEqual(self.choose(invitation, "Quite-Long#8821x"), 400)
+        self.post(Client(), "password-reset/request", {"email": staff.email})
+        self.assertEqual(self.choose(self.link(), "Quite-Long#8821x"), 200)
+        # A first password that somebody else knows still has to be replaced.
+        known = self.new_staff("first.password")
+        known.set_password("Fixture-password-only-887!")
+        known.save()
+        browser = Client()
+        self.assertEqual(self.google(browser, known.email, "702"), "/?google-signin=success")
+        self.assertTrue(browser.get("/api/session").json()["user"]["must_change_password"])
+        self.assertEqual(browser.get("/api/inbox").status_code, 403)
+
+    def test_an_unfinished_recovery_leaves_the_browser_free_for_others(self):
+        other = User.objects.get(username="student2")
+        data = {"user_id": self.student.pk, "email": "replacement@adypu.edu.in", "reason": "Synthetic"}
+        self.assertEqual(self.post(self.owner, "student-recovery", data).status_code, 202)
+        entry = Audit.objects.get(action="student.recovery.issued")
+        self.assertEqual(entry.details, {"person": self.student.get_full_name()})
+        call_command("deliver_account_mail", verbosity=0)
+        token = mail.outbox[-1].body.split("#student_recovery=", 1)[1].split()[0]
+        browser = Client()
+        self.assertEqual(self.post(browser, "student-google/redeem", {"token": token}).status_code, 200)
+        # A wrong account changes nothing, and the right one may still follow.
+        self.assertEqual(self.google(browser, "unknown@adypu.edu.in", "900"), "/?google-signin=failed")
+        self.assertEqual(self.google(browser, other.email, "901"), "/?google-signin=success")
+        self.assertEqual(browser.get("/api/session").json()["user"]["id"], other.pk)
+        self.assertFalse(GoogleIdentity.objects.filter(user=self.student).exists())
+        self.post(browser, "logout", {})
+        self.assertEqual(self.google(browser, "replacement@adypu.edu.in", "902"), "/?google-signin=failed")
+
+    def test_a_recovery_survives_a_first_try_with_the_wrong_account(self):
+        data = {"user_id": self.student.pk, "email": "replacement@adypu.edu.in", "reason": "Synthetic"}
+        self.post(self.owner, "student-recovery", data)
+        call_command("deliver_account_mail", verbosity=0)
+        token = mail.outbox[-1].body.split("#student_recovery=", 1)[1].split()[0]
+        browser = Client()
+        wrong = self.google(browser, "unknown@adypu.edu.in", "900", recovery_token=token)
+        self.assertEqual(wrong, "/?google-signin=failed")
+        self.assertEqual(self.google(browser, data["email"], "903"), "/?google-signin=success")
+        self.assertEqual(browser.get("/api/session").json()["user"]["id"], self.student.pk)
+
+    def test_removing_a_domain_signs_out_only_the_people_on_it(self):
+        staff, browsers = self.new_staff("on.domain"), {}
+        phone = {"endpoint": "https://fcm.googleapis.com/x", "p256dh": "a", "auth": "b"}
+        Phone.objects.create(user=staff, **phone)
+        for user in (staff, self.student):
+            browsers[user.pk] = Client()
+            browsers[user.pk].force_login(user)
+
+        def signed_in(user):
+            return bool(browsers[user.pk].get("/api/session").json()["user"])
+
+        def save(**values):
+            now = self.owner.get("/api/account-domains").json()
+            result = self.post(self.owner, "account-domains", {**now, **values, "reason": "Synthetic"})
+            self.assertEqual(result.status_code, 200, result.content)
+
+        save(student_domains=["adypu.edu.in", "example.invalid", "other.example"])
+        self.assertTrue(signed_in(staff) and signed_in(self.student))
+        save(management_domains=["example.invalid"])
+        self.assertEqual((signed_in(staff), signed_in(self.student)), (False, True))
+        self.assertFalse(Phone.objects.filter(user=staff).exists())
+        save(student_domains=["other.example"])
+        self.assertFalse(signed_in(self.student))
+        self.assertTrue(self.owner.get("/api/session").json()["user"])
+
+    def test_staff_link_a_replaced_google_account_after_resetting_by_email(self):
+        staff = self.new_staff("replaced.google")
+        self.assertEqual(self.google(Client(), staff.email, "801"), "/?google-signin=success")
+        self.assertEqual(self.google(Client(), staff.email, "802"), "/?google-signin=failed")
+        self.post(Client(), "password-reset/request", {"email": staff.email})
+        self.assertEqual(self.choose(self.link(), "Quite-Long#8821x"), 200)
+        self.assertEqual(FormerGoogleIdentity.objects.get(subject="801").user, staff)
+        # Only the same college address links it, and only through a verified account of the college.
+        for email, claims in (
+            ("somebody.else@newtonschool.co", {}),
+            (staff.email, {"email_verified": False}),
+            (staff.email, {"hd": "example.com"}),
+        ):
+            self.assertEqual(self.google(Client(), email, "802", **claims), "/?google-signin=failed")
+        self.assertEqual(self.google(Client(), staff.email, "802"), "/?google-signin=success")
+        self.assertEqual(self.google(Client(), staff.email, "801"), "/?google-signin=failed")
+        # A student has no password link, so the bound account of a student stays.
+        self.assertEqual(self.google(Client(), self.student.email, "803"), "/?google-signin=success")
+        count = AccountMail.objects.count()
+        self.post(Client(), "password-reset/request", {"email": self.student.email})
+        self.assertEqual(AccountMail.objects.count(), count)
+        self.assertEqual(self.google(Client(), self.student.email, "804"), "/?google-signin=failed")
+
+    def test_a_new_password_silences_the_other_phones(self):
+        staff = self.new_staff("lost.phone")
+        self.assertEqual(self.choose(self.link(), "Quite-Long#8821x"), 200)
+        addresses = ["https://fcm.googleapis.com/lost", "https://fcm.googleapis.com/kept"]
+
+        def add():
+            for address in addresses:
+                Phone.objects.create(user=staff, endpoint=address, p256dh="a", auth="b")
+
+        def left():
+            return list(Phone.objects.filter(user=staff).values_list("endpoint", flat=True))
+
+        add()
+        browser, other = Client(), Client()
+        for client in (browser, other):
+            data = {"username": "Lost.Phone", "password": "Quite-Long#8821x"}
+            self.assertEqual(self.post(client, "login", data).status_code, 200)
+        data = {"current_password": "Quite-Long#8821x", "new_password": "Other-Long#8821x"}
+        self.assertEqual(self.post(browser, "password", {**data, "phone": addresses[1]}).status_code, 200)
+        self.assertEqual(left(), addresses[1:])
+        self.assertTrue(browser.get("/api/session").json()["user"])
+        self.assertIsNone(other.get("/api/session").json()["user"])
+        # Signing out also works when the session was already over.
+        self.assertEqual(self.post(other, "logout", {}).status_code, 200)
+        self.post(Client(), "password-reset/request", {"email": staff.email})
+        self.assertEqual(self.choose(self.link(), "Third-Long#8821x"), 200)
+        self.assertEqual(left(), [])
+
+    def test_capitals_in_a_username_make_no_difference_but_share_one_limit(self):
+        self.new_staff("priya.rao")
+        self.assertEqual(self.choose(self.link(), "Quite-Long#8821x"), 200)
+
+        def enter(name, password="Quite-Long#8821x"):
+            return self.post(Client(), "login", {"username": name, "password": password}).status_code
+
+        self.assertEqual([enter(n) for n in ("priya.rao", "Priya.Rao", "PRIYA.RAO")], [200] * 3)
+        for name in ("priya", "priya.rao%", "priya_rao"):
+            self.assertEqual(enter(name), 400)
+        with override_settings(ACCOUNT_LOGIN_USER_LIMIT=2):
+            self.assertEqual([enter("Priya.rao", "wrong"), enter("priya.Rao", "wrong")], [400, 400])
+            self.assertEqual(enter("priya.rao"), 400)

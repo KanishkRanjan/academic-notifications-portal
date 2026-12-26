@@ -9,7 +9,9 @@ import {
   type TopicUsage,
 } from "../lib/api";
 import { plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { Dialog, FormDialog } from "./interaction";
+import { MissedNotice } from "./missed-notice";
 
 type Topic = { id: string; label: string; usage: TopicUsage };
 type Counted = Topic & { posts: number };
@@ -53,7 +55,7 @@ function CategoryForm({
           announcementTopicSchema,
           { label: label.trim(), usage },
         );
-        await saved();
+        await reread(saved);
       }}
     >
       <label className="field">
@@ -85,6 +87,13 @@ function CategoryForm({
         <p className="muted">
           {having(topic.posts)}. {topic.posts === 1 ? "It gets" : "They get"}{" "}
           the new name too.
+        </p>
+      )}
+      {!!topic?.posts && usage !== "both" && usage !== topic.usage && (
+        <p className="notice" role="status">
+          {usage === "policies"
+            ? "Announcements that have this category lose it. They get it back if you choose Both again."
+            : "Policies that have this category lose it. They get it back if you choose Both again."}
         </p>
       )}
     </FormDialog>
@@ -138,7 +147,7 @@ export function Categories({
         danger
         save={async () => {
           await api(`${pathOf(topic)}/delete`, okSchema, {});
-          await saved();
+          await reread(saved);
         }}
         close={back}
       >
@@ -172,6 +181,7 @@ export function Categories({
         <X size={20} aria-hidden="true" />
       </button>
       <h2 id="categories-heading">Categories</h2>
+      <MissedNotice />
       {failed ? (
         <p className="error" role="alert">
           {failed}

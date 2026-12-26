@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, okSchema } from "../lib/api";
 import {
+  holidaysShown,
   addDays,
   classTitle,
   clockLabel,
@@ -16,6 +17,7 @@ import {
   type Schedule,
   type WeekNote,
 } from "../lib/documents";
+import { NO_BATCH } from "../lib/next-classes";
 import { LoadError, PageHeading } from "./interaction";
 import { PageDrawing } from "./signed-out";
 import { WeekCalendar, weekEntries } from "./week-calendar";
@@ -129,9 +131,16 @@ export function MySchedule() {
       active = false;
     };
   }, [monday, attempt]);
-  const holidays = shown?.data.classes.holidays ?? [];
-  const missing =
-    shown && !shown.data.classes.covered
+  const holidays = holidaysShown(
+    monday,
+    shown?.data.classes.holidays ?? [],
+    entries.map((entry) => entry.date),
+  );
+  // The portal names no week for a student who is in no batch.
+  const placed = !shown || shown.data.classes.week_start !== null;
+  const missing = !placed
+    ? NO_BATCH
+    : shown && !shown.data.classes.covered
       ? "No timetable has been published for this week yet."
       : "You have no classes in this week.";
   return (
@@ -173,9 +182,10 @@ export function MySchedule() {
           <StaffNote note={shown.data.classes.note} />
           {entries.length || holidays.length ? (
             <>
-              {!shown.data.classes.sessions.length && !holidays.length && (
-                <p className="staff-note">{missing}</p>
-              )}
+              {!shown.data.classes.sessions.length &&
+                !(shown.data.classes.covered && holidays.length) && (
+                  <p className="staff-note">{missing}</p>
+                )}
               <WeekCalendar
                 key={shown.monday}
                 monday={shown.monday}
@@ -190,7 +200,7 @@ export function MySchedule() {
                 <PageDrawing view="timetable" />
                 <div>
                   <h2>
-                    {shown.data.classes.covered
+                    {shown.data.classes.covered || !placed
                       ? "No classes"
                       : "No timetable yet"}
                   </h2>

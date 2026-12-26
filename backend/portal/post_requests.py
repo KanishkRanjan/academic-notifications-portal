@@ -165,7 +165,8 @@ def check_ready(revision):
         raise ValidationError("Attach the file that students should open.")
     if revision.open_link and not link(revision):
         raise ValidationError("Add the link that students should open.")
-    shown = max(timezone.now(), revision.effective_at)
+    now = timezone.now()
+    shown = max(now, revision.effective_at or now)
     if revision.deadline and revision.deadline <= shown:
         # A correction may repeat the deadline that students already had.
         current = operative(revision.item)
@@ -213,15 +214,16 @@ NOT_THEIRS = Q(added_at__gte=F("revision__deadline"))
 
 
 def opened(user, revision):
-    """Record that this person opened a version they could see. Older versions of it are then read too."""
+    """Record that this person opened a version they could see. Those it replaced are then read too."""
+    from .publishing import after
+
     now = timezone.now()
     mine = Recipient.objects.filter(
         user=user,
         revision__item=revision.item_id,
-        revision__number__lte=revision.number,
         revision__state="published",
         revision__effective_at__lte=now,
-    )
+    ).exclude(after(revision, prefix="revision__"))
     mine.update(read_at=now)
     mine.filter(revision=revision, opened_at=None).update(opened_at=now)
 
@@ -545,6 +547,21 @@ def for_reader(revisions, records, now):
             )
         found[revision.pk] = rows
     return found
+
+
+def repeated_asks(revision, now):
+    """The request fields for a version that corrects this one and is told, without what is over."""
+    from . import files
+
+    values = for_editor([revision], now)[revision.pk]
+    del values["target_title"]
+    values["open_file"] = revision.open_file and bool(files.kept_files(revision))
+    asks = Asks([revision], now)
+    for kind in ("form", "poll"):
+        if values[f"{kind}_id"] and asks.due(revision, kind) <= now:
+            values[f"{kind}_id"] = None
+    ahead = revision.deadline and revision.deadline > now
+    return {**values, "deadline": revision.deadline if ahead else None}
 
 
 def for_editor(revisions, now):

@@ -1,9 +1,10 @@
 """HTTP routes for seating plans and class timetables. Permissions live in documents.py."""
 
 import datetime
+from itertools import islice
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Max, Prefetch
+from django.db.models import Exists, Max, OuterRef, Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
@@ -39,7 +40,7 @@ class ResolveInput(Strict):
 
 class MapInput(Strict):
     kind = serializers.ChoiceField(choices=["batch", "group", "subject"])
-    label = serializers.CharField(max_length=240)
+    label = serializers.CharField()
     target = serializers.IntegerField(min_value=1, allow_null=True)
 
 
@@ -68,7 +69,12 @@ def summary(document):
         "created": document.created.isoformat(),
         "published_at": document.published_at.isoformat() if document.published_at else None,
         "replaces": str(document.replaces_id) if document.replaces_id else None,
-        "replaced": document.kind == "seating" and document.replacements.filter(status="published").exists(),
+        "replaced": document.kind == "seating"
+        and (
+            document.is_replaced
+            if hasattr(document, "is_replaced")
+            else document.replacements.filter(status="published").exists()
+        ),
     }
 
 
@@ -78,7 +84,7 @@ def timetable_summary(document, rights, live=None):
         batches = [c.batch for c in document.coverages.all()]
         ids = {b.pk for b in batches}
     else:
-        ids = documents.batch_ids(document)
+        ids = documents.batch_ids(document, rights.known)
         batches = [rights.areas[pk].scope.batch for pk in ids if pk in rights.areas]
     dates = documents.span(document)
     if document.status == "withdrawn":
@@ -120,16 +126,35 @@ def timetable_list(user):
     if not (rights.any("write") or rights.any("publish")):
         raise PermissionDenied("You cannot manage timetables.")
     found = DocumentImport.objects.filter(kind="timetable").select_related("author").order_by("-created")
-    drafts = [documents.refresh(d) for d in found.filter(status__in=["scanning", "review", "failed"])[:200]]
-    published = (
-        found.filter(status__in=["published", "withdrawn"])
-        .order_by("-published_at")
-        .prefetch_related(
-            Prefetch("coverages", queryset=TimetableCoverage.objects.select_related("batch__year"))
-        )[:200]
-    )
+    drafts = (documents.refresh(d) for d in found.filter(status__in=["scanning", "review", "failed"]))
+    drafts = list(islice((d for d in drafts if rights.open(d)), 200))
+    # The newest 200 of this person's batches, and every older one that some batch still follows.
+    mine = [pk for pk in rights.areas if rights.may("write", pk) or rights.may("publish", pk)]
     live = live_timetables()
-    return [timetable_summary(d, rights, live) for d in [*drafts, *published] if rights.open(d)]
+    published = found.filter(
+        status__in=["published", "withdrawn"],
+        pk__in=TimetableCoverage.objects.filter(batch__in=mine).values("document"),
+    ).order_by("-published_at")
+    newest = list(published.values_list("pk", flat=True)[:200])
+    published = published.filter(pk__in={*newest, *live}).prefetch_related(
+        Prefetch("coverages", queryset=TimetableCoverage.objects.select_related("batch__year"))
+    )
+    return [timetable_summary(d, rights, live) for d in [*drafts, *published]]
+
+
+def seating_list():
+    """Every published plan, and the newest of the others."""
+    plans = DocumentImport.objects.filter(kind="seating")
+    newest = plans.exclude(status="published").order_by("-created").values_list("pk", flat=True)[:200]
+    newer = DocumentImport.objects.filter(replaces=OuterRef("pk"), status="published")
+    found = (
+        plans.filter(Q(status="published") | Q(pk__in=list(newest)))
+        .annotate(is_replaced=Exists(newer))
+        .select_related("author")
+        .defer("result", "edits", "excluded", "resolved", "context")
+        .order_by("-created")
+    )
+    return [summary(documents.refresh(d)) for d in found]
 
 
 def detail(document, user):
@@ -166,6 +191,10 @@ def detail(document, user):
                 }.items()
                 if key in left_out
             ]
+            before = document.replaces
+            result["replaces_shown"] = bool(
+                before and before.status == "published" and documents.span(before)[1] >= documents.today()
+            )
             result["timetable_rows"] = documents.class_groups(document)
             candidates = documents.candidate_batches(document)
             period = candidates[0].period if candidates else None
@@ -188,7 +217,10 @@ def detail(document, user):
 def timetable_details(data):
     """The dates and batches sent with a new timetable. A form upload sends them as text."""
     fields = ["starts_on", "ends_on", "days_off", "batches"]
-    return {f: data.get(f) for f in fields if data.get(f)}
+    found = {f: data.get(f) for f in fields if data.get(f)}
+    if isinstance(found.get("days_off"), str):
+        found["days_off"] = found["days_off"].split(",")
+    return found
 
 
 def handle(request, route, parts, method, data):
@@ -197,8 +229,7 @@ def handle(request, route, parts, method, data):
         if request.query_params.get("kind") == "timetable":
             return Response(timetable_list(user))
         require_global(user, "documents.import")
-        found = DocumentImport.objects.filter(kind="seating").select_related("author").order_by("-created")
-        return Response([summary(documents.refresh(d)) for d in found[:200]])
+        return Response(seating_list())
     if route == "documents" and method == "POST":
         replaces = data.get("replaces") or None
         document = documents.create(

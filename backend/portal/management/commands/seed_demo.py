@@ -338,11 +338,18 @@ class Command(BaseCommand):
         all_scope = Scope.objects.create(pk=1, name="All CSIM students")
         with connection.cursor() as cursor:
             cursor.execute("SELECT setval(pg_get_serial_sequence('portal_scope','id'), 1)")
+        today = documents.today()
+        # The year begins in July. A demo built in June gets the new year, as the old one is nearly over.
+        first = today.year if today.month >= 6 else today.year - 1
         period = AcademicPeriod.objects.create(
-            name="2026–27", starts=date(2026, 7, 1), ends=date(2027, 6, 30)
+            name=f"{first}–{(first + 1) % 100:02}",
+            starts=date(first, 6 if today.month == 6 else 7, 1),
+            ends=date(first + 1, 6, 30),
         )
-        AdmissionCohort.objects.create(admission_year=2024, name="2024–2028")
-        cohort = AdmissionCohort.objects.create(admission_year=2025, name="2025–2029")
+        _, cohort = (
+            AdmissionCohort.objects.create(admission_year=year, name=academic.cohort_name(year))
+            for year in (first - 2, first - 1)
+        )
         batches = []
         for i in range(1, 5):
             year = StudyYear.objects.create(number=i)

@@ -1,8 +1,11 @@
 """Real HTTP against a loopback protocol fixture, not a live Google account."""
 
+import io
 import json
 import threading
+import time
 import uuid
+from contextlib import suppress
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -10,6 +13,7 @@ from unittest.mock import patch
 from cryptography.fernet import Fernet
 from django.contrib.auth.models import User
 from django.core.management import call_command
+from django.db import connection, transaction
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from portal import google_meet as google, meetings
@@ -48,6 +52,13 @@ class ProviderFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         self.server.requests.append((self.command, self.path, body, self.headers.get("Authorization")))
+        test = self.server.test
+        time.sleep(self.server.slow.get(self.path, 0))
+        if self.server.test != test:
+            return  # Nobody waits for this any more, and it must not count in the next test.
+        if self.path.startswith("/v2/") and self.server.rejected:
+            self.server.rejected -= 1
+            return self.reply({"secret": "do-not-expose"}, 401)
         if self.path == "/token":
             if self.server.fail_token:
                 return self.reply({"error": "invalid_grant", "secret": "do-not-expose"}, 400)
@@ -154,7 +165,8 @@ class ProviderFixture(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        with suppress(BrokenPipeError):  # whoever asked did not wait
+            self.wfile.write(json.dumps(data).encode())
 
 
 @override_settings(DEBUG=True)
@@ -205,6 +217,8 @@ class MeetConnectorTests(TestCase):
             False
         )
         self.server.space, self.server.space_status = "spaces/space1", 200
+        self.server.slow, self.server.rejected = {}, 0
+        self.server.test = self.id()
         self.server.made, self.server.access, self.server.members, self.server.patch = 0, None, {}, 200
         self.key = Fernet.generate_key().decode()
         self.settings_override = override_settings(
@@ -363,6 +377,88 @@ class MeetConnectorTests(TestCase):
         meeting.refresh_from_db()
         self.assertEqual((meeting.status, meeting.error), ("ready", ""))
 
+    def stored(self, **changes):
+        """Store a token that differs from the one in use, and return its account."""
+        account = MeetAccount.objects.get()
+        account.token_ciphertext = google.seal({**google.unseal(account.token_ciphertext), **changes})
+        account.save()
+        return account
+
+    def test_a_token_is_renewed_without_a_lock_and_never_over_a_newer_one(self):
+        self.connect()
+        account, ask = self.stored(expires_at=0), google.request_provider_token
+        depth, seen = len(connection.savepoint_ids), []
+
+        def alone(*args):
+            seen.append(len(connection.savepoint_ids))
+            return ask(*args)
+
+        with patch.object(google, "request_provider_token", side_effect=alone):
+            self.assertEqual(google.access_token(account.pk), "synthetic-access")
+        # Inside a transaction, everybody who saves a meeting would wait for Google.
+        self.assertEqual(seen, [depth])
+        for refused in (False, True):
+            self.stored(expires_at=0)
+
+            def overtaken(*args):
+                self.stored(access_token="newer", expires_at=timezone.now().timestamp() + 3600)
+                if refused:
+                    raise google.ProviderError("Ended", refused=True)
+                return ask(*args)
+
+            with patch.object(google, "request_provider_token", side_effect=overtaken):
+                self.assertEqual(google.access_token(account.pk), "newer")
+            self.assertTrue(self.status()["automatic"])
+        self.assertFalse(Audit.objects.filter(action="google.ended").exists())
+
+    def test_removing_an_account_wins_over_a_renewed_token_but_not_over_a_new_connection(self):
+        self.connect()
+        account, post = MeetAccount.objects.get(), google.httpx.post
+        for again, left in ((False, False), (True, True)):
+            self.connect()
+
+            def meanwhile(*args, **kwargs):
+                self.connect() if again else self.stored(access_token="newer")
+                return post(*args, **kwargs)
+
+            with patch.object(google.httpx, "post", side_effect=meanwhile):
+                body = {"account": account.pk}
+                self.assertEqual(self.post("google/disconnect", body).status_code, 200)
+            self.assertEqual(self.status()["automatic"], left)
+
+    def test_a_token_that_google_rejects_early_is_renewed_or_shows_that_the_permission_ended(self):
+        self.connect()
+        self.server.rejected = 1
+        self.assertEqual(self.made().status, "ready")
+        self.assertEqual(len([r for r in self.server.requests if "grant_type=refresh_token" in r[2]]), 1)
+        self.server.rejected, self.server.fail_token = 1, True
+        meeting = self.made()
+        self.assertEqual(meeting.status, "failed")
+        self.assertIn("must be connected again", meeting.error)
+        self.assertEqual(
+            (self.status()["automatic"], self.status()["accounts"][0]["working"]), (False, False)
+        )
+
+    def test_a_slow_google_does_not_keep_anybody_waiting(self):
+        self.connect()
+        self.server.slow = {"/v2/spaces": 2}
+        with patch.object(meetings, "AT_ONCE", 1.2):
+            began = time.monotonic()
+            meeting = self.made()
+        self.assertLess(time.monotonic() - began, 1.9)
+        self.assertEqual(meeting.status, "queued")
+        self.server.slow = {}
+        self.later()
+        meeting.refresh_from_db()
+        self.assertEqual(meeting.status, "ready")
+        # Renewing the token counts too, for example when somebody presses Join.
+        account = self.stored(expires_at=0)
+        self.server.slow = {"/token": 1.5}
+        began = time.monotonic()
+        with self.assertRaises(google.ProviderError):
+            google.api(account.pk, "POST", meeting.space + "/members", timeout=0.3, json={"email": "a@b.c"})
+        self.assertLess(time.monotonic() - began, 1.2)
+
     def test_an_account_whose_key_was_replaced_can_be_removed(self):
         self.ready()
         with override_settings(MEET_TOKEN_KEY=Fernet.generate_key().decode()):
@@ -518,6 +614,45 @@ class MeetConnectorTests(TestCase):
         )
         self.assertFalse(meetings.process_one())
 
+    def test_a_long_import_is_not_taken_for_an_interrupted_one(self):
+        meeting = self.ready()
+        conference = self.discover(meeting)
+        ask, began, asked = google.api, timezone.now() + timedelta(minutes=1), []
+
+        def slowly(*args, **kwargs):
+            asked.append(args)  # each answer takes four minutes
+            with transaction.atomic():
+                self.assertIsNone(meetings._claim(None))
+            self.assertEqual(MeetJob.objects.get(kind="import").status, "running")
+            return ask(*args, **kwargs)
+
+        with (
+            patch.object(google, "api", side_effect=slowly),
+            patch("django.utils.timezone.now", side_effect=lambda: began + timedelta(minutes=4 * len(asked))),
+        ):
+            job = self.import_conference(conference)
+        self.assertEqual((job.status, job.error), ("succeeded", ""))
+        self.assertEqual((len(asked), AttendanceSession.objects.count()), (5, 4))
+
+    def test_two_students_with_the_same_name_are_told_apart(self):
+        meeting = self.ready()
+        GoogleIdentity.objects.create(user=self.student, subject="222")
+        other = meeting.audience.exclude(pk=self.student.pk).first()
+        for user in (self.student, other):
+            User.objects.filter(pk=user.pk).update(first_name="Asha", last_name="Rao")
+        conference = self.discover(meeting)
+        self.import_conference(conference)
+        report = meetings.report(self.owner, conference)
+        self.assertEqual(
+            [(r["portal_name"], r["registration"]) for r in report["rows"]],
+            [("Asha Rao", self.student.student.registration), (None, "")],
+        )
+        missing = report["without_matched_session"]
+        self.assertIn(
+            {"user_id": other.pk, "name": "Asha Rao", "registration": other.student.registration}, missing
+        )
+        self.assertEqual(missing, sorted(missing, key=lambda u: (u["name"].casefold(), u["registration"])))
+
     def test_failed_partial_import_keeps_previous_complete_result_and_retries(self):
         meeting = self.ready()
         conference = self.discover(meeting)
@@ -603,8 +738,8 @@ class MeetConnectorTests(TestCase):
         self.server.fail_create = False
         own = "https://meet.google.com/own-link-abc"
 
-        def typed_meanwhile(job):
-            result = run_remote(job)
+        def typed_meanwhile(job, *limits):
+            result = run_remote(job, *limits)
             body = {"title": meeting.title, "starts": meeting.starts.isoformat(), "join_uri": own}
             self.assertEqual(self.post(f"meetings/{meeting.pk}/change", body).status_code, 200)
             return result
@@ -773,6 +908,62 @@ class MeetConnectorTests(TestCase):
         self.assertEqual(coming.guests.get(user=self.student).status, "added")
         self.assertFalse(anyone.guests.exists())
 
+    def test_a_new_address_while_the_call_is_open_or_a_round_is_running(self):
+        self.connect()
+        meeting = self.made(entry="invited")
+        path, add = f"/v2/{meeting.space}/members", meetings._add_guest
+
+        def changes(call, email, cohost=False):
+            add(call, email, cohost)
+            if email == self.student.email:  # the answer is about the old address
+                User.objects.filter(pk=self.student.pk).update(email="second@example.invalid")
+                meetings.address_changed(self.student)
+
+        with patch.object(meetings, "_add_guest", side_effect=changes):
+            meetings.process_one()
+        self.assertEqual(meeting.guests.get(user=self.student).status, "waiting")
+        self.later()
+        self.assertIn({"email": "second@example.invalid"}, self.sent("POST", path))
+        for entry, sent in (("open", False), ("invited", True)):
+            self.assertEqual(self.post(f"meetings/{meeting.pk}/change", {"entry": entry}).status_code, 200)
+            if entry == "open":
+                User.objects.filter(pk=self.student.pk).update(email="third@example.invalid")
+                meetings.address_changed(self.student)
+            self.later()
+            self.assertEqual({"email": "third@example.invalid"} in self.sent("POST", path), sent)
+
+    def test_no_address_and_no_link_after_a_call_was_opened_or_cancelled(self):
+        self.connect()
+        self.many(20)
+        add = meetings._add_guest
+        for route, body in (("change", {"entry": "open"}), ("cancel", {"reason": "The guest is ill"})):
+            meeting, seen = self.made(entry="invited"), []
+
+            def stops(call, email, cohost=False):
+                seen.append(email)
+                add(call, email, cohost)
+                if len(seen) == 3:
+                    self.assertEqual(self.post(f"meetings/{meeting.pk}/{route}", body).status_code, 200)
+
+            with self.subTest(route), patch.object(meetings, "_add_guest", side_effect=stops):
+                self.later()
+                self.later()
+                self.assertEqual(len(seen), 3)
+            self.assertFalse(MeetJob.objects.filter(status__in=["queued", "running"]).exists())
+        # The first try fails, somebody cancels the meeting while it runs, and there is no second one.
+        self.server.fail_create, run = True, meetings.run_remote
+
+        def cancelled(job, *limits):
+            self.post(f"meetings/{job.meeting_id}/cancel", {"reason": "The guest is ill"})
+            return run(job, *limits)
+
+        with patch.object(meetings, "run_remote", side_effect=cancelled):
+            meeting = self.made()
+        self.server.fail_create, before = False, len(self.sent("POST", "/v2/spaces"))
+        self.later()
+        self.assertEqual(len(self.sent("POST", "/v2/spaces")), before)
+        self.assertEqual(MeetJob.objects.get(meeting=meeting).status, "failed")
+
     def many(self, count):
         """More students in the batch of the demo student."""
         membership = Membership.objects.filter(student__user=self.student, ends=None).first()
@@ -911,6 +1102,53 @@ class MeetConnectorTests(TestCase):
         meeting.refresh_from_db()
         with patch("django.utils.timezone.now", return_value=start):
             self.assertFalse(meetings.over(meeting))
+
+    def test_a_long_request_asks_between_its_parts_whether_to_go_on(self):
+        meeting = self.ready()
+        conference = self.discover(meeting)
+        self.many(4)
+        invited = self.made(entry="invited")
+        job = MeetJob.objects.get(kind="guests")
+        kinds = {
+            "guests": lambda: invited.guests.filter(status="added").count(),
+            "import": lambda: AttendanceSession.objects.count(),
+        }
+        for kind, done in kinds.items():
+            if kind == "import":
+                body = {"operation": str(uuid.uuid4()), "kind": kind, "conference_id": conference.pk}
+                self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", body).status_code, 200)
+                job = MeetJob.objects.get(pk=body["operation"])
+            # The worker is told to stop at the second question of the request, more often than it may fail.
+            for _ in range(meetings.MAX_ATTEMPTS + 1):
+                asked = iter([True, True, False])
+                before = done()
+                call_command("process_meet_jobs", stdout=io.StringIO(), go_on=lambda: next(asked, False))
+                job.refresh_from_db()
+                self.assertEqual((job.status, job.attempts, job.error), ("queued", 0, ""))
+                self.assertEqual(done() - before, 1 if kind == "guests" else 0)
+                if kind == "guests" and done() > 2:
+                    break
+            call_command("process_meet_jobs", stdout=io.StringIO())
+            job.refresh_from_db()
+            self.assertEqual(job.status, "succeeded")
+        self.assertEqual(kinds["guests"](), invited.audience.count())
+        self.assertEqual(kinds["import"](), 4)
+
+    def test_guest_counts_leave_out_accounts_that_are_off(self):
+        self.connect()
+        self.many(4)
+        self.server.members = {"extra0@example.invalid": 400}
+        meeting = self.made(entry="invited")
+        self.later()
+        guests = meeting.guests.order_by("pk")
+        guests.filter(user__username="extra1").update(status="waiting")
+        everyone = meeting.audience.count()
+        for name, expected in (
+            ("extra2", {"added": everyone - 3, "refused": 1, "waiting": 1}),
+            ("extra0", {"added": everyone - 3, "refused": 0, "waiting": 1}),
+        ):
+            User.objects.filter(username=name).update(is_active=False)
+            self.assertEqual(self.client.get("/api/meetings").json()[0]["guests"], expected)
 
     def test_a_busy_google_does_not_lose_or_repeat_a_guest(self):
         self.connect()

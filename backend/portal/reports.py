@@ -12,6 +12,7 @@ call a missing open "unread".
 import csv
 import datetime
 import io
+import re
 from collections import Counter
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count, Max, Q
+from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, When
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -47,7 +48,7 @@ from .models import (
     Submission,
     Upload,
 )
-from .roster import current_membership
+from .roster import current_membership, studying
 
 EVERYONE = None  # a scope with no batch limit
 ATTENTION_LIMIT = 10
@@ -106,7 +107,14 @@ STATES = ("missing", "not_opened", "opened_not_done", "late", "done", "excused")
 
 
 def batch_label(batch):
-    return f"Year {batch.year.number} · {batch.name}" if batch else "No batch"
+    """A batch's name, with the academic year when that is not the current one."""
+    if not batch:
+        return "No batch"
+    return f"Year {batch.year.number} · {batch.name}{audiences.period_note(batch.period)}"
+
+
+def counted(count, word):
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
 
 
 def person_name(user):
@@ -139,10 +147,10 @@ class Viewer:
             )
         return self._areas
 
-    def may_report(self):
+    def may_report(self, action="reports"):
         """Whether this person has a report permission anywhere."""
         return any(
-            self.resolver.content_allowed("reports", area, kind)
+            self.resolver.content_allowed(action, area, kind)
             for area in self.areas()
             for kind in access.CONTENT_KINDS
         )
@@ -203,10 +211,10 @@ class Viewer:
 REPORT_FIELDS = ("item__area__scope__batch", "item__area__scope__offering", "item__area__category", "author")
 
 
-def current_versions(now):
+def current_versions(now, **only):
     """The version students see now, for every post that has not been withdrawn."""
     return list(
-        Revision.objects.filter(state="published", effective_at__lte=now, item__withdrawn=False)
+        Revision.objects.filter(state="published", effective_at__lte=now, item__withdrawn=False, **only)
         .select_related(*REPORT_FIELDS)
         .defer("body")
         .order_by("item_id", "-effective_at", "-number")
@@ -243,8 +251,8 @@ def _since(value, now):
     if value == "all":
         return None
     if value == "year":
-        today = local_day(now)
-        period = AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).first()
+        # Between two years this is still the one that ended last.
+        period = AcademicPeriod.objects.filter(starts__lte=local_day(now)).order_by("-starts").first()
         if period is None:
             return None
         return datetime.datetime.combine(period.starts, datetime.time(), tzinfo=zone())
@@ -279,7 +287,7 @@ def choices(viewer, params=None):
     kinds = {kind for _, kind in found}
     return {
         "batches": [
-            {"id": b.pk, "label": batch_label(b), "period": b.period.name}
+            {"id": b.pk, "label": batch_label(b)}
             for b in batches.order_by("-period__starts", "year__number", "name")
         ],
         "kinds": [
@@ -357,7 +365,7 @@ def overview(viewer, params):
             totals.setdefault(key, Counter()).update({name: row[name] for name in wanted})
     found = [_post_row(r, by_post[r.pk], viewer, asks) for r in revisions if r.pk in by_post]
     attention = _attention(found)
-    named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year")
+    named = Batch.objects.filter(pk__in=[pk for pk in by_batch if pk]).select_related("year", "period")
     behind = {
         row["user"]: row
         for row in rows.order_by().values("user").annotate(**counts("todo", "overdue")).filter(todo__gt=0)
@@ -381,7 +389,7 @@ def overview(viewer, params):
                 "label": batch_label(batch),
                 **{k: by_batch[batch.pk][k] for k in ("sent", "opened", "required", "finished", "overdue")},
             }
-            for batch in named.order_by("year__number", "name")
+            for batch in named.order_by("-period__starts", "year__number", "name")
         ],
         "students": [listed[user.pk] for user in worst],
         "students_behind": len(behind),
@@ -432,6 +440,19 @@ def wants_email(revision, user_ids):
             ).values_list("user_id", flat=True)
         )
     return ids
+
+
+def wants_inbox(revision, recipients):
+    """Recipients who have the post in their inbox and have not turned such posts off since."""
+    found = [r for r in recipients if r.inbox]
+    if mandatory(revision):
+        return found
+    off = set(
+        Preference.objects.filter(
+            category=revision.item.area.category_id, inbox=False, user__in=[r.user_id for r in found]
+        ).values_list("user_id", flat=True)
+    )
+    return [r for r in found if r.user_id not in off]
 
 
 def _timeline(revision, recipients, now):
@@ -513,8 +534,15 @@ def reminded(viewer, asks, recipients):
 def _recipient_rows(viewer, revision, state, action="reports"):
     recipients = list(
         viewer.recipients([revision], action)
-        .select_related("user__student", "batch__year")
-        .order_by("batch__year__number", "batch__name", "user__first_name", "user__last_name", "pk")
+        .select_related("user__student", "batch__year", "batch__period")
+        .order_by(
+            F("batch__period__starts").desc(nulls_last=True),
+            "batch__year__number",
+            "batch__name",
+            "user__first_name",
+            "user__last_name",
+            "pk",
+        )
     )
     now = viewer.now
     asks = viewer.asks([revision], action).load(recipients)
@@ -526,6 +554,21 @@ def _recipient_rows(viewer, revision, state, action="reports"):
     emails, notices = (_sent(recipients, channel) for channel in Outbox.Channel)
     last = reminded(viewer, asks, recipients)
     by_email = wants_email(revision, [r.user_id for r in recipients])
+    by_inbox = {r.pk for r in wants_inbox(revision, recipients)}
+    here = set(
+        studying(now)
+        .filter(student__user__in=[r.user_id for r in recipients])
+        .values_list("student__user", flat=True)
+    )
+    readers = (
+        set(
+            access.class_card_readers(revision.item.area.scope.batch_id).values_list(
+                "student__user", flat=True
+            )
+        )
+        if revision.item.kind == "timetable"
+        else here
+    )
     may_remind = viewer.scope(revision, "publish")
     rows = []
     for r in recipients:
@@ -536,7 +579,11 @@ def _recipient_rows(viewer, revision, state, action="reports"):
         if missing and state == "current":
             if not r.user.is_active:
                 blocked = "The account is not active"
-            elif not r.inbox and not (r.user_id in by_email and r.user.email):
+            elif r.user_id not in here:
+                blocked = "Is not studying at the moment"
+            elif r.user_id not in readers:
+                blocked = "Is no longer in this batch"
+            elif r.pk not in by_inbox and not (r.user_id in by_email and r.user.email):
                 blocked = "Has turned off these notices"
             elif r.pk in last and local_day(last[r.pk]) == local_day(now):
                 blocked = "Already reminded today"
@@ -678,7 +725,12 @@ def post(viewer, item_id, params):
         "batches": list(batches.values()),
         "recipients": rows,
         # Signed-out views cover the whole post, so they are not shown for one batch.
-        "guest_views": view_analytics.report(revision) if everyone else None,
+        "guest_views": {
+            **view_analytics.report(revision),
+            "can_export": viewer.scope(revision, "export") is EVERYONE,
+        }
+        if everyone
+        else None,
     }
 
 
@@ -692,9 +744,18 @@ def _student_rows(rows):
     batches = dict(
         rows.order_by("user", "-revision__published_at", "-pk").distinct("user").values_list("user", "batch")
     )
+    # A notice about next year's timetable names the batch they are planned into, not the one they are in.
+    batches |= dict(
+        studying(timezone.now())
+        .filter(student__user__in=list(totals))
+        .order_by("starts", "pk")
+        .values_list("student__user", "batch")
+    )
     named = {
         b.pk: batch_label(b)
-        for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related("year")
+        for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related(
+            "year", "period"
+        )
     }
     return [
         {
@@ -717,7 +778,9 @@ def students(viewer, params, action="reports"):
 def student(viewer, user_id):
     """Everything one student received, with what they are missing first."""
     revisions = current_versions(viewer.now)
-    rows = list(viewer.recipients(revisions).filter(user=user_id).select_related("batch__year"))
+    rows = list(
+        viewer.recipients(revisions).filter(user=user_id).select_related("batch__year", "batch__period")
+    )
     by_revision = {r.pk: r for r in revisions}
     forms_due = _asked(viewer, user_id)
     if not rows and not forms_due:
@@ -758,9 +821,11 @@ def student(viewer, user_id):
     )
     user = User.objects.select_related("student").get(pk=user_id)
     newest = max(rows, key=lambda r: (by_revision[r.revision_id].published_at, r.pk), default=None)
+    now_in = _people([user], viewer.now, viewer.now)[0]
     return {
         **person(user),
-        "batch": batch_label(newest.batch if newest else None),
+        # Someone who is in no batch now is named by the one of their newest post.
+        "batch": batch_label(newest.batch) if newest and now_in["batch_id"] is None else now_in["batch"],
         "last_login": user.last_login.isoformat() if user.last_login else None,
         "posts": found,
         "forms": forms_due,
@@ -886,7 +951,7 @@ def _people(users, deadline, now):
     for membership in (
         Membership.objects.filter(student__user__in=users, starts__lte=at, cancelled_at=None)
         .filter(Q(ends__isnull=True) | Q(ends__gt=at))
-        .select_related("student", "batch__year")
+        .select_related("student", "batch__year", "batch__period")
         .order_by("starts", "pk")
     ):
         placed[membership.student.user_id] = membership.batch
@@ -1022,9 +1087,23 @@ def poll(viewer, poll_id):
 # --- downloads -----------------------------------------------------------------------------------
 
 
+# Texts that Excel would change: it drops first and last zeros, rounds long numbers, and reads 22E0145 as
+# a power of ten and 22-05 as a day. A whole date such as 2026-12-31 may stay one.
+CHANGED = re.compile(
+    r"0[0-9]+|[0-9]{12,}|[0-9]+\.[0-9]*0|[0-9]+(\.[0-9]*)?[eE][+-]?[0-9]+"
+    r"|(?![0-9]{4}-[0-9]{2}-[0-9]{2}$)[0-9]{1,4}([-/][0-9]{1,4}){1,2}"
+)
+
+
 def _cell(value):
-    """A text that Excel would calculate as a formula gets a mark in front. A number stays a number."""
+    """A text that Excel would calculate as a formula gets a mark in front. A number stays a number.
+
+    A text that Excel would take for a number or a day is written as `="0012"`, which spreadsheets show
+    as it is.
+    """
     text = str(value)
+    if isinstance(value, str) and CHANGED.fullmatch(text):
+        return f'="{text}"'
     if isinstance(value, (int, float)) or not text.lstrip().startswith(("=", "+", "-", "@")):
         return text
     return "'" + text
@@ -1120,9 +1199,9 @@ def _step_cell(step):
 
 
 def export_students(viewer, params):
-    rows = students(viewer, params, "export")
-    if not rows:
+    if not viewer.may_report("export"):
         raise PermissionDenied("You cannot download a student report.")
+    rows = students(viewer, params, "export")
     table = [["Name", "Username", "Roll number", "Batch", "Received", "Opened while signed in"]]
     table[0] += ["Not opened or not done", "Still to do", "Overdue", "Last sign-in"]
     for r in rows:
@@ -1218,6 +1297,45 @@ def visible_deliveries(viewer):
     return found
 
 
+def with_replaced(deliveries):
+    """Mark the messages about a version that no longer counts: the worker would leave them out."""
+    later = Revision.objects.filter(
+        Q(effective_at__gt=OuterRef("recipient__revision__effective_at"))
+        | Q(
+            effective_at=OuterRef("recipient__revision__effective_at"),
+            number__gt=OuterRef("recipient__revision__number"),
+        ),
+        item=OuterRef("recipient__revision__item"),
+        state="published",
+        effective_at__lte=timezone.now(),
+    )
+    theirs = later.filter(recipients__user=OuterRef("recipient__user"))
+    return deliveries.annotate(
+        replaced=Case(When(reason__startswith="reminder:", then=Exists(later)), default=Exists(theirs))
+    )
+
+
+def failed_deliveries(viewer):
+    """The failed messages this person can send again with a chance that they go out."""
+    return with_replaced(visible_deliveries(viewer)).filter(
+        status="failed",
+        replaced=False,
+        recipient__revision__item__withdrawn=False,
+        recipient__user__is_active=True,
+    )
+
+
+def not_sendable(row):
+    """Why a failed message from `with_replaced` cannot be sent again, or nothing."""
+    if row.recipient.revision.item.withdrawn:
+        return "This post is taken down."
+    if row.replaced:
+        return "A newer version of this post took its place."
+    if not row.recipient.user.is_active:
+        return "This account is turned off."
+    return ""
+
+
 def open_class_card(user, week):
     """Seeing the class card opens the posts that announced that week's timetables to this student."""
     try:
@@ -1230,20 +1348,10 @@ def open_class_card(user, week):
         return
     batch = membership.batch_id
     shown = documents.Shown(start, start + datetime.timedelta(days=6), [batch]).all(batch)
-    notices = (
-        Recipient.objects.filter(
-            user=user,
-            batch=batch,
-            revision__documents__in={coverage.document_id for coverage in shown},
-            revision__state="published",
-            revision__effective_at__lte=timezone.now(),
-        )
-        .select_related("revision")
-        .order_by("revision__number")
-    )
     # A timetable that changes in the middle of the week can have a notice of its own.
-    for notice in {notice.revision.item_id: notice for notice in notices}.values():
-        post_requests.opened(user, notice.revision)
+    for coverage in shown:
+        if notice := documents.notice(coverage.document, batch):
+            post_requests.opened(user, notice)
 
 
 def read(request, parts):

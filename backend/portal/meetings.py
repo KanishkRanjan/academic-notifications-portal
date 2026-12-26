@@ -18,6 +18,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
 from . import access, audiences, google_meet as google, publishing, reports
 from .academic_api import StrictInput
+from .dates import sensible
 from .models import (
     AttendanceSession,
     Conference,
@@ -47,6 +48,11 @@ class DivideInput(StrictInput):
     # The start of each call, when staff changed one.
     times = serializers.ListField(child=serializers.DateTimeField(), required=False, allow_null=True)
 
+    def validate_times(self, value):
+        for start in value or []:
+            sensible(start)
+        return value
+
 
 class CreateInput(DivideInput):
     operation = serializers.UUIDField()
@@ -57,8 +63,10 @@ class CreateInput(DivideInput):
 
 
 class ChangeInput(StrictInput):
-    title = serializers.CharField(max_length=200)
-    starts = serializers.DateTimeField()
+    """Only what somebody changed, so that a window that was open for a while undoes nothing."""
+
+    title = serializers.CharField(required=False, max_length=200)
+    starts = serializers.DateTimeField(required=False)
     join_uri = serializers.CharField(required=False, max_length=200)
     entry = serializers.ChoiceField(choices=["open", "invited"], required=False)
     all_calls = serializers.BooleanField(required=False, default=False)
@@ -126,10 +134,21 @@ class Call:
     overlaps: bool = False
 
 
+def _days(calls, by=timedelta()):
+    """The days that these calls touch, or would touch when they are moved by this much."""
+    return {
+        reports.local_day(call.starts + by + timedelta(minutes=length))
+        for call in calls
+        # One that ends at midnight does not touch the next day.
+        for length in (0, call.minutes - 1 if call.minutes else 0)
+    }
+
+
 def divide(values):
     """The calls a meeting needs, with their students and times, and the limit they were made for.
 
-    The page shows this before anything is sent, and `create` works it out again.
+    The page shows this before anything is sent, and `create` works it out again. Times that staff
+    set count only while there are as many of them as calls.
     """
     limit = google.capacity()
     keys, starts, minutes = values["audience"], values["starts"], values.get("minutes")
@@ -140,29 +159,34 @@ def divide(values):
     if len(parts) == 1:
         minutes = None
     step = timedelta(minutes=minutes + values.get("gap", 0)) if minutes else timedelta()
-    times = values.get("times") or [starts + step * number for number in range(len(parts))]
+    times = values.get("times") or []
     if len(times) != len(parts):
-        raise ValidationError("The batches changed in the meantime. Check the calls again.")
+        times = [starts + step * number for number in range(len(parts))]
     calls = [Call(part, time, minutes) for part, time in zip(parts, times)]
-    length = timedelta(minutes=minutes or 0)
-    if (
-        len(calls) > 1
-        and len({reports.local_day(t) for call in calls for t in (call.starts, call.starts + length)}) > 1
-    ):
+    if len(calls) > 1 and len(_days(calls)) > 1:
         raise ValidationError(
             "These calls do not all fit in one day. Start earlier, make them shorter, or have them at the same time."
         )
     if minutes:
+        length = timedelta(minutes=minutes)
         in_order = sorted(calls, key=lambda call: call.starts)
         for before, call in zip(in_order, in_order[1:]):
             call.overlaps = call.starts < before.starts + length
     return by, limit, calls
 
 
+def _places(user, chosen, calls):
+    """Where each call belongs. One for some of the students needs the permission for exactly those."""
+    if len(calls) == 1:
+        return [chosen]
+    return audiences.plans(user, "meeting", [call.part.keys for call in calls])
+
+
 def preview(user, values):
     """What the window shows while staff fill it in."""
-    audiences.plan(user, "meeting", values["audience"])
+    chosen = audiences.plan(user, "meeting", values["audience"])
     by, limit, calls = divide(values)
+    _places(user, chosen, calls)
     return {
         "divide": by,
         "limit": limit,
@@ -226,10 +250,11 @@ def _save(user, values):
                 "Google Meet is not connected. Use your own Meet link, or ask an administrator."
             )
         _, _, calls = divide(values)
+        if values.get("times") and len(values["times"]) != len(calls):
+            raise ValidationError("The batches changed in the meantime. Check the calls again.")
     _check_start(min(call.starts for call in calls))
     made = []
-    for number, call in enumerate(calls):
-        place = chosen if len(calls) == 1 else audiences.plan(user, "meeting", call.part.keys)
+    for number, (call, place) in enumerate(zip(calls, _places(user, chosen, calls))):
         meeting = Meeting.objects.create(
             title=values["title"],
             starts=call.starts,
@@ -262,6 +287,7 @@ def _fingerprint(values):
 
 
 AT_ONCE = 4  # seconds
+ONE_LINK = 1  # with less time than this left, Google is not asked for another one
 
 
 def _links_now(meetings):
@@ -270,7 +296,8 @@ def _links_now(meetings):
     for job in MeetJob.objects.filter(meeting__in=meetings, kind="create", status="queued").order_by(
         "meeting"
     ):
-        if time.monotonic() > until or not process_one(job.pk):
+        left = until - time.monotonic()
+        if left < ONE_LINK or not process_one(job.pk, left):
             break
         job.refresh_from_db()
         if job.status != "succeeded":
@@ -295,6 +322,12 @@ def not_over_since():
 
 def over(meeting):
     return meeting.starts < not_over_since()
+
+
+def ended(meeting):
+    """Whether a call took place already. Only one of a divided meeting has a length to tell by."""
+    length = meeting.minutes and timedelta(minutes=meeting.minutes)
+    return over(meeting) or bool(length and meeting.starts + length <= timezone.now())
 
 
 def may_change(user, meeting, permissions=None):
@@ -355,34 +388,42 @@ def _tell(actor, meeting, news):
 
 
 def _calls(user, meeting, all_calls):
-    """This meeting, or every call of a divided one that can still be changed."""
+    """This meeting, or every call of a divided one that did not take place yet and that they may change."""
     first = _changeable(user, meeting)
     if not all_calls or not first.group:
         return [first]
-    others = (
-        Meeting.objects.filter(group=first.group, cancelled_at=None)
-        .exclude(pk=first.pk)
+    calls = [
+        call
+        for call in Meeting.objects.select_for_update()
+        .filter(group=first.group, cancelled_at=None)
         .order_by("starts", "pk")
-    )
-    return [first, *(_changeable(user, other) for other in others if not over(other))]
+        if not ended(call) and may_change(user, call)
+    ]
+    if not calls:
+        raise ValidationError("These calls are over.")
+    return calls
 
 
 @transaction.atomic
 def change(user, meeting, values):
     """Correct a meeting. Only a new time is worth a message."""
     calls = _calls(user, meeting, values.get("all_calls"))
-    meeting = calls[0]
+    meeting.refresh_from_db()
     # All calls of a divided meeting move by the same amount, so that they still follow each other.
-    by = values["starts"] - meeting.starts
+    by = values["starts"] - meeting.starts if "starts" in values else timedelta()
     if len(calls) > 1 and "join_uri" in values:
         raise ValidationError("Each call has its own link. Change them one at a time.")
     if by:
         _check_start(min(call.starts for call in calls) + by)
-    if by and len({reports.local_day(call.starts + by) for call in calls}) > 1:
-        raise ValidationError("These calls would not all be on one day.")
+    if by and len(calls) > 1:
+        # Staff may have moved one to another day. The calls of each day have to stay on one day.
+        together = {}
+        for call in calls:
+            together.setdefault(reports.local_day(call.starts), []).append(call)
+        if any(len(_days(day, by)) > len(_days(day)) for day in together.values()):
+            raise ValidationError("These calls would go on after midnight. Choose another start.")
     for call in calls:
         _change(user, call, values, by)
-    return meeting
 
 
 def _change(user, meeting, values, by):
@@ -401,7 +442,7 @@ def _change(user, meeting, values, by):
         meeting.entry = entry
         if meeting.space:
             _queue_entry(user, meeting)
-    meeting.title, meeting.starts = values["title"], meeting.starts + by
+    meeting.title, meeting.starts = values.get("title", meeting.title), meeting.starts + by
     meeting.save()
     access.audit(user, "meeting.change", meeting.pk, details={"before": before})
     if meeting.notice_id and before["title"] != meeting.title:
@@ -424,7 +465,6 @@ def cancel(user, meeting, reason, all_calls=False):
         )
         access.audit(user, "meeting.cancel", call.pk, reason)
         _tell(user, call, CANCELLED)
-    return calls[0]
 
 
 def may_join(user, meeting, permissions):
@@ -577,7 +617,7 @@ def conference_data(row, space):
     return name, start, end
 
 
-def fetch_sessions(meeting, conference):
+def fetch_sessions(meeting, conference, carry_on):
     record = google.api(meeting.account_id, "GET", conference.resource)
     name, start, end = conference_data(record, meeting.space)
     if name != conference.resource or not end:
@@ -585,6 +625,7 @@ def fetch_sessions(meeting, conference):
     rows = []
     names = set()
     for participant in google.pages(meeting.account_id, name + "/participants", "participants"):
+        carry_on()
         parent = resource(participant.get("name"), re.escape(name) + r"/participants/[A-Za-z0-9_-]+")
         signed = participant.get("signedinUser", {})
         identity = signed or participant.get("anonymousUser") or participant.get("phoneUser") or {}
@@ -619,11 +660,29 @@ def fetch_sessions(meeting, conference):
     return rows, start, end
 
 
-def run_remote(job):
+class Stopped(Exception):
+    """The worker has to end. What is left of the request waits for its next start."""
+
+
+def _carry_on(job, go_on):
+    """Between the parts of a long request: end when the worker stops, and say that somebody still works on it."""
+    if not go_on():
+        raise Stopped
+    now = timezone.now()
+    if now - job.started < timedelta(minutes=1):
+        return
+    if not MeetJob.objects.filter(pk=job.pk, status="running", started=job.started).update(started=now):
+        raise google.ProviderError("This request was started again.")
+    job.started = now
+
+
+def run_remote(job, timeout=google.PATIENCE, go_on=lambda: True):
     meeting = job.meeting
     if job.kind == "create":
         wanted = ACCESS[meeting.entry]
-        data = google.api(meeting.account_id, "POST", "spaces", json={"config": {"accessType": wanted}})
+        data = google.api(
+            meeting.account_id, "POST", "spaces", timeout=timeout, json={"config": {"accessType": wanted}}
+        )
         try:
             space = resource(data.get("name"), r"spaces/[A-Za-z0-9_-]+")
             uri = link(data.get("meetingUri", ""))
@@ -640,7 +699,7 @@ def run_remote(job):
             json={"config": {"accessType": ACCESS[meeting.entry]}},
         )
     if job.kind == "guests":
-        return add_guests(meeting)
+        return add_guests(meeting, lambda: _carry_on(job, go_on))
     if job.kind == "discover":
         return [
             conference_data(row, meeting.space)
@@ -651,7 +710,7 @@ def run_remote(job):
                 {"filter": 'space.name = "' + meeting.space + '"'},
             )
         ]
-    return fetch_sessions(meeting, job.conference)
+    return fetch_sessions(meeting, job.conference, lambda: _carry_on(job, go_on))
 
 
 # Google allows an account 10 new links and 100 other changes a minute. Some room is left for people who join.
@@ -660,7 +719,7 @@ LINKS_A_MINUTE, GUESTS_A_MINUTE = 8, 80
 TOO_MANY_REFUSED = 5
 
 
-def add_guests(meeting):
+def add_guests(meeting, carry_on):
     """Put the next invited students on the guest list, and say whether some are left for the next minute."""
     listed = set(meeting.guests.values_list("user_id", flat=True))
     MeetGuest.objects.bulk_create(
@@ -678,12 +737,18 @@ def add_guests(meeting):
         meeting.guests.filter(status="waiting", user__is_active=True).select_related("user").order_by("pk")
     )
     added, forbidden = 0, []
-    for guest in waiting[: max(0, GUESTS_A_MINUTE - just_now)]:
+    for pk in list(waiting.values_list("pk", flat=True)[: max(0, GUESTS_A_MINUTE - just_now)]):
+        carry_on()
+        # Since the round began, staff may have opened or cancelled the call.
+        guest = waiting.filter(pk=pk, meeting__entry="invited", meeting__cancelled_at=None).first()
+        if guest is None:
+            continue
+        email, status = guest.user.email, "added"
         try:
-            if not guest.user.email:
+            if not email:
                 raise google.ProviderError("No address.", status=400)
-            _add_guest(meeting, guest.user.email)
-            guest.status, added = "added", added + 1
+            _add_guest(meeting, email)
+            added += 1
         except google.ProviderError as error:
             # Something about this one address. Anything else stops the round, and the others wait.
             if error.status not in {400, 403, 404}:
@@ -696,10 +761,21 @@ def add_guests(meeting):
                 if not added and len(forbidden) >= TOO_MANY_REFUSED:
                     meeting.guests.filter(pk__in=forbidden).update(status="waiting")
                     raise
-            guest.status = "refused"
-        guest.tried_at = timezone.now()
-        guest.save(update_fields=["status", "tried_at"])
+            status = "refused"
+        _note_guest(pk, email, status)
     return waiting.exists()
+
+
+@transaction.atomic
+def _note_guest(pk, email, status):
+    """Keep what Google said about an address, unless the student got another one while it answered."""
+    guest = MeetGuest.objects.select_for_update().filter(pk=pk).first()
+    if guest is None:
+        return
+    guest.tried_at = timezone.now()
+    if guest.user.email == email:
+        guest.status = status
+    guest.save(update_fields=["status", "tried_at"])
 
 
 def _claim(pk):
@@ -744,14 +820,17 @@ def _still_allowed(job, meeting):
         raise PermissionDenied("A required permission is missing.")
 
 
-def process_one(pk=None):
+def process_one(pk=None, timeout=google.PATIENCE, go_on=lambda: True):
+    """Do one request. A long one asks `go_on` between its parts, and stays queued when that says no."""
     with transaction.atomic():
         job = _claim(pk)
     if not job:
         return False
     try:
+        if job.meeting.cancelled_at:
+            raise google.ProviderError("The meeting was cancelled.")
         _still_allowed(job, job.meeting)
-        result = run_remote(job)
+        result = run_remote(job, timeout, go_on)
         with transaction.atomic():
             current = MeetJob.objects.select_for_update().get(pk=job.pk)
             if current.status != "running" or current.started != job.started:
@@ -800,6 +879,11 @@ def process_one(pk=None):
                     status="imported", imported_at=timezone.now(), starts=start, ends=end
                 )
             current.save()
+    except Stopped:
+        # Not a try: nothing went wrong.
+        MeetJob.objects.filter(pk=job.pk, status="running", started=job.started).update(
+            status="queued", attempts=job.attempts - 1, next_attempt=timezone.now()
+        )
     except Exception as error:
         _failed(job, error)
     return True
@@ -831,14 +915,30 @@ def address_changed(user):
     ).select_related("meeting__organizer")
     # A co-host is added again when they press Join.
     guests.filter(cohost=True).delete()
-    for guest in guests.filter(cohost=False, meeting__entry="invited"):
+    for guest in guests.filter(cohost=False):
         guest.status = "waiting"
         guest.save(update_fields=["status"])
-        _queue_guests(guest.meeting.organizer, guest.meeting)
+        # A call that is open to everyone needs the new address only when staff close it again.
+        if guest.meeting.entry == "invited":
+            _queue_guests(guest.meeting.organizer, guest.meeting)
 
 
 def came_back(user):
-    """Invite somebody whose account was off to the calls that nobody told Google about meanwhile."""
+    """Tell somebody whose account was off what happened to their meetings meanwhile, and invite them to
+    the calls that nobody told Google about."""
+    for meeting in Meeting.objects.filter(
+        audience=user, notice__isnull=False, starts__gte=not_over_since()
+    ).select_related("notice"):
+        newest = meeting.notice.revisions.filter(state="published").order_by("-number").first()
+        told = Recipient.objects.filter(revision__item=meeting.notice, user=user)
+        # A meeting that they never heard of and that was cancelled is no news.
+        if (
+            newest is None
+            or told.filter(revision=newest).exists()
+            or (meeting.cancelled_at and not told.exists())
+        ):
+            continue
+        publishing.send_out(newest, {user.pk: audiences.batches_of([user.pk]).get(user.pk)})
     for meeting in Meeting.objects.filter(
         audience=user, entry="invited", cancelled_at=None, starts__gte=not_over_since()
     ).exclude(space=""):
@@ -888,6 +988,11 @@ def merge_seconds(intervals):
     return int(total)
 
 
+def _registration(user):
+    """The roll number, which tells two students with the same name apart. Staff have none."""
+    return user.student.registration if hasattr(user, "student") else ""
+
+
 def report(user, conference):
     meeting = conference.meeting
     access.require(user, "meeting.attendance.read", meeting.area)
@@ -896,7 +1001,7 @@ def report(user, conference):
     identities = {
         identity.subject: identity.user
         for accounts in (FormerGoogleIdentity, GoogleIdentity)
-        for identity in accounts.objects.select_related("user")
+        for identity in accounts.objects.select_related("user__student")
     }
     targets = (
         set(meeting.audience.values_list("pk", flat=True))
@@ -917,6 +1022,7 @@ def report(user, conference):
                 "user_id": user_id,
                 "display_name": row.display_name,
                 "portal_name": (identity.get_full_name() or identity.username) if identity else None,
+                "registration": _registration(identity),
                 "in_audience": user_id in targets,
                 "intervals": [],
             },
@@ -927,11 +1033,15 @@ def report(user, conference):
             "user_id": g["user_id"],
             "display_name": g["display_name"],
             "portal_name": g["portal_name"],
+            "registration": g["registration"],
             "in_audience": g["in_audience"],
             "seconds": merge_seconds(g["intervals"]),
             "sessions": len(g["intervals"]),
         }
-        for g in groups.values()
+        for g in sorted(
+            groups.values(),
+            key=lambda g: ((g["portal_name"] or g["display_name"]).casefold(), g["registration"]),
+        )
     ]
     matched = {g["user_id"] for g in groups.values() if g["user_id"]}
     from django.contrib.auth.models import User
@@ -942,10 +1052,17 @@ def report(user, conference):
         "status": conference.status,
         "imported_at": conference.imported_at.isoformat() if conference.imported_at else None,
         "rows": rows,
-        "without_matched_session": [
-            {"user_id": u.pk, "name": u.get_full_name() or u.username}
-            for u in User.objects.filter(pk__in=targets - matched)
-        ],
+        "without_matched_session": sorted(
+            (
+                {
+                    "user_id": u.pk,
+                    "name": u.get_full_name() or u.username,
+                    "registration": _registration(u),
+                }
+                for u in User.objects.filter(pk__in=targets - matched).select_related("student")
+            ),
+            key=lambda u: (u["name"].casefold(), u["registration"]),
+        ),
         "explanation": "Connection duration is not proof of attention. No matched session is not evidence of absence. Unlinked, anonymous and phone participants remain unmatched.",
     }
 
@@ -990,7 +1107,7 @@ def listing(user):
             .annotate(Count("pk"))
         )
         for pk, status, count in (
-            MeetGuest.objects.filter(meeting__in=managed, cohost=False)
+            MeetGuest.objects.filter(meeting__in=managed, cohost=False, user__is_active=True)
             .values_list("meeting_id", "status")
             .annotate(Count("pk"))
         ):

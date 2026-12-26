@@ -4,8 +4,9 @@ Staff send one from the report. `queue_reminders` sends the automatic ones, only
 for something: the day before the deadline, once after it, or weekly when there is no deadline. A
 student hears about the same post at most once a day, whoever sends it.
 
-A reminder moves the post to the top of the student's inbox and queues an email where they receive
-emails for that type of post. A phone that is turned on rings too. It is not proof that it was read.
+Students who are away or have left the college hear nothing. A reminder moves the post to the top of the
+student's inbox and queues an email where they receive emails for that type of post. A phone that is
+turned on rings too. It is not proof that it was read.
 """
 
 import datetime
@@ -19,6 +20,7 @@ from django.utils import timezone
 
 from . import access, phones, post_requests, reports
 from .models import Outbox, Recipient, Reminder, Revision
+from .roster import studying
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +42,14 @@ def is_current(revision, now):
 
 
 def waiting(revision, now, asks):
-    """Active recipients who can still act on this version and were not reminded today."""
+    """Current students who can still act on this version and were not reminded today."""
     midnight = now.astimezone(reports.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    current = Recipient.objects.filter(revision=revision, user__is_active=True, user__in=studying(now))
+    if revision.item.kind == "timetable":
+        # Whoever left the batch can no longer open its notice.
+        current = current.filter(user__in=access.class_card_readers(revision.item.area.scope.batch_id))
     return (
-        asks.annotate(Recipient.objects.filter(revision=revision, user__is_active=True))
+        asks.annotate(current)
         .filter(reports.MISSING)
         .filter(Q(asks=False) | Q(left_open=True))
         .exclude(reminders__at__gte=midnight)
@@ -56,7 +62,10 @@ def _send(revision, recipients, kind, now, actor=None, note="", deadline=None):
     recipients = list(recipients)
     email = reports.wants_email(revision, [r.user_id for r in recipients])
     by_email = {r.pk for r in recipients if r.user_id in email and r.user.email}
-    reached = [r for r in recipients if r.inbox or r.pk in by_email]
+    # Those who turned such posts off since it was published hear nothing.
+    inbox = reports.wants_inbox(revision, recipients)
+    shown = {r.pk for r in inbox}
+    reached = [r for r in recipients if r.pk in shown or r.pk in by_email]
     if not reached:
         return []
     reminder = Reminder.objects.create(
@@ -66,7 +75,7 @@ def _send(revision, recipients, kind, now, actor=None, note="", deadline=None):
     Outbox.objects.bulk_create(
         Outbox(recipient=r, reason=f"{PREFIX}{reminder.pk}") for r in reached if r.pk in by_email
     )
-    phones.queue(reached, f"{PREFIX}{reminder.pk}")
+    phones.queue(inbox, f"{PREFIX}{reminder.pk}")
     return reached
 
 
@@ -103,7 +112,10 @@ def remind(actor, revision_id, recipient_ids, note):
         note.strip(),
     )
     if not reached:
-        raise ValidationError("Nobody was reminded. They are done, excused or were already reminded today.")
+        raise ValidationError(
+            "Nobody was reminded. They are done or excused, were already reminded today, turned off these "
+            "notices, left the batch or are not studying at the moment."
+        )
     access.audit(actor, "post.remind", revision.pk, note.strip(), {"students": len(reached)})
     return {"reminded": len(reached), "left_out": len(wanted) - len(reached)}
 
@@ -154,23 +166,37 @@ def _due(revision, now, asks):
 
 
 @transaction.atomic
+def _send_due(item):
+    """Send the automatic reminders of one post. Somebody may have answered or changed it a moment ago."""
+    access.lock_portal()
+    now, total = timezone.now(), 0
+    for revision in reports.current_versions(now, item=item):
+        for kind, deadline, recipients in _due(revision, now, post_requests.Asks([revision], now)):
+            if recipients:
+                total += len(_send(revision, recipients, kind, now, deadline=deadline))
+    return total
+
+
 def queue_automatic():
     """Send the automatic reminders due today. Running it again the same day sends nothing more.
 
-    A post with a problem is left out and named in the log, so that the others still get theirs.
+    Looking through the posts of all years takes a while, so the portal is locked only for a post that
+    has some to send. A post with a problem is left out and named in the log, so that the others still
+    get theirs.
     """
-    access.lock_portal()
     now, total = timezone.now(), 0
-    revisions = [r for r in reports.current_versions(now) if post_requests.asked(r)]
-    for revision in revisions:
+    for revision in reports.current_versions(now):
+        if not post_requests.asked(revision):
+            continue
         try:
             with transaction.atomic():
-                asks = post_requests.Asks([revision], now)
-                total += sum(
-                    len(_send(revision, recipients, kind, now, deadline=deadline))
-                    for kind, deadline, recipients in _due(revision, now, asks)
-                    if recipients
+                # Read again: this post may have been corrected since the round began.
+                due = any(
+                    rows
+                    for newest in reports.current_versions(now, item=revision.item_id)
+                    for *_, rows in _due(newest, now, post_requests.Asks([newest], now))
                 )
+            total += _send_due(revision.item_id) if due else 0
         except Exception as error:
             # Only the kind: the text of an error can hold an address or a name.
             logger.error("Reminders for version %s failed: %s", revision.pk, type(error).__name__)
@@ -179,7 +205,10 @@ def queue_automatic():
 
 def still_needed(recipient, now):
     """Whether a queued reminder still has a reason to go out."""
-    if not is_current(recipient.revision, now):
+    if (
+        not is_current(recipient.revision, now)
+        or not studying(now).filter(student__user=recipient.user_id).exists()
+    ):
         return False
     asks = post_requests.Asks([recipient.revision], now).load([recipient])
     return "missing" in asks.groups(recipient) and asks.left_open(recipient)

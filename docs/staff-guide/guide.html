@@ -217,7 +217,7 @@
 <img src="pictures/year-holiday.png" alt="The Add holiday window for a spring break of three days">
 <figcaption>You see the tick box only if you may publish announcements for the whole college.</figcaption>
 </figure>
-<p>A holiday is for the whole college. Class card shows its name on that day, and no classes. Exams and meetings still show. To change it, press <b>Edit</b>. <b>Remove</b> brings the classes back.</p>
+<p>A holiday is for the whole college. Class card shows its name on that day, and no classes. Exams and meetings still show. To change it, press <b>Edit</b>. <b>Remove</b> brings the classes back. If you told students, a change sends them a corrected announcement, and <b>Remove</b> takes the announcement down without a message. An announcement that no longer fits the holiday cannot be put back, so write a new one.</p>
 <p>If only some batches are free that day, use <a href="#timetables-day-off">a day off in their timetable</a>.</p>
 
 <h3 class="new-page">Create the batches</h3>
@@ -240,7 +240,7 @@
 <li>Press <b>Save</b>.</li>
 </ol>
 <p>If only that lab group had some classes, the window lists them. After you save, open <b>Class card</b>, choose the batch and press <b>Change timetable</b>. Campus marks those classes, and you choose who has them now.</p>
-<p>To remove the batch, press <b>Remove batch…</b> in the same window. It must be empty first, and this cannot be undone.</p>
+<p>To remove the batch, press <b>Remove batch…</b> in the same window. It must be empty first, and this cannot be undone. Deactivated students count too. They are at the end of the batch’s list, where you can move them or <a href="#moving">record that they left</a>.</p>
 </section>
 
 <section class="chapter" id="subjects">
@@ -287,7 +287,7 @@
 </dl>
 <ol class="steps">
 <li>Under <b>Allowed email domains</b>, write the domains of students and of staff, one on each line. Staff are called Management here.</li>
-<li>Give a reason and press <b>Save domains</b>.</li>
+<li>Give a reason and press <b>Save domains</b>. Everyone on a domain that you removed is signed out.</li>
 </ol>
 <figure>
 <img src="pictures/domains.png" alt="Allowed email domains with one domain for students and one for staff">
@@ -325,7 +325,7 @@
 <li>Open <b>Invitations</b>, beside <b>Staff accounts</b>. It shows whether the email was sent.</li>
 <li>Press <b>Send new invitation</b>, give a reason and press <b>Queue new invitation</b>.</li>
 </ol>
-<p>The link works for one hour. They can also ask for a new one themselves with <b>Forgot password?</b>.</p>
+<p>The link works for one hour. They can also ask for a new one themselves with <b>Forgot password?</b>. If your college uses Google, they can also start with <b>Sign in with Google</b>.</p>
 
 <h3>When someone leaves</h3>
 <ol class="steps">
@@ -333,6 +333,7 @@
 <li>Give a reason and press <b>Confirm staff status</b>.</li>
 </ol>
 <p>They can no longer sign in. What they published stays. To undo it, press <b>Reactivate staff account</b>.</p>
+<p><b>Protected account</b> means that you cannot do this for them. Only an administrator can deactivate somebody who holds a role.</p>
 </section>
 
 <section class="chapter" id="students">
@@ -571,8 +572,9 @@
 <li>The columns are named <strong>Day</strong>, <strong>Batch</strong> and, for lab groups, <strong>Sub Batch</strong>.</li>
 <li>Each time is written like 09:00-10:00.</li>
 <li>Each class is one cell with a border. Merge the cells when it is longer or for several groups.</li>
-<li>Lec, Lab or Tut after the subject sets the type. The room goes in brackets, like (Room no 101).</li>
+<li>Lec, Lab or Tut after the subject sets the type. The room goes in brackets, like (Room no 101) or (LH 101).</li>
 <li>Every tab and page is read, and each needs its own row of times. Remove old weeks from the file first.</li>
+<li>Write afternoon times as 13:30, not 1:30.</li>
 <li>Save it as a PDF from Excel or Google Sheets, or upload the .xlsx file. Photos and scans cannot be read.</li>
 </ul>
 <ol class="steps">
@@ -591,6 +593,8 @@
 <tr><th>Campus asks</th><th>What to do</th></tr>
 <tr><td>Which batch or lab group is this?</td><td>Choose it from the list. Campus remembers it for your next sheet. Press <b>Leave out</b> for a batch that does not belong here.</td></tr>
 <tr><td>A class has no room, or two classes overlap</td><td>Press <b>Edit class</b> to put it right, or <b>It’s fine</b> if the sheet is right.</td></tr>
+<tr><td>A time heading starts before the one before it ends</td><td>Write afternoon times as 13:30 in the sheet, then upload it again.</td></tr>
+<tr><td>A batch has no classes</td><td>Its students will see none on these dates. Press <b>It’s fine</b> if that is right, or <b>Leave out</b> the batch to keep its old timetable.</td></tr>
 <tr><td>A page or tab has no row of time slots</td><td>Nothing was read from it. If it is only notes, press <b>It’s fine</b>. If it has classes, add the row of times and upload the file again.</td></tr>
 <tr><td>No dates are chosen</td><td>Press <b>Choose dates</b>.</td></tr>
 <tr><td>You cannot publish for a batch</td><td>Press <b>Leave this batch out</b>, or ask someone who can.</td></tr>
@@ -599,13 +603,14 @@
 <h3 class="new-page" id="timetables-publish">Publish it</h3>
 <ol class="steps">
 <li>Read the summary: which batches, which dates, what it replaces and how many students will be told.</li>
-<li>Add a <b>Note to students</b> if something needs explaining.</li>
+<li>Add a <b>Note to students</b> if something needs explaining. It is saved by itself.</li>
 <li>Press <b>Publish and notify</b>.</li>
 </ol>
 <figure>
 <img src="pictures/timetables-publish.png" alt="The last step, with the summary and a note to students">
 <figcaption>Step 3, Publish. An older timetable is replaced only on the dates shown.</figcaption>
 </figure>
+<p>For a batch of next year, the students who are planned into it are told now, with the date from which the timetable counts.</p>
 <p class="tip"><strong>Check that it worked.</strong> Open <b>Class card</b>, choose the year and the batch, and move to a week between your dates. You see the same week that students see.</p>
 
 <h3 class="new-page" id="timetables-day-off">Change one week, or mark a day off</h3>
@@ -683,6 +688,8 @@
 </figure>
 <ul>
 <li>The cells need borders. A seat that stays empty has a dash.</li>
+<li>Every room starts with a line that says Room and its name, like Room LH 101, also on a new tab. Write nothing else in that line.</li>
+<li>Hidden rows, columns and tabs are not read.</li>
 <li>One file can have many rooms and pages.</li>
 <li>Save it as a PDF, or upload the .xlsx file. Photos and scans cannot be read.</li>
 </ul>
@@ -696,22 +703,27 @@
 <li>Go through <b>Checks</b> until it says <b>all settled</b>.</li>
 </ol>
 <figure>
-<img src="pictures/seating-checks.png" alt="A seating plan with 14 seats and five checks to settle">
+<img src="pictures/seating-checks.png" alt="A seating plan with 14 seats and six checks to settle">
 <figcaption>Red checks must be put right. For an orange one, press <b>It’s fine</b> if your sheet is right.</figcaption>
 </figure>
 <table class="new-page">
 <tr><th>Campus says</th><th>What to do</th></tr>
 <tr><td>Enter the exam date or a time</td><td>Fill it in under <b>Exam details</b> and press <b>Save details</b>.</td></tr>
-<tr><td>Roll numbers are not in the portal</td><td>Choose <b>Not in the portal</b> above the seats to see them. For a typing mistake, press <b>Correct</b>. If the student is missing, <a href="#students">add them</a> first and upload the plan again.</td></tr>
+<tr><td>Roll numbers are not in the portal</td><td>Choose <b>Not in the portal</b> above the seats to see them. For a typing mistake, press <b>Correct</b>. If the student is missing, <a href="#students">add them</a> before you publish. Whoever you add later needs a new version of the plan.</td></tr>
+<tr><td>Students have deactivated accounts</td><td>They are not told. Once their account is active again, they see their seat.</td></tr>
 <tr><td>Text beside a room is not a seat</td><td>Press <b>Show source</b> to see it in your sheet. If it is only a note, press <b>It’s fine</b>.</td></tr>
 <tr><td>Two students share a seat, or one has two seats</td><td>Press <b>Correct</b> or <b>Leave out</b> beside the wrong row.</td></tr>
+<tr><td>Some cells have no borders</td><td>Put borders around every cell and upload the file again.</td></tr>
+<tr><td>A heading was read as a room</td><td>If that is the whole name of the room, press <b>It’s fine</b>. If not, write only Room and its name there and upload the sheet again.</td></tr>
+<tr><td>Seats were read into a room, but may be in another</td><td>Write Room and its name above those seats in your sheet and upload it again.</td></tr>
+<tr><td>Students are in no batch now</td><td>Press <b>Leave out</b> beside whoever does not sit this exam.</td></tr>
 <tr><td>The exam is over already</td><td>Check the date under <b>Exam details</b>.</td></tr>
 <tr><td>Students have a seat in another plan at the same time</td><td>Check the date and the times of both exams. If the other plan is wrong, replace it.</td></tr>
 </table>
 
 <h3>Publish it</h3>
 <ol class="steps">
-<li>Read how many students will be told.</li>
+<li>Read the date, the times and how many students will be told.</li>
 <li>Press <b>Publish and notify</b>.</li>
 </ol>
 <figure>
@@ -765,14 +777,14 @@
 <img src="pictures/posts-editor.png" alt="A new announcement for Year 1 about the hostel during the winter break">
 <figcaption>Campus suggests an icon from the title. Press <b>Change icon</b> to choose another one.</figcaption>
 </figure>
-<p class="tip"><strong>You can change it later.</strong> Open the draft and press <b>Edit</b>, or <b>Delete draft</b> if you do not need it. Anyone who may write such posts for these students can do this too.</p>
+<p class="tip"><strong>You can change it later.</strong> Open the draft and press <b>Edit</b>, or <b>Delete draft</b> if you do not need it. Anyone who may write such posts for these students can do this too. If you leave the page before you save, Campus asks first.</p>
 <table class="new-page">
 <tr><th>Field</th><th>What it does</th></tr>
-<tr><td><b>Effective at, leave blank for now</b></td><td>The post appears only at this time.</td></tr>
+<tr><td><b>Effective at, leave blank for now</b></td><td>The post appears only at this time. Left blank, it starts when you publish it.</td></tr>
 <tr><td><b>Links, one per line</b></td><td>Links that are shown below the message.</td></tr>
 <tr><td><b>Add an action link</b></td><td>One large button, such as Register now.</td></tr>
 <tr><td><b>Files (optional)</b></td><td>PDFs, pictures, Word or Excel files of up to 10 MB each. They are checked for viruses before you can publish.</td></tr>
-<tr><td><b>Mandatory notification</b></td><td>Students get it even if they turned off this kind of message. Use it only for what everybody must know.</td></tr>
+<tr><td><b>Mandatory notification</b></td><td>Students get it even if they turned off this kind of message. Use it only for what everybody must know, and give the reason. You see this only if your role allows it.</td></tr>
 </table>
 
 <h3>Ask students to do something</h3>
@@ -810,6 +822,7 @@
 <figcaption>Choose <b>Fix it quietly</b> for a typing mistake. Choose <b>Tell students again</b> when they need to know.</figcaption>
 </figure>
 <p>Once you publish the correction, students and visitors can no longer open the old version or its files. Staff who write such posts or see their reports still can. Only the old versions of a policy stay open to everyone.</p>
+<p>If another version is planned to start later, the window asks what happens to it. <b>Drop the planned version</b> when your correction should stay. <b>Keep it planned</b> when it should still take over on its date. If your draft was not started from the newest version, the window says so. Compare the two first, because your draft may undo their changes.</p>
 <p>A quiet fix is not possible for a policy, or when the deadline, the start time or what students must do has changed. The window then says why.</p>
 <p>The students a post goes to cannot be changed after you publish it. To say something again before a deadline, open an announcement and press <b>Create reminder</b>.</p>
 
@@ -835,6 +848,7 @@
 <img src="pictures/posts-categories.png" alt="The Categories window: every category, where it is used, and an Edit button">
 <figcaption>You need <b>Manage categories</b>. Posts get the new name of their category too.</figcaption>
 </figure>
+<p>If you use a category for announcements only, policies that have it are shown without it, and the other way round. Choose <b>Both</b> to bring it back.</p>
 <p>To delete a category, press <b>Edit</b>, then <b>Delete</b>. The window says how many posts have it. They stay, without a category. This cannot be undone.</p>
 </section>
 
@@ -917,7 +931,7 @@
 <img src="pictures/polls-change.png" alt="The Change poll window with the question, the options, the privacy and the deadline">
 <figcaption>Before the first vote you can change all of this. After it, the window shows only the deadline.</figcaption>
 </figure>
-<p>To end a poll early, open it and press <b>Close now</b>. Nobody can vote after that, and students see the result. This cannot be undone. Students get no message about a change or about the end.</p>
+<p>To end a poll early, open it and press <b>Close now</b>. Nobody can vote after that, and students see the result. In an anonymous poll they see it only if at least 5 people voted. This cannot be undone. Students get no message about a change or about the end.</p>
 </section>
 
 <section class="chapter" id="meetings">
@@ -987,7 +1001,7 @@
 <figcaption>Students get a message only when the start changes.</figcaption>
 </figure>
 <p>To call it off, press <b>Cancel meeting</b> and give a reason. Students get a message with your reason, and the meeting shows <b>Cancelled</b> until that day is over. This cannot be undone. To invite other students, cancel the meeting and create a new one.</p>
-<p>If a meeting has several calls, choose <b>Only this call</b> or all of them first.</p>
+<p>If a meeting has several calls, choose <b>Only this call</b> or all of them first. Calls that are over stay as they are.</p>
 <p>You can do this for meetings that you created. With <b>Manage meetings</b> you can do it for others too. A meeting that is over stays as it is. One that starts late in the evening is over three hours after its start.</p>
 
 <h3 class="new-page">See who was there</h3>
@@ -1059,6 +1073,7 @@
 <ul>
 <li><b>Not opened</b> means not opened while signed in. Anyone can read announcements without signing in, so the student may still have read it.</li>
 <li>Press <b>Excuse</b> beside a student who does not have to do it. They are no longer reminded.</li>
+<li>Students who are away or have left the college are not reminded. Neither are those who turned off this kind of message, unless the post is mandatory.</li>
 <li>Under <b>Students</b> at the top, you see everything that one student is missing.</li>
 </ul>
 
@@ -1116,7 +1131,7 @@
 <ol class="steps">
 <li>Read what it says under <b>Problem</b>. Often the address is wrong or the mailbox is full.</li>
 <li>Put that right first. A wrong address is replaced under <a href="#cannot-sign-in">Account access</a>.</li>
-<li>Press <b>Retry delivery</b>, give a reason and press <b>Confirm retry</b>.</li>
+<li>Press <b>Retry delivery</b>, give a reason and press <b>Send again</b>. When several failed, a button above the list sends all of them again with one reason.</li>
 </ol>
 <figure>
 <img src="pictures/emails-failed.png" alt="One failed email with the button Retry delivery">
@@ -1165,7 +1180,7 @@
 <tr><td><b>Repeat a year</b></td><td>The student does a year again.</td></tr>
 <tr><td><b>Put on leave</b></td><td>The student is away for a while and comes back.</td></tr>
 <tr><td><b>Defer</b></td><td>The student starts later.</td></tr>
-<tr><td><b>Record as withdrawn</b></td><td>The student has left the college.</td></tr>
+<tr><td><b>Record as withdrawn</b></td><td>The student has left the college. A move planned for later is cancelled too.</td></tr>
 <tr><td><b>Record as graduated</b></td><td>The student has finished.</td></tr>
 <tr><td><b>Return to study</b></td><td>The student comes back from leave.</td></tr>
 </table>
@@ -1176,7 +1191,7 @@
 <ol class="steps">
 <li>Open <b>Recent moves</b>.</li>
 <li>Press <b>Undo</b> beside the move and give a reason.</li>
-<li>Press <b>Undo move</b>. This is possible for 14 days after the move starts.</li>
+<li>Press <b>Undo move</b>. This is possible for 14 days after the move starts. Students whose old batch or lab group was removed stay where they are, and Campus names them.</li>
 </ol>
 <figure class="small">
 <img src="pictures/moving-recent.png" alt="Recent moves with a move and its undo">
@@ -1248,7 +1263,8 @@
 <img src="pictures/new-year-setup.png" alt="Step 1 with the dates and the batches of the new year">
 <figcaption>Batches keep their name when they move up. This year’s Curie in Year 1 is next year’s Curie in Year 2.</figcaption>
 </figure>
-<p>If Campus says that a subject cannot be copied, write it down. You add it by hand on the first day.</p>
+<p>If Campus says that a subject cannot be copied, write it down. You add it by hand on the first day. What the new year already has stays, and Campus lists it here.</p>
+<p>If your role has only <b>Manage roster</b>, you can prepare all steps. Somebody who also has <b>Manage academic setup</b> then confirms.</p>
 
 <h3 class="new-page">Step 2. Review students</h3>
 <ol class="steps">
@@ -1272,6 +1288,13 @@
 <img src="pictures/new-year-confirm.png" alt="Step 3 with how many students move up, graduate and repeat">
 <figcaption>Students stay where they are until the first day of the new year.</figcaption>
 </figure>
+
+<h3>Change the plan for one student</h3>
+<p>Open <b>Batches</b> and press <b>Next year</b>. Besides next year’s batches there can be two lists:</p>
+<ul>
+<li><b>Not in the plan</b> has students who were added after you confirmed. Tick them, press <b>Move…</b> and choose their batch.</li>
+<li><b>Leaving before it</b> has those who will graduate or withdraw. If somebody stays after all, tick them, press <b>Move…</b> and choose what they do instead, such as <b>Repeat a year</b>.</li>
+</ul>
 
 <h3>Undo it</h3>
 <p>Press <b>Undo year change</b> on the <b>Batches</b> page. This is possible until 14 days after the new year starts. The new batches and subjects stay, so you can start again.</p>
@@ -1299,10 +1322,13 @@
 <tr><th>Campus says</th><th>What to do</th></tr>
 <tr><td><b>No academic period covers today.</b></td><td>Add this year under <b>College calendar</b>, or start the new one.</td></tr>
 <tr><td><b>The dates overlap another academic year.</b></td><td>Let the new year start after the last day of the old one.</td></tr>
+<tr><td>A year <b>is already confirmed.</b></td><td>Press <b>Undo year change</b> under <b>Batches</b> if you want to prepare it again.</td></tr>
+<tr><td><b>The set-up changed since you opened it.</b></td><td>A colleague saved it too. Reload the page and make your changes again.</td></tr>
 <tr><td><b>Use an allowed email domain for this account category.</b></td><td>Check the address. If it is right, <a href="#domains">allow its domain</a>.</td></tr>
 <tr><td><b>Use an approved student email domain.</b></td><td>The same, for a student in your sheet.</td></tr>
-<tr><td><b>Use Name, Email and Roll No. Optional columns are Batch, Lab group, Minor and Minor group.</b></td><td>Correct the names in the first row and delete the other columns from your sheet.</td></tr>
+<tr><td><b>Name the columns in the first row “Name”, “Email” and “Roll No.”.</b></td><td>Correct the names in the first row and delete the other columns from your sheet.</td></tr>
 <tr><td>A row <b>has letters that could not be read.</b></td><td>In Excel, save the sheet as <strong>CSV UTF-8</strong> or .xlsx and choose it again.</td></tr>
+<tr><td>A row <b>has a date or time in it.</b></td><td>Excel turned a number or a name into a date. Format the cell as text and type it again.</td></tr>
 <tr><td><b>Replace spreadsheet formulas or errors with plain text.</b></td><td>In Excel, copy the cells and paste them as values.</td></tr>
 <tr><td><b>Email and roll number must identify the same student.</b></td><td>One of the two already belongs to somebody else. Check both under <b>Students &amp; accounts</b>.</td></tr>
 <tr><td><b>This preview expired. Preview the group setup again.</b></td><td>Press <b>Preview group setup</b> once more.</td></tr>

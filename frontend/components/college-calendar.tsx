@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { api, dateLabel as fullDate } from "../lib/api";
+import { api } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { dateLabel } from "../lib/documents";
 import { plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { FormDialog } from "./interaction";
 
 type Period = AcademicData["periods"][number];
@@ -21,6 +22,9 @@ const date = (value: string) =>
     month: "short",
     year: "numeric",
   }).replaceAll(",", "");
+/** "1 Jul 2026" */
+const dayOfYear = (value: string) =>
+  dateLabel(value, { day: "numeric", month: "short", year: "numeric" });
 const dates = ({ starts, ends }: Holiday) =>
   starts === ends ? date(starts) : `${date(starts)} – ${date(ends)}`;
 
@@ -108,7 +112,7 @@ function ChangeYear({
           ...fields(value),
           period: period.id,
         });
-        await changed();
+        await reread(changed);
       }}
     >
       <DateFields value={value} onChange={setValue} />
@@ -136,7 +140,7 @@ function AddYear({ changed }: { changed: Changed }) {
               Object.fromEntries(new FormData(form)),
             );
             form.reset();
-            await changed();
+            await reread(changed);
             setMessage("Academic year added.");
           } catch (error) {
             setMessage(errorMessage(error));
@@ -178,11 +182,16 @@ function AddYear({ changed }: { changed: Changed }) {
 function HolidayWindow({
   holiday,
   mayTell,
+  placed,
+  today,
   changed,
   close,
 }: {
   holiday?: Holiday;
+  /** Whether an academic year covers today, so that students are in a batch. */
+  placed: boolean;
   mayTell: boolean;
+  today: string;
   changed: Changed;
   close: () => void;
 }) {
@@ -206,29 +215,35 @@ function HolidayWindow({
       active = false;
     };
   }, [starts, ends]);
+  // The announcement follows every change, so whoever cannot publish it cannot change the holiday.
+  const locked = !!holiday?.told && !mayTell;
+  const over = !!ends && ends < today;
   const hidden = starts === holiday?.starts && ends === holiday.ends;
   return (
     <FormDialog
       title={holiday ? "Edit holiday" : "Add holiday"}
       confirm={holiday ? "Save changes" : "Add holiday"}
+      ready={!locked}
       remove={
-        holiday && {
-          label: "Remove",
-          run: async () => {
-            await api("academic/holiday-remove", savedSchema, {
-              holiday: holiday.id,
-            });
-            await changed();
-          },
-        }
+        holiday && !locked
+          ? {
+              label: "Remove",
+              run: async () => {
+                await api("academic/holiday-remove", savedSchema, {
+                  holiday: holiday.id,
+                });
+                await reread(changed);
+              },
+            }
+          : undefined
       }
       close={close}
       save={async () => {
         await api("academic/holidays", savedSchema, {
           ...fields(value),
-          ...(holiday ? { holiday: holiday.id } : { tell }),
+          ...(holiday ? { holiday: holiday.id } : { tell: tell && !over }),
         });
-        await changed();
+        await reread(changed);
       }}
     >
       <DateFields value={value} onChange={setValue} />
@@ -245,7 +260,18 @@ function HolidayWindow({
             : `No classes are planned on ${starts === ends ? "this day" : "these days"}.`}
         </p>
       )}
-      {!holiday && mayTell && (
+      {holiday?.told && (
+        <p className="muted">
+          {locked
+            ? "Students were told about this holiday. Only staff who may publish an announcement for the whole college can change or remove it."
+            : over
+              ? holiday.ends < today
+                ? "Students were told about this holiday. If you remove it, its announcement is taken down."
+                : "Students were told about this holiday. These days are over, so its announcement is taken down."
+              : "Students were told about this holiday. If you change it, they get a corrected announcement. If you remove it, its announcement is taken down and they get no message."}
+        </p>
+      )}
+      {!holiday && mayTell && !over && (
         <label className="choice">
           <input
             type="checkbox"
@@ -254,6 +280,12 @@ function HolidayWindow({
           />
           Tell students with an announcement
         </label>
+      )}
+      {tell && !holiday && !over && !placed && (
+        <p className="muted" role="status">
+          No academic year covers today, so everyone can read the announcement
+          but no student gets it in the inbox.
+        </p>
       )}
     </FormDialog>
   );
@@ -301,10 +333,8 @@ export function CollegeCalendar({
                 <td>
                   <strong>{period.name}</strong>
                 </td>
-                <td data-label="Starts">
-                  {fullDate(`${period.starts}T00:00`)}
-                </td>
-                <td data-label="Ends">{fullDate(`${period.ends}T00:00`)}</td>
+                <td data-label="Starts">{dayOfYear(period.starts)}</td>
+                <td data-label="Ends">{dayOfYear(period.ends)}</td>
                 <td data-label="Status">
                   {period.id === data.current_period_id
                     ? "Current"
@@ -369,6 +399,11 @@ export function CollegeCalendar({
           <HolidayWindow
             holiday={shown.holiday}
             mayTell={data.can_announce}
+            placed={data.periods.some(
+              ({ starts, ends }) =>
+                starts <= data.calendar_date && data.calendar_date <= ends,
+            )}
+            today={data.calendar_date}
             changed={changed}
             close={close}
           />

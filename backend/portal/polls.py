@@ -25,10 +25,12 @@ def clean(title, options, mode):
         mode not in {"identified", "anonymous"}
         or not isinstance(options, list)
         or not 2 <= len(options) <= 20
-        or any(not isinstance(o, str) or not o.strip() or len(o) > 200 for o in options)
+        or any(not isinstance(o, str) or not o.strip() for o in options)
         or repeated(options)
     ):
         raise ValidationError("Choose a mode and 2–20 different options.")
+    if any(len(o.strip()) > 200 for o in options):
+        raise ValidationError("An option is longer than 200 characters.")
     return {"title": title, "options": [o.strip() for o in options], "mode": mode}
 
 
@@ -39,9 +41,10 @@ def clean_deadline(deadline):
 
 
 @transaction.atomic
-def create(user, words, deadline, chosen, operation):
+def create(user, words, deadline, audience, operation):
     """Open a poll. The same operation again, such as a second click, gives the poll it opened before."""
     lock_portal()
+    chosen = audiences.plan(user, "poll", audience)
     details = {**words, "deadline": deadline, "audience_keys": chosen.keys, "author_id": user.pk}
     old = Poll.objects.filter(operation=operation).first()
     if old:

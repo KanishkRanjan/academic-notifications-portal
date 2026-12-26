@@ -47,7 +47,7 @@ services:
       retries: 30
   init:
     <<: *app
-    command: [sh, -ec, 'python backend/manage.py migrate --noinput && python backend/manage.py collectstatic --noinput']
+    command: [sh, -ec, 'python backend/manage.py migrate --noinput && python backend/manage.py check_tables && python backend/manage.py collectstatic --noinput']
     depends_on:
       db:
         condition: service_healthy
@@ -66,7 +66,8 @@ services:
     <<: *app
     restart: unless-stopped
     command: [python, backend/manage.py, run_jobs, --watch, --verbosity, '0']
-    stop_grace_period: 30s
+    # Long enough for the email or the call to Google that is under way.
+    stop_grace_period: 60s
     depends_on:
       init:
         condition: service_completed_successfully

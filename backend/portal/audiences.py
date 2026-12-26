@@ -221,7 +221,7 @@ def area_for(scope, kind):
 def _allowed(resolver, kind, area, action="write"):
     permissions = resolver.resolve(area)["permissions"]
     if kind in CONTENT_KINDS:
-        return f"content.{action}" in permissions or f"content.{kind}.{action}" in permissions
+        return f"content.{kind}.{action}" in permissions
     return CAPABILITY[kind] in permissions
 
 
@@ -411,16 +411,16 @@ SCOPE_FIELDS = (
 )
 
 
-def _period_note(period):
+def period_note(period):
     return "" if period.starts <= today() <= period.ends else f" · {period.name}"
 
 
 def scope_label(scope):
     """The standard name of a permission scope, matching the audience names."""
     if scope.offering_id:
-        return label_for_scope(scope) + _period_note(scope.offering.period)
+        return label_for_scope(scope) + period_note(scope.offering.period)
     if scope.batch_id:
-        return label_for_scope(scope) + _period_note(scope.batch.period)
+        return label_for_scope(scope) + period_note(scope.batch.period)
     if scope.year_id:
         return f"Year {scope.year.number}"
     if scope.period_id:
@@ -476,7 +476,7 @@ def scope_tree(sections):
     for number in sorted(set(years) | set(by_year)):
         batches = []
         for scope in sorted(by_year.get(number, []), key=lambda s: (s.batch.period.starts, s.batch.name)):
-            name = f"Batch {scope.batch.name}{_period_note(scope.batch.period)}"
+            name = f"Batch {scope.batch.name}{period_note(scope.batch.period)}"
             batches += branch(name, lab_rows(scope), scope)
         children += branch(f"Year {number}", batches, years.get(number))
     offerings.sort(key=lambda s: (s.offering.subject.code, s.offering.period.starts, s.pk))
@@ -548,9 +548,17 @@ class Plan:
 
 def plan(user, kind, keys, action="write"):
     """Validate an audience for this person and return its keys, label and home area."""
-    catalogue = Catalogue()
+    return plans(user, kind, [keys], action)[0]
+
+
+def plans(user, kind, audiences, action="write"):
+    """The same for several audiences at once, such as the calls of a divided meeting."""
+    catalogue, resolver = Catalogue(), access.Resolver(user)
+    return [_plan(catalogue, resolver, kind, keys, action) for keys in audiences]
+
+
+def _plan(catalogue, resolver, kind, keys, action):
     targets = parse(catalogue, kind, keys)
-    resolver = access.Resolver(user)
     areas = _areas(targets, kind)
     for t in targets:
         if not _allowed(resolver, kind, areas[t.scope.pk], action):

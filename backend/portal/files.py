@@ -58,7 +58,7 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
                     or any("vbaproject" in n.lower() for n in names)
                 ):
                     raise ValidationError("Invalid or macro-enabled Office document.")
-        except zipfile.BadZipFile as exc:
+        except (zipfile.BadZipFile, NotImplementedError, ValueError) as exc:
             raise ValidationError("Invalid Office document.") from exc
     if ext in {".png", ".jpg", ".jpeg"}:
         try:
@@ -69,7 +69,7 @@ def store(user, file, revision=None, form_version=None, *, scan_override_reason=
     revision, form_version = _may_add(user, revision, form_version, scan_override_reason)
     upload = Upload(
         owner=user,
-        filename=name[:150],
+        filename=name[: 150 - len(ext)] + name[-len(ext) :] if len(name) > 150 else name,
         mime=TYPES[ext],
         size=len(raw),
         digest=hashlib.sha256(raw).hexdigest(),
@@ -272,7 +272,7 @@ def detach(user, upload):
 
 def kept_files(source, leave_out=()):
     """The files of a published version that its correction starts with."""
-    kept = source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS).order_by("pk")
+    kept = source.attachments.filter(removed_at=None, scan__in=RELEASABLE_SCANS)
     return [upload for upload in kept if str(upload.pk) not in leave_out]
 
 

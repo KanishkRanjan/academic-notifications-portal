@@ -289,7 +289,6 @@ function Post({ id }: { id: number }) {
               <GuestViewReport
                 data={data.guest_views}
                 revision={data.revision_id}
-                canExport={data.can_export}
               />
             )}
           </>
@@ -310,7 +309,7 @@ function Numbers({ data }: { data: PostReport }) {
         hint={
           data.typical_seconds === null
             ? "nobody yet"
-            : `usually within ${duration(data.typical_seconds)}`
+            : `usually after ${duration(data.typical_seconds)}`
         }
       />
       {data.requests.length > 0 && (

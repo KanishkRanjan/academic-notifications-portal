@@ -10,6 +10,7 @@ from .dates import BORN, sensible
 from .models import Submission, SubmissionRevision, Upload, FormVersion
 
 LARGEST = 1e15  # beyond this a number loses digits, and a report cannot add it up
+LONGEST = 10000  # characters of one written answer
 CHANGES = 30  # times that one person may change the answers to one form in a day, after the first send
 FIELD_TYPES = {"text", "textarea", "number", "date", "select", "radio", "checkbox", "multi", "upload"}
 
@@ -26,6 +27,7 @@ def repeated(words):
 
 
 def validate_schema(schema):
+    """The questions as they are saved: without spaces around a name or choice, and without empty choices."""
     if (
         not isinstance(schema, dict)
         or set(schema) != {"fields"}
@@ -33,17 +35,17 @@ def validate_schema(schema):
         or not 1 <= len(schema["fields"]) <= 50
     ):
         raise ValidationError("A form requires 1–50 fields.")
-    ids = set()
-    for field in schema["fields"]:
+    ids, fields = set(), []
+    for place, field in enumerate(schema["fields"], 1):
         if not isinstance(field, dict) or set(field) - {"id", "type", "label", "required", "options"}:
             raise ValidationError("Unsupported field configuration.")
-        if (
-            field.get("type") not in FIELD_TYPES
-            or not isinstance(field.get("label"), str)
-            or not field["label"].strip()
-            or len(field["label"]) > 200
-        ):
+        if field.get("type") not in FIELD_TYPES or not isinstance(field.get("label"), str):
             raise ValidationError("Invalid field type or label.")
+        field = {**field, "label": field["label"].strip()}
+        if not field["label"]:
+            raise ValidationError(f"Question {place} has no name.")
+        if len(field["label"]) > 200:
+            raise ValidationError(f"The name of question {place} is longer than 200 characters.")
         ident = field.get("id")
         if not isinstance(ident, str) or not ident.isidentifier() or ident in ids or len(ident) > 80:
             raise ValidationError("Field IDs must be unique identifiers.")
@@ -52,16 +54,18 @@ def validate_schema(schema):
             raise ValidationError("Required must be a boolean.")
         if field["type"] in {"select", "radio", "multi"}:
             options = field.get("options")
-            if (
-                not isinstance(options, list)
-                or not 2 <= len(options) <= 30
-                or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in options)
-                or repeated(options)
-            ):
-                raise ValidationError(f"“{field['label'].strip()}” needs 2 to 30 different options.")
-    if again := repeated(field["label"] for field in schema["fields"]):
+            if not isinstance(options, list) or any(not isinstance(x, str) for x in options):
+                raise ValidationError(f"“{field['label']}” needs 2 to 30 different options.")
+            # A browser shows many spaces as one, so that is what a student reads and sends.
+            options = field["options"] = [" ".join(x.split()) for x in options if x.strip()]
+            if any(len(x) > 200 for x in options):
+                raise ValidationError(f"An option of “{field['label']}” is longer than 200 characters.")
+            if not 2 <= len(options) <= 30 or repeated(options):
+                raise ValidationError(f"“{field['label']}” needs 2 to 30 different options.")
+        fields.append(field)
+    if again := repeated(field["label"] for field in fields):
         raise ValidationError(f"Two questions are called “{again}”. Give each one its own name.")
-    return schema
+    return {"fields": fields}
 
 
 @transaction.atomic
@@ -128,9 +132,13 @@ def validate_answers(version, data, user):
         kind = f["type"]
         valid = True
         if kind in {"text", "textarea"}:
-            valid = isinstance(value, str) and len(value) <= 10000
+            valid = isinstance(value, str)
+            if valid and len(value) > LONGEST:
+                raise ValidationError(f"{f['label']}: write {LONGEST:,} characters at most.")
         elif kind == "number":
-            valid = type(value) in {int, float} and abs(value) <= LARGEST
+            valid = type(value) in {int, float} and value == value
+            if valid and abs(value) > LARGEST:
+                raise ValidationError(f"{f['label']}: this number is too large.")
         elif kind == "date":
             try:
                 sensible(date.fromisoformat(value), BORN)
@@ -180,8 +188,16 @@ def latest(submissions):
     ]
 
 
-def _check(user, version, data):
-    """Refuse answers that cannot be saved now. Returns what this person sent before, if anything."""
+def _check(user, version, data, seen):
+    """What this person sent before, if anything, and whether these very answers count already.
+
+    Refuses answers that cannot be saved now, or that would replace some this page never showed.
+    """
+    previous = Submission.objects.filter(version=version, user=user).first()
+    sent = latest([previous])[0] if previous else None
+    # Sent again, such as after a lost reply. They are saved, so nothing can refuse them any more.
+    if sent and sent["data"] == data:
+        return previous, True
     if (
         not version.published
         or version.deadline <= timezone.now()
@@ -191,31 +207,25 @@ def _check(user, version, data):
     if version.replaced:
         raise ValidationError("This version was replaced. Open the current form.")
     validate_answers(version, data, user)
-    previous = Submission.objects.filter(version=version, user=user).first()
     if previous and not version.editable:
-        raise ValidationError("A response has already been recorded. This form does not allow changes.")
-    return previous
-
-
-def _already_sent(previous, data, seen):
-    """Whether these very answers count already. Refuses to replace answers this page never showed."""
-    sent = latest([previous])[0] if previous else None
-    if sent and sent["data"] == data:
-        return True
+        raise ValidationError(
+            "You sent this form already, and it does not allow changes. "
+            "Load the page again to see what you sent."
+        )
     if seen is not None and seen != (sent["at"].isoformat() if sent else ""):
         raise ValidationError(
             "You sent other answers after you opened this form here, maybe on another device. "
             "Load the page again to see them."
         )
-    return False
+    return previous, False
 
 
 def submit(user, version, data, seen=None):
     """Save the answers. `seen` is when the answers on the person's screen were sent, or "" for none."""
     from .files import verified_bytes
 
-    previous = _check(user, version, data)
-    if _already_sent(previous, data, seen):
+    previous, saved = _check(user, version, data, seen)
+    if saved:
         return previous
     # Every send that gets this far counts, also a first one: it reads the files from the storage.
     if not allowed("form-changes", f"{user.pk}:{version.pk}", CHANGES + 1, 86400):
@@ -227,8 +237,8 @@ def submit(user, version, data, seen=None):
     with transaction.atomic():
         lock_portal()
         version = FormVersion.objects.get(pk=version.pk)
-        previous = _check(user, version, data)
-        if _already_sent(previous, data, seen):
+        previous, saved = _check(user, version, data, seen)
+        if saved:
             return previous
         submission = previous or Submission.objects.create(version=version, user=user)
         SubmissionRevision.objects.create(submission=submission, data=data)

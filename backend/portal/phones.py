@@ -19,6 +19,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from pywebpush import WebPushException, webpush
+from urllib3.exceptions import MaxRetryError
 
 from .models import Outbox, Phone
 
@@ -149,16 +150,25 @@ def notice(row, reminding):
     }
 
 
-def send(row, reminding):
+class Unreachable(Exception):
+    """No connection to the push services of this person's phones, so nothing was sent."""
+
+
+def send(row, reminding, down):
     """Send one notice to every phone of the recipient.
 
     Returns False when no phone is left. It counts as sent once one phone's service accepted it, so
-    that a second phone with a problem does not make the first one ring again.
+    that a second phone with a problem does not make the first one ring again. `down` collects the
+    services that could not be reached, which are not asked again in the same run.
     """
     phones = list(Phone.objects.filter(user=row.recipient.user, user__is_active=True))
-    body, accepted, failed = json.dumps(notice(row, reminding)), False, False
+    body, accepted, failed, unreached = json.dumps(notice(row, reminding)), False, False, False
     with _Session() as session:
         for phone in phones:
+            service = urlsplit(phone.endpoint).netloc
+            if service in down:
+                unreached = True
+                continue
             try:
                 webpush(
                     {"endpoint": phone.endpoint, "keys": {"p256dh": phone.p256dh, "auth": phone.auth}},
@@ -174,15 +184,26 @@ def send(row, reminding):
                 # The error names the phone's address, so it is not kept or logged.
                 if getattr(getattr(error, "response", None), "status_code", None) in GONE:
                     phone.delete()
+                elif isinstance(error, requests.ConnectionError) and isinstance(
+                    next(iter(error.args), None), MaxRetryError
+                ):
+                    down.add(service)
+                    unreached = True
                 else:
                     failed = True
+    if unreached and not accepted and not failed:
+        raise Unreachable
     if failed and not accepted:
         raise ConnectionError("No push service accepted the notice.")
     return accepted
 
 
-def queue(recipients, reason):
-    """Queue a notice for everyone among them who has the post in the inbox and a phone turned on."""
+def queue(recipients, reason, again=False):
+    """Queue a notice for everyone among them who has the post in the inbox and a phone turned on.
+
+    With `again`, some of them may have one already, and keep it as it is.
+    """
     Outbox.objects.bulk_create(
-        Outbox(recipient=r, reason=reason, channel=Outbox.Channel.PHONE) for r in reach(recipients)
+        [Outbox(recipient=r, reason=reason, channel=Outbox.Channel.PHONE) for r in reach(recipients)],
+        ignore_conflicts=again,
     )

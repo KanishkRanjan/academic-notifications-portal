@@ -80,7 +80,7 @@ class BatchAreasInput(StrictInput):
 
 class SubjectInput(StrictInput):
     name = serializers.CharField(max_length=100)
-    code = serializers.RegexField(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", max_length=30)
+    code = serializers.CharField(max_length=30)
 
 
 class OfferingInput(StrictInput):
@@ -98,10 +98,24 @@ class StudentInput(StrictInput):
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150, allow_blank=True, default="")
     registration = serializers.CharField(max_length=40)
-    admission_cohort = serializers.PrimaryKeyRelatedField(queryset=AdmissionCohort.objects.all())
+    admission_cohort = serializers.PrimaryKeyRelatedField(
+        queryset=AdmissionCohort.objects.all(), required=False
+    )
+    admission_year = serializers.IntegerField(min_value=2000, max_value=2199, required=False)
     batch = serializers.PrimaryKeyRelatedField(queryset=Batch.objects.open())
     placement_exception = serializers.BooleanField(default=False)
     starts = serializers.DateTimeField(default=timezone.now)
+
+    def validate(self, attrs):
+        year = attrs.pop("admission_year", None)
+        if (year is None) == ("admission_cohort" not in attrs):
+            raise serializers.ValidationError({"admission_year": "Choose one admission year."})
+        if year:
+            # A year without students has no record yet. It is saved with its first student.
+            attrs["admission_cohort"] = AdmissionCohort.objects.filter(
+                admission_year=year
+            ).first() or AdmissionCohort(admission_year=year, name=academic.cohort_name(year))
+        return attrs
 
 
 class StudentEditInput(StrictInput):
@@ -143,6 +157,10 @@ class MoveInput(MoveCheckInput):
     operation_id = serializers.UUIDField()
     reason = serializers.CharField(max_length=500)
     acknowledged = serializers.BooleanField(default=False)
+    # What the person was asked to confirm. Something else may have become serious since.
+    warnings = serializers.ListField(
+        child=serializers.CharField(max_length=300), max_length=20, allow_null=True, default=None
+    )
 
 
 class UndoInput(StrictInput):
@@ -164,7 +182,9 @@ class YearSetupInput(StrictInput):
     starts = serializers.DateField()
     ends = serializers.DateField()
     batches = YearBatchInput(many=True, allow_empty=False, max_length=60)
-    subjects = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=500)
+    skipped = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=500)
+    # The set-up this was edited from, so that two people never overwrite each other.
+    reviewed = serializers.CharField(max_length=64)
 
 
 class YearStudentsInput(StrictInput):
@@ -225,6 +245,8 @@ class BatchRemoveInput(StrictInput):
 class PasswordInput(StrictInput):
     current_password = serializers.CharField(trim_whitespace=False, max_length=128)
     new_password = serializers.CharField(trim_whitespace=False, min_length=12, max_length=128)
+    # The address of the phone in use, which keeps its notifications.
+    phone = serializers.CharField(max_length=1000, required=False, allow_blank=True, default="")
 
 
 ACTIONS = {
@@ -270,11 +292,32 @@ def mutate(request, action):
     return Response({"id": result.pk}, status=201 if action in CREATES else 200)
 
 
+def admission_years(period):
+    """Every admission year with students, and those of the current study years, newest first."""
+    names = dict(AdmissionCohort.objects.values_list("admission_year", "name"))
+    if period:
+        for number in StudyYear.objects.values_list("number", flat=True):
+            year = period["starts"].year - number + 1
+            names.setdefault(year, academic.cohort_name(year))
+    return [
+        {
+            "year": year,
+            "name": names[year],
+            "study_year": academic.study_year_for_admission(period["starts"], year) if period else None,
+        }
+        for year in sorted(names, reverse=True)
+    ]
+
+
 def metadata(user):
     permissions = access.resolve(user, scope=Scope.objects.get(pk=1))["permissions"]
-    if not {"academic.manage", "accounts.provision", "accounts.recover", "roster.manage"}.intersection(
-        permissions
-    ):
+    if not {
+        "academic.manage",
+        "accounts.provision",
+        "accounts.recover",
+        "accounts.domains",
+        "roster.manage",
+    }.intersection(permissions):
         raise PermissionDenied("Academic administration permission is required.")
     students = []
     if {"accounts.provision", "accounts.recover", "roster.manage"}.intersection(permissions):
@@ -334,7 +377,12 @@ def metadata(user):
         offering_areas.setdefault(offering, area["id"])
     now = timezone.now()
     enrolled = dict(
-        Enrolment.objects.filter(Q(ends=None) | Q(ends__gt=now), starts__lte=now, cancelled_at=None)
+        Enrolment.objects.filter(
+            Q(ends=None) | Q(ends__gt=now),
+            starts__lte=now,
+            cancelled_at=None,
+            student__user__is_active=True,
+        )
         .values_list("offering_id")
         .annotate(Count("pk"))
     )
@@ -348,11 +396,18 @@ def metadata(user):
         "years": list(StudyYear.objects.order_by("number").values("id", "number")),
         "periods": periods,
         # This year's holidays and later ones, first to last.
-        "holidays": list(
-            Holiday.objects.filter(ends__gte=current_period["starts"] if current_period else today).values(
-                "id", "name", "starts", "ends"
-            )
-        ),
+        "holidays": [
+            {
+                "id": holiday.pk,
+                "name": holiday.name,
+                "starts": holiday.starts,
+                "ends": holiday.ends,
+                "told": holiday.told,
+            }
+            for holiday in Holiday.objects.filter(
+                ends__gte=current_period["starts"] if current_period else today
+            ).select_related("post")
+        ],
         "can_announce": "academic.manage" in permissions and academic.may_announce(user),
         "batches": [
             {
@@ -370,18 +425,7 @@ def metadata(user):
             .prefetch_related(with_labs())
             .order_by("-period__starts", "year__number", "name")
         ],
-        "cohorts": [
-            {
-                "id": cohort.pk,
-                "name": cohort.name,
-                "study_year": academic.study_year_for_admission(
-                    current_period["starts"], cohort.admission_year
-                )
-                if current_period
-                else None,
-            }
-            for cohort in AdmissionCohort.objects.order_by("-admission_year")
-        ],
+        "admission_years": admission_years(current_period),
         "subjects": list(Subject.objects.order_by("code").values("id", "name", "code")),
         "offerings": [
             {
@@ -393,6 +437,7 @@ def metadata(user):
                 "enrolled": enrolled.get(o.pk, 0),
             }
             for o in Offering.objects.prefetch_related("batches__year", "years", "labs__batch__year")
+            if o.audience_labels()  # Nobody has a subject whose batches and labs were all removed.
         ],
         "students": students,
     }

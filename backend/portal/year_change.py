@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from . import academic, academic_api, access, google_calendar, roster
@@ -113,6 +113,28 @@ def current_draft():
     return YearChange.objects.filter(state="draft").select_related("source", "target", "author").first()
 
 
+def studied_in(day):
+    """The academic year students move out of: the one most of them study in now.
+
+    That is usually this year. When staff add the next year by hand and it begins before anyone moved,
+    it is still the year before.
+    """
+    started = AcademicPeriod.objects.filter(starts__lte=day)
+    studying = roster._current_placements(timezone.now()).filter(
+        status__in=STUDYING, batch__period__in=started
+    )
+    most = (
+        studying.order_by()
+        .values("batch__period")
+        .annotate(students=Count("student"))
+        .order_by("-students", "-batch__period__starts")
+        .first()
+    )
+    if most:
+        return started.get(pk=most["batch__period"])
+    return started.order_by("-starts").first()
+
+
 @transaction.atomic
 def start(actor):
     """Open the draft being prepared, or prepare a new one from this year's batches and subjects."""
@@ -122,14 +144,18 @@ def start(actor):
     if draft:
         return draft
     day = timezone.localdate(timezone=zone())
-    source = AcademicPeriod.objects.filter(starts__lte=day).order_by("-starts").first()
+    done = confirmed(timezone.now())
+    if done:
+        raise ValidationError(
+            f"{done.name} is already confirmed. To prepare it again, undo that year change on the Batches page."
+        )
+    source = studied_in(day)
     if source is None:
         raise ValidationError("Add the current academic period in College calendar first.")
     target = AcademicPeriod.objects.filter(starts__gt=source.ends).order_by("starts").first()
     name, starts, ends = (target.name, target.starts, target.ends) if target else _next_dates(source)
     draft = YearChange(author=actor, source=source, target=target, name=name, starts=starts, ends=ends)
     draft.batches = _default_batches(source, target)
-    draft.subjects = [pk for pk, _, problem in _subject_copies(draft) if not problem]
     draft.save()
     access.audit(actor, "roster.year.start", draft.pk)
     return draft
@@ -160,6 +186,7 @@ def save_setup(actor, data):
     require(actor)
     access.lock_portal()
     draft = _open_draft()
+    before = _setup_mark(draft)
     if not dates_locked(draft):
         draft.name, draft.starts, draft.ends = data["name"], data["starts"], data["ends"]
     if draft.starts <= draft.source.ends or draft.ends <= draft.starts:
@@ -187,8 +214,13 @@ def save_setup(actor, data):
     if len({entry["key"] for entry in batches}) != len(batches):
         raise ValidationError("Refresh the page and edit the batches again.")
     draft.batches = sorted(batches, key=lambda e: (e["year"], e["name"]))
-    valid = {pk for pk, _, problem in _subject_copies(draft) if not problem}
-    draft.subjects = sorted(valid & set(data["subjects"]))
+    taught = Offering.objects.filter(period=draft.source, pk__in=data["skipped"])
+    draft.skipped = sorted(taught.values_list("pk", flat=True))
+    # Saving the same set-up again, for example after a lost reply, is fine.
+    if before not in (data["reviewed"], _setup_mark(draft)):
+        raise ValidationError(
+            "The set-up changed since you opened it. Reload the page to see it, then make your changes again."
+        )
     draft.save()
     return draft
 
@@ -233,6 +265,42 @@ def discard(actor):
 
 
 # Working out the outcome --------------------------------------------------------------------------
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _setup_mark(draft):
+    subjects = Offering.objects.filter(period=draft.source).exclude(pk__in=draft.skipped)
+    return _digest(
+        [
+            draft.name,
+            draft.starts,
+            draft.ends,
+            draft.batches,
+            sorted(subjects.values_list("pk", flat=True)),
+        ]
+    )
+
+
+def _ready(draft):
+    """What next year already has that the set-up does not list: it stays. And its subjects."""
+    if draft.target is None:
+        return [], set()
+    kept = []
+    prepared = Batch.objects.open().filter(period=draft.target).select_related("year")
+    for batch in prepared.prefetch_related(with_labs()).order_by("year__number", "name"):
+        entry = matching_entry(draft.batches, batch.year.number, batch.name)
+        if entry is None:
+            kept.append(placement_label(batch))
+            continue
+        kept += [
+            placement_label(batch, lab)
+            for lab in batch.lab_groups.all()
+            if not matching(entry["labs"], lab.name)
+        ]
+    return kept, set(Offering.objects.filter(period=draft.target).values_list("subject_id", flat=True))
 
 
 def _subject_copies(draft):
@@ -298,6 +366,12 @@ class Plan:
     def _same_year(self, batch):
         return matching_entry(self.draft.batches, batch.year.number, batch.name)
 
+    def next_batch(self, batch):
+        """Where a batch goes. One added after this was prepared goes to the batch of the same name."""
+        return self.follows.get(batch.pk) or matching_entry(
+            self.draft.batches, batch.year.number + 1, batch.name
+        )
+
     def _row(self, m, planned):
         choice = self.draft.exceptions.get(str(m.student_id))
         final = m.batch.year.number == FINAL_YEAR
@@ -310,7 +384,7 @@ class Plan:
             elif status == "repeat" or final:
                 entry = self._same_year(m.batch)
             else:
-                entry = self.follows.get(m.batch_id)
+                entry = self.next_batch(m.batch)
             if entry is None:
                 problem = "needs a batch for next year."
             elif status == "active" and entry["year"] <= m.batch.year.number:
@@ -349,18 +423,14 @@ class Plan:
 
     def fingerprints(self):
         """One mark per batch and one for the set-up, so a stale review can say what changed."""
-
-        def digest(value):
-            return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
-
-        draft, groups = self.draft, {}
+        groups = {}
         for row in self.rows:
             m = row["placement"]
             groups.setdefault(str(m.batch_id), []).append(
                 [m.pk, row["status"], row["batch"], row["lab"], row["planned"], row["problem"]]
             )
-        marks = {key: digest(sorted(value, key=lambda r: r[0])) for key, value in groups.items()}
-        marks["setup"] = digest([draft.name, draft.starts, draft.ends, draft.batches, draft.subjects])
+        marks = {key: _digest(sorted(value, key=lambda r: r[0])) for key, value in groups.items()}
+        marks["setup"] = _setup_mark(self.draft)
         return marks
 
 
@@ -398,6 +468,7 @@ def detail(actor):
         group = groups.setdefault(
             batch.pk,
             {
+                "source": batch,
                 "batch": batch.pk,
                 "year": batch.year.number,
                 "label": placement_label(batch),
@@ -421,17 +492,21 @@ def detail(actor):
         totals["no_lab"] += row["no_lab"]
         totals[{"active": "up", "leave": "away", "defer": "away"}.get(row["status"], row["status"])] += 1
     for group in groups.values():
-        entry = plan.follows.get(group["batch"])
+        batch = group.pop("source")
+        entry = plan.next_batch(batch)
         if group["year"] == FINAL_YEAR:
             group["to"] = "Graduates"
         elif entry:
             group["to"] = f"Year {entry['year']} · Batch {entry['name']}"
+    kept, taught = _ready(draft)
     return {
         "id": draft.pk,
         "name": draft.name,
         "starts": draft.starts.isoformat(),
         "ends": draft.ends.isoformat(),
         "locked": dates_locked(draft),
+        "can_confirm": access.has_global(actor, "academic.manage"),
+        "kept": kept,
         "source": draft.source.name,
         "by": draft.author.get_full_name() or draft.author.username,
         "updated": draft.updated.isoformat(),
@@ -445,7 +520,8 @@ def detail(actor):
                 "id": pk,
                 "label": f"{targets['offering'].subject.code} · {targets['offering'].subject.name}",
                 "audience": ", ".join(targets["offering"].audience_labels()),
-                "copy": pk in draft.subjects,
+                "copy": not (problem or pk in draft.skipped or targets["offering"].subject_id in taught),
+                "ready": targets["offering"].subject_id in taught,
                 "problem": problem,
             }
             for pk, targets, problem in _subject_copies(draft)
@@ -471,6 +547,22 @@ def students(actor, batch_id):
     return [_student(plan, row) for row in plan.rows if row["placement"].batch_id == batch_id]
 
 
+def confirmed(now):
+    """The confirmed year change that can still be undone, if there is one."""
+    done = (
+        YearChange.objects.filter(state="confirmed", operation__undone_by=None)
+        .select_related("operation")
+        .order_by("-pk")
+        .first()
+    )
+    return done if done and now <= roster.undo_deadline(done.operation) else None
+
+
+def moved_into(period):
+    """Whether a confirmed year change moves the college into this academic year."""
+    return YearChange.objects.filter(state="confirmed", target=period, operation__undone_by=None).exists()
+
+
 def status(now):
     """What the Batches page says about the year change, if there is one."""
     draft = current_draft()
@@ -481,13 +573,8 @@ def status(now):
             "starts": draft.starts.isoformat(),
             "by": draft.author.get_full_name() or draft.author.username,
         }
-    done = (
-        YearChange.objects.filter(state="confirmed", operation__undone_by=None)
-        .select_related("operation")
-        .order_by("-pk")
-        .first()
-    )
-    if done is None or now > roster.undo_deadline(done.operation):
+    done = confirmed(now)
+    if done is None:
         return None
     return {
         "state": "confirmed",
@@ -545,7 +632,7 @@ def _create_year(actor, draft):
     copied = []
     for pk, targets, problem in _subject_copies(draft):
         subject = targets["offering"].subject
-        if pk not in draft.subjects or problem or subject.pk in taught:
+        if pk in draft.skipped or problem or subject.pk in taught:
             continue
         audience = {
             "years": targets["years"],
@@ -590,7 +677,8 @@ def confirm(actor, change_id, reviewed, reason):
     moving = plan.moving
     if problems := [row["name"] for row in moving if row["problem"]]:
         raise ValidationError(
-            f"{len(problems)} students still need a decision, such as {', '.join(problems[:3])}."
+            f"{len(problems)} {'student still needs' if len(problems) == 1 else 'students still need'} "
+            f"a decision, such as {', '.join(problems[:3])}."
         )
     if not moving:
         raise ValidationError("There is nobody to move.")

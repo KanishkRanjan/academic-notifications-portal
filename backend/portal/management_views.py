@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
-from . import access, audiences, publishing, reports
+from . import access, activity, audiences, publishing, reports
 from .models import Area, Category, Role, Scope, Overwrite, Outbox
 
 
@@ -68,7 +68,7 @@ def deliveries(actor, status="", before=""):
     viewer = reports.Viewer(actor)
     if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
         raise PermissionDenied("Missing permission: notification.retry.")
-    found = reports.visible_deliveries(viewer)
+    found = reports.with_replaced(reports.visible_deliveries(viewer))
     if status:
         if status not in DELIVERY_STATES:
             raise ValidationError("Choose a delivery status from the list.")
@@ -78,7 +78,7 @@ def deliveries(actor, status="", before=""):
             raise ValidationError("Use a numeric record ID.")
         found = found.filter(pk__lt=int(before))
     rows = list(
-        found.select_related("recipient__user", "recipient__revision")
+        found.select_related("recipient__user", "recipient__revision__item")
         .defer("recipient__revision__body")
         .order_by("-pk")[: DELIVERIES + 1]
     )
@@ -96,10 +96,12 @@ def deliveries(actor, status="", before=""):
                 "error": row.error,
                 "next_attempt": row.next_attempt.isoformat(),
                 "reason": row.reason,
+                "blocked": reports.not_sendable(row) if row.status == "failed" else "",
             }
             for row in rows[:DELIVERIES]
         ],
         "more": len(rows) > DELIVERIES,
+        "failed": reports.failed_deliveries(viewer).count(),
     }
 
 
@@ -110,6 +112,8 @@ def area_controls(actor, area):
         if area.synced
         else Overwrite.objects.filter(area=area, category=None)
     )
+    delegation = access.Delegation(actor)
+    reach = access.Reach(delegation)
     users = User.objects.filter(is_active=True, student__isnull=True)  # students cannot have overrides
     return {
         "id": area.pk,
@@ -121,9 +125,16 @@ def area_controls(actor, area):
         "can_baseline": "overwrites.baseline" in access.resolve(actor, scope=Scope())["permissions"],
         "capabilities": sorted(access.CAPABILITIES - access.GLOBAL_ONLY),
         "catalogue": [entry for entry in access.CATALOGUE if not entry["global_only"]],
-        "roles": list(Role.objects.filter(archived_at=None).order_by("-rank", "name").values("id", "name")),
+        # Only those this person may change here.
+        "roles": [
+            {"id": role.pk, "name": role.name}
+            for role in Role.objects.filter(archived_at=None).order_by("-rank", "name")
+            if delegation.problem(role, area.scope, ()) is None
+        ],
         "users": [
-            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username} for u in users
+            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
+            for u in users
+            if reach.includes(u.pk, area.scope)
         ],
         "overwrites": [
             {
@@ -134,9 +145,16 @@ def area_controls(actor, area):
                 "member_id": o.member_id,
                 "allows": o.allows,
                 "denies": o.denies,
+                "name": o.role.name
+                if o.role
+                else (o.member.get_full_name() or o.member.username)
+                if o.member
+                else "Everyone",
                 "expires": o.expires.isoformat() if o.expires else None,
             }
-            for o in query.select_related(*(f"scope__{field}" for field in audiences.SCOPE_FIELDS))
+            for o in query.select_related(
+                "role", "member", *(f"scope__{field}" for field in audiences.SCOPE_FIELDS)
+            )
             if access.contains(o.scope, area.scope)
         ],
     }
@@ -165,27 +183,61 @@ def exempt(actor, recipient, reason, enabled=True):
 
 
 @transaction.atomic
-def retry(actor, row, reason):
+def retry(actor, reason, row=None):
+    """Send one failed message again, or without a `row` all of them that this person can."""
     access.lock_portal()
-    row = Outbox.objects.select_for_update().select_related("recipient__revision__item__area").get(pk=row.pk)
-    access.require(actor, "notification.retry", row.recipient.revision.item.area)
-    if row.status != "failed":
-        raise ValidationError("Only failed deliveries may be retried.")
-    row.status = "retry"
-    row.next_attempt = timezone.now()
-    row.save(update_fields=["status", "next_attempt"])
-    access.audit(actor, "notification.retry", row.pk, reason)
+    viewer = reports.Viewer(actor)
+    if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
+        raise PermissionDenied("Missing permission: notification.retry.")
+    if row:
+        found = (
+            reports.with_replaced(reports.visible_deliveries(viewer))
+            .select_for_update(of=("self",))
+            .select_related("recipient__user", "recipient__revision__item")
+            .filter(pk=row.pk)
+            .first()
+        )
+        if found is None:
+            raise PermissionDenied("This message is outside your permissions.")
+        if found.status != "failed":
+            raise ValidationError("Only a message that failed can be sent again.")
+        if problem := reports.not_sendable(found):
+            raise ValidationError(problem)
+        chosen = [found.pk]
+    else:
+        failed = reports.failed_deliveries(viewer).select_for_update(of=("self",))
+        chosen = list(failed.values_list("pk", flat=True))
+        if not chosen:
+            raise ValidationError("No failed message can be sent again.")
+    Outbox.objects.filter(pk__in=chosen).update(status="retry", next_attempt=timezone.now())
+    access.audit(
+        actor, "notification.retry", row.pk if row else "all", reason, None if row else {"count": len(chosen)}
+    )
+    return len(chosen)
 
 
 def role_overview(actor):
     """Everything the Permissions screen needs, filtered to what this actor may do."""
     can_manage = access.has_global(actor, "roles.manage")
     can_assign = access.has_global(actor, "roles.assign")
-    if not (can_manage or can_assign):
+    can_audit = access.has_global(actor, "audit.read")
+    if not (can_manage or can_assign or can_audit):
         raise PermissionDenied("Managing or assigning roles requires a college-wide permission.")
+    if not (can_manage or can_assign):
+        # The activity log is all this person came for, so nothing about roles and people goes along.
+        return {
+            "is_owner": False,
+            "can_manage": False,
+            "can_assign": False,
+            "can_audit": True,
+            "time_zone": settings.ACADEMIC_TIME_ZONE,
+            "catalogue": list(access.CATALOGUE),
+            **{key: [] for key in ("delegatable", "roles", "scope_tree", "users", "assignments")},
+        }
     from .models import Assignment
 
     delegation = access.Delegation(actor)
+    reach = access.Reach(delegation)
     college = access.college_scope()
     now = timezone.now()
     roles = list(Role.objects.filter(archived_at=None).order_by("-rank", "name", "pk"))
@@ -203,6 +255,7 @@ def role_overview(actor):
                 "rank": role.rank,
                 "capabilities": sorted(role.capabilities),
                 "google_required": role.google_required,
+                "version": access.role_version(role),
                 "members": members.get(role.pk, 0),
                 "can_edit": can_manage and problem is None,
                 "can_assign": can_assign and problem is None,
@@ -222,7 +275,7 @@ def role_overview(actor):
         "is_owner": access.is_owner(actor),
         "can_manage": can_manage,
         "can_assign": can_assign,
-        "can_audit": access.has_global(actor, "audit.read"),
+        "can_audit": can_audit,
         "time_zone": settings.ACADEMIC_TIME_ZONE,
         "catalogue": list(access.CATALOGUE),
         "delegatable": delegation.delegatable(),
@@ -234,13 +287,21 @@ def role_overview(actor):
             }
         ),
         "users": [
-            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
+            {
+                "id": u.pk,
+                "name": u.get_full_name() or u.username,
+                "username": u.username,
+                "can_assign": can_assign and reach.includes(u.pk),
+            }
             for u in management.filter(is_active=True).order_by("first_name", "last_name", "username")
         ],
         "assignments": [
             {
                 "id": a.pk,
                 "user_id": a.user_id,
+                "person": a.user.get_full_name() or a.user.username,
+                "username": a.user.username,
+                "active": a.user.is_active,
                 "role_id": a.role_id,
                 "role": a.role.name,
                 "scope_id": a.scope_id,
@@ -251,6 +312,7 @@ def role_overview(actor):
                 "assigned_by": a.assigned_by.get_full_name() or a.assigned_by.username,
                 "reason": a.reason,
                 "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+                "can_remove": can_assign and reach.includes(a.user_id, a.scope),
             }
             for a in assignments
         ],
@@ -273,6 +335,8 @@ def explain(actor, target, area):
         access.has_global(actor, "roles.manage") or access.has_global(actor, "roles.assign")
     ):
         raise PermissionDenied("Inspecting someone else's permissions requires a role permission.")
+    if target.pk != actor.pk and access.is_student(target):
+        raise ValidationError("Students have no roles. Choose somebody from staff.")
     from .models import Assignment
 
     result = access.resolve(target, area)
@@ -310,18 +374,19 @@ def audit_log(actor, before=None):
     access.require_global(actor, "audit.read")
     from .models import Audit
 
-    found = Audit.objects.select_related("actor").order_by("-pk")
+    found = Audit.objects.select_related("actor__student").order_by("-pk")
     if before is not None:
         found = found.filter(pk__lt=before)
     found = list(found[: AUDIT_PAGE + 1])
+    names = activity.Names(actor, found[:AUDIT_PAGE])
     rows = [
         {
             "id": entry.pk,
-            "actor": (entry.actor.get_full_name() or entry.actor.username) if entry.actor else "System",
+            "actor": names.actor(entry),
             "action": entry.action,
-            "target": entry.target,
-            "reason": entry.reason,
-            "details": entry.details,
+            "about": names.about(entry),
+            "reason": names.reason(entry),
+            "details": names.details(entry),
             "at": entry.at.isoformat(),
         }
         for entry in found[:AUDIT_PAGE]

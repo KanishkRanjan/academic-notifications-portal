@@ -2,6 +2,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 USER = settings.AUTH_USER_MODEL
@@ -22,12 +23,26 @@ class Holiday(models.Model):
     name = models.CharField(max_length=80)
     starts = models.DateField()
     ends = models.DateField()
+    # The announcement that told students, if staff chose to tell them.
+    post = models.ForeignKey(
+        "ContentItem", null=True, blank=True, editable=False, related_name="+", on_delete=models.PROTECT
+    )
 
     class Meta:
         ordering = ["starts"]
         constraints = [
             models.CheckConstraint(condition=Q(ends__gte=models.F("starts")), name="holiday_in_order")
         ]
+
+    @property
+    def told(self):
+        """Whether an announcement about it is up, so that it has to follow every change."""
+        return bool(self.post_id and not self.post.withdrawn)
+
+    @property
+    def facts(self):
+        """What its announcement tells students."""
+        return [self.name, self.starts.isoformat(), self.ends.isoformat()]
 
 
 class StudyYear(models.Model):
@@ -248,13 +263,23 @@ class Area(models.Model):
 
 
 class Role(models.Model):
-    name = models.CharField(max_length=80, unique=True)
+    name = models.CharField(max_length=80)
     description = models.CharField(max_length=300, blank=True)
     rank = models.PositiveIntegerField(default=1)
     capabilities = models.JSONField(default=list, blank=True)
     google_required = models.BooleanField(default=False)
     # Deleted roles that people held are archived so assignment history keeps its role.
     archived_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                condition=Q(archived_at=None),
+                name="role_name_once",
+                violation_error_message="There is already a role with this name.",
+            )
+        ]
 
 
 class Assignment(models.Model):
@@ -264,7 +289,7 @@ class Assignment(models.Model):
     starts = models.DateTimeField(default=timezone.now)
     ends = models.DateTimeField(null=True, blank=True)
     assigned_by = models.ForeignKey(USER, related_name="assigned_roles", on_delete=models.PROTECT)
-    reason = models.CharField(max_length=300)
+    reason = models.CharField(max_length=500)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
 
@@ -359,7 +384,8 @@ class YearChange(models.Model):
     starts = models.DateField()
     ends = models.DateField()
     batches = models.JSONField(default=list)
-    subjects = models.JSONField(default=list)
+    # Subjects of this year that staff chose not to copy. One added later is copied unless they say so.
+    skipped = models.JSONField(default=list)
     exceptions = models.JSONField(default=dict)
     operation = models.OneToOneField(RosterOperation, null=True, on_delete=models.PROTECT)
     created = models.DateTimeField(default=timezone.now)
@@ -406,6 +432,8 @@ class ContentItem(models.Model):
     withdrawn = models.BooleanField(default=False)
     audience_keys = models.JSONField(default=list, blank=True)
     audience_label = models.CharField(max_length=500, blank=True)
+    # For the announcement of a holiday: the name, first and last day it tells, also once that is removed.
+    holiday = models.JSONField(null=True, blank=True, editable=False)
 
 
 class Revision(models.Model):
@@ -446,15 +474,23 @@ class Revision(models.Model):
     )
     announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
+    # The published version whose text this one started from.
+    base = models.ForeignKey(
+        "self", null=True, blank=True, editable=False, related_name="+", on_delete=models.PROTECT
+    )
     summary = models.CharField(max_length=500)
     # Policies only: one line that says what the policy is about, shown under its title in lists.
     description = models.CharField(max_length=140, blank=True)
     # Announcements, subject updates and exam notices only. Without a choice, a post uses the icon of its kind.
     icon = models.CharField(max_length=20, choices=Icon.choices, blank=True)
+    # A dropped version was published, but another one took its place before it started.
     state = models.CharField(
-        max_length=12, choices=[(x, x) for x in ["draft", "review", "approved", "published"]], default="draft"
+        max_length=12,
+        choices=[(x, x) for x in ["draft", "review", "approved", "published", "dropped"]],
+        default="draft",
     )
-    effective_at = models.DateTimeField(default=timezone.now)
+    # Empty while nobody chose a start: publishing it sets the time then.
+    effective_at = models.DateTimeField(default=timezone.now, null=True, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     # What recipients are asked to do. See post_requests.py.
     acknowledgement = models.BooleanField(default=False)
@@ -591,7 +627,14 @@ class Outbox(models.Model):
             models.UniqueConstraint(fields=["recipient", "reason", "channel"], name="unique_delivery")
         ]
         # Almost every row is sent. The few others are looked for with each message that goes out.
-        indexes = [models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery")]
+        indexes = [
+            models.Index(fields=["status", "id"], condition=~Q(status="sent"), name="unsent_delivery"),
+            # Not `status__in`: PostgreSQL words that rule anew when a backup is restored, and then
+            # `check_tables` would take the tables for those of another version.
+            models.Index(
+                fields=["id"], condition=Q(status="queued") | Q(status="retry"), name="next_delivery"
+            ),
+        ]
 
 
 class DeliveryAttempt(models.Model):
@@ -690,6 +733,10 @@ class Upload(models.Model):
     submission = models.ForeignKey(Submission, null=True, blank=True, on_delete=models.PROTECT)
     public = models.BooleanField(default=False)
     alt = models.CharField(max_length=200, blank=True)
+    added_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["added_at", "pk"]
 
 
 class Poll(models.Model):
@@ -994,6 +1041,7 @@ class CalendarEvent(models.Model):
     session = models.ForeignKey(ClassSession, null=True, blank=True, on_delete=models.CASCADE)
     lab_group = models.ForeignKey(LabGroup, null=True, blank=True, on_delete=models.CASCADE)
     google_id = models.CharField(max_length=200, blank=True)
+    address = models.EmailField(blank=True)  # the student's Google account that has the event
     fingerprint = models.CharField(max_length=64, blank=True)
     status = models.CharField(max_length=12, default="queued")
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -1001,13 +1049,25 @@ class CalendarEvent(models.Model):
     error = models.CharField(max_length=300, blank=True)
     deleted = models.BooleanField(default=False)
 
+    class Meta:
+        # Every class of every year stays here, and the next job is looked for before each one.
+        indexes = [
+            models.Index(
+                fields=["next_attempt"],
+                condition=Q(status="queued") | Q(status="running"),
+                name="next_event",
+            )
+        ]
+
 
 class CalendarShare(models.Model):
     """A lab group's class calendar, and which members it is shared with."""
 
     lab_group = models.OneToOneField(LabGroup, on_delete=models.CASCADE)
     calendar_id = models.CharField(max_length=200, blank=True)
+    key = models.UUIDField(default=uuid.uuid4, editable=False)  # written on the calendar, to find it again
     shared_with = models.JSONField(default=list, blank=True)
+    asked = models.JSONField(default=list, blank=True)  # Google may have given these access
     status = models.CharField(max_length=12, default="queued")
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt = models.DateTimeField(default=timezone.now)

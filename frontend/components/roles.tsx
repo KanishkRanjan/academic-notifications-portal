@@ -23,7 +23,10 @@ import {
 import { Dialog, LoadError, SectionTabs, PageHeading } from "./interaction";
 import { ScopeSection, scopeNodes, type Place } from "./audience-picker";
 import { Picker, groupedOptions, singleValue } from "./picker";
+import { mayLeave } from "../lib/portal-location";
 import { moment } from "../lib/reports";
+import { useGuard } from "../lib/unsaved";
+import { reread } from "../lib/reread";
 
 type Role = RolesData["roles"][number];
 type Assignment = RolesData["assignments"][number];
@@ -107,25 +110,30 @@ export function RolesManager() {
     "roles",
   );
   const refresh = useCallback(async () => {
-    try {
-      setData(await api("roles", rolesSchema));
-      setError("");
-    } catch (e) {
-      setError(errorText(e));
-    }
+    setData(await api("roles", rolesSchema));
+    setError("");
   }, []);
+  const load = useCallback(
+    () => refresh().catch((e) => setError(errorText(e))),
+    [refresh],
+  );
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void load();
+  }, [load]);
 
   const tabs = [
-    { id: "roles" as const, label: "Roles" },
-    { id: "people" as const, label: "People" },
-    { id: "checker" as const, label: "Permission checker" },
+    ...(data?.can_manage || data?.can_assign
+      ? [
+          { id: "roles" as const, label: "Roles" },
+          { id: "people" as const, label: "People" },
+          { id: "checker" as const, label: "Permission checker" },
+        ]
+      : []),
     ...(data?.can_audit
       ? [{ id: "activity" as const, label: "Activity" }]
       : []),
   ];
+  const current = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id;
 
   return (
     <section className="roles-page">
@@ -133,18 +141,18 @@ export function RolesManager() {
         title="Permissions"
         help="Roles are bundles of permissions you name yourself. People can hold several roles, each within an academic scope."
       />
-      {error && !data && <LoadError message={error} retry={refresh} />}
-      {data && (
+      {error && !data && <LoadError message={error} retry={load} />}
+      {data && current && (
         <SectionTabs
           label="Permission tools"
           items={tabs}
-          selected={tab}
-          onSelect={setTab}
+          selected={current}
+          onSelect={(next) => next !== current && mayLeave() && setTab(next)}
         >
-          {tab === "roles" && <RolesTab data={data} refresh={refresh} />}
-          {tab === "people" && <PeopleTab data={data} refresh={refresh} />}
-          {tab === "checker" && <CheckerTab data={data} />}
-          {tab === "activity" && <ActivityTab data={data} />}
+          {current === "roles" && <RolesTab data={data} refresh={refresh} />}
+          {current === "people" && <PeopleTab data={data} refresh={refresh} />}
+          {current === "checker" && <CheckerTab data={data} />}
+          {current === "activity" && <ActivityTab data={data} />}
         </SectionTabs>
       )}
     </section>
@@ -162,6 +170,8 @@ function RolesTab({
     data.roles[0]?.id ?? null,
   );
   const [message, setMessage] = useState("");
+  const choose = (next: number | "new") =>
+    next !== selected && mayLeave() && setSelected(next);
   const role =
     typeof selected === "number"
       ? data.roles.find((r) => r.id === selected)
@@ -184,7 +194,7 @@ function RolesTab({
         direction,
         reason: `Moved ${target.name} ${direction} in the role order`,
       });
-      await refresh();
+      await reread(refresh);
       setMessage(`${target.name} moved ${direction}.`);
     } catch (e) {
       setMessage(errorText(e));
@@ -202,7 +212,7 @@ function RolesTab({
               className="icon-button"
               aria-label="Create role"
               title="Create role"
-              onClick={() => setSelected("new")}
+              onClick={() => choose("new")}
             >
               <Plus size={18} />
             </button>
@@ -217,7 +227,7 @@ function RolesTab({
                   "roles-list-item" + (selected === r.id ? " selected" : "")
                 }
                 aria-current={selected === r.id ? "true" : undefined}
-                onClick={() => setSelected(r.id)}
+                onClick={() => choose(r.id)}
               >
                 <ShieldCheck size={16} aria-hidden />
                 <span className="roles-list-name">{r.name}</span>
@@ -241,7 +251,7 @@ function RolesTab({
                     type="button"
                     className="icon-button"
                     aria-label={`Move ${r.name} down`}
-                    disabled={index === data.roles.length - 1}
+                    disabled={!data.roles[index + 1]?.can_edit}
                     onClick={() => void move(r, "down")}
                   >
                     <ArrowDown size={14} />
@@ -311,11 +321,13 @@ function RoleEditor({
 }) {
   const [draft, setDraft] = useState(initial);
   // Saved changes come back as new props: adopt them without remounting the editor.
-  const initialKey = JSON.stringify(initial);
-  const [seenInitial, setSeenInitial] = useState(initialKey);
-  if (seenInitial !== initialKey) {
-    setSeenInitial(initialKey);
-    setDraft(initial);
+  const [seen, setSeen] = useState(initial);
+  if (!sameDraft(seen, initial)) {
+    const { rank } = initial;
+    // Moving a role changes only its place, so what is typed stays.
+    const moved = sameDraft({ ...seen, rank }, initial);
+    setSeen(initial);
+    setDraft(moved ? { ...draft, rank } : initial);
   }
   const [section, setSection] = useState<"display" | "permissions" | "members">(
     "display",
@@ -329,6 +341,7 @@ function RoleEditor({
   const [deleting, setDeleting] = useState(false);
   const editable = role ? role.can_edit : data.can_manage;
   const dirty = !sameDraft(draft, initial);
+  useGuard(editable && dirty);
   const capabilityKey = draft.capabilities.join();
   const savedCapabilities = initial.capabilities.join();
 
@@ -352,7 +365,7 @@ function RoleEditor({
     setBusy(true);
     try {
       const result = await api("roles", z.object({ id: z.number() }), {
-        ...(draft.id ? { id: draft.id } : {}),
+        ...(role ? { id: role.id, version: role.version } : {}),
         name: draft.name,
         description: draft.description,
         rank: draft.rank,
@@ -361,10 +374,12 @@ function RoleEditor({
         reason,
       });
       setReason("");
-      await refresh();
+      await reread(refresh);
       onSaved(result.id);
       setMessage("Role saved.");
     } catch (e) {
+      // When somebody else changed the role, this shows their version.
+      if (role) await refresh().catch(() => {});
       setMessage(errorText(e));
     } finally {
       setBusy(false);
@@ -546,7 +561,7 @@ function RoleEditor({
           onConfirm={async (why) => {
             await api(`roles/${role.id}/delete`, okSchema, { reason: why });
             setDeleting(false);
-            await refresh();
+            await reread(refresh);
             onDeleted();
           }}
         />
@@ -802,6 +817,7 @@ function AssignDialog({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
   const assignable = data.roles.filter((r) => r.can_assign);
+  const people = data.users.filter((u) => u.can_assign);
   const zone = zoneName(data.time_zone);
   return (
     <Dialog heading="assign-role-heading" onDismiss={onClose}>
@@ -821,7 +837,7 @@ function AssignDialog({
               ends: ends || null,
               reason,
             });
-            await refresh();
+            await reread(refresh);
             onClose();
           } catch (err) {
             const fields = err instanceof ApiError ? err.fields : {};
@@ -835,7 +851,7 @@ function AssignDialog({
         <Picker
           label="Person"
           nodes={groupedOptions(
-            data.users.map((u) => ({
+            people.map((u) => ({
               id: u.id,
               label: `${u.name} (${u.username})`,
             })),
@@ -999,7 +1015,6 @@ function AssignmentTable({
   hideRole?: boolean;
 }) {
   const [removing, setRemoving] = useState<Assignment | null>(null);
-  const people = new Map(data.users.map((u) => [u.id, u]));
   const roles = new Map(data.roles.map((r) => [r.id, r]));
   return (
     <div
@@ -1023,15 +1038,15 @@ function AssignmentTable({
         </thead>
         <tbody>
           {rows.map((a) => {
-            const person = people.get(a.user_id);
             const current = a.status === "active" || a.status === "scheduled";
             return (
               <tr key={a.id}>
                 <td>
-                  {person ? person.name : "Former account"}
-                  {person && (
-                    <div className="muted small">{person.username}</div>
-                  )}
+                  {a.person}
+                  <div className="muted small">
+                    {a.username}
+                    {!a.active && " · Deactivated"}
+                  </div>
                 </td>
                 {!hideRole && <td data-label="Role">{a.role}</td>}
                 <td data-label="Scope and dates">
@@ -1052,15 +1067,17 @@ function AssignmentTable({
                   <div className="muted small">{a.reason}</div>
                 </td>
                 <td>
-                  {current && roles.get(a.role_id)?.can_assign && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => setRemoving(a)}
-                    >
-                      Remove
-                    </button>
-                  )}
+                  {current &&
+                    a.can_remove &&
+                    roles.get(a.role_id)?.can_assign && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => setRemoving(a)}
+                      >
+                        Remove
+                      </button>
+                    )}
                 </td>
               </tr>
             );
@@ -1069,7 +1086,7 @@ function AssignmentTable({
       </table>
       {removing && (
         <ReasonDialog
-          heading={`Remove ${removing.role} from ${people.get(removing.user_id)?.name ?? "this person"}?`}
+          heading={`Remove ${removing.role} from ${removing.person}?`}
           body="Their permissions from this assignment stop immediately. The assignment stays in their history."
           action="Remove role"
           onCancel={() => setRemoving(null)}
@@ -1079,7 +1096,7 @@ function AssignmentTable({
               reason,
             });
             setRemoving(null);
-            await refresh();
+            await reread(refresh);
           }}
         />
       )}
@@ -1097,14 +1114,12 @@ function PeopleTab({
   const [query, setQuery] = useState("");
   const [show, setShow] = useState<"current" | "all">("current");
   const [adding, setAdding] = useState(false);
-  const people = new Map(data.users.map((u) => [u.id, u]));
   const search = query.trim().toLowerCase();
   const rows = data.assignments.filter((a) => {
     if (show === "current" && a.status !== "active" && a.status !== "scheduled")
       return false;
     if (!search) return true;
-    const person = people.get(a.user_id);
-    return `${person?.name ?? ""} ${person?.username ?? ""} ${a.role} ${a.scope}`
+    return `${a.person} ${a.username} ${a.role} ${a.scope}`
       .toLowerCase()
       .includes(search);
   });
@@ -1157,6 +1172,17 @@ function PeopleTab({
   );
 }
 
+/** “Any type” stands for every type, so the types are not named again beside it. */
+const shortest = (keys: string[]) =>
+  keys.filter((key) => {
+    const [group, , action] = key.split(".");
+    return !(
+      group === "content" &&
+      action &&
+      keys.includes(`content.${action}`)
+    );
+  });
+
 function CheckerTab({ data }: { data: RolesData }) {
   const { label, byKey } = useCatalogue(data.catalogue);
   const [user, setUser] = useState(0);
@@ -1187,6 +1213,16 @@ function CheckerTab({ data }: { data: RolesData }) {
     if (!result || !focus) return null;
     if (result.bypass)
       return `Allowed: ${result.owner ? "the portal owner" : "Administrator"} has every permission.`;
+    // “Any type” is only held whole. With some types missing, name the ones that are left.
+    const types = /^content\.\w+$/.test(focus)
+      ? result.permissions.filter(
+          (key) =>
+            key.startsWith("content.") &&
+            key.endsWith(focus.replace("content", "")),
+        )
+      : [];
+    if (types.length && !result.permissions.includes(focus))
+      return `Only for some types. Allowed: ${types.map(label).join(", ")}.`;
     let reason = "";
     for (const stage of result.stages) {
       if (stage.stage === "base")
@@ -1287,10 +1323,10 @@ function CheckerTab({ data }: { data: RolesData }) {
                       {stage.allows?.length || stage.denies?.length ? (
                         <>
                           {stage.denies?.length
-                            ? `Denies ${stage.denies.map(label).join(", ")}. `
+                            ? `Denies ${shortest(stage.denies).map(label).join(", ")}. `
                             : ""}
                           {stage.allows?.length
-                            ? `Allows ${stage.allows.map(label).join(", ")}.`
+                            ? `Allows ${shortest(stage.allows).map(label).join(", ")}.`
                             : ""}
                         </>
                       ) : (
@@ -1322,9 +1358,9 @@ function CheckerTab({ data }: { data: RolesData }) {
               ? `This area follows the ${result.section} category's overrides.`
               : "This area has its own overrides."}
           </p>
-          <h4>Final permissions · {result.permissions.length}</h4>
+          <h4>Final permissions · {shortest(result.permissions).length}</h4>
           <div className="capability-list">
-            {result.permissions.map((key) => (
+            {shortest(result.permissions).map((key) => (
               <span key={key} title={byKey.get(key)?.description}>
                 {label(key)}
               </span>
@@ -1353,13 +1389,20 @@ const ACTION_LABELS: Record<string, string> = {
   "account.password.change": "Changed their password",
   "account.password.reset": "Reset their password",
   "academic.batch.areas": "Enabled publishing for a batch",
+  "academic.batch.labs": "Changed the lab groups of a batch",
   "academic.batch.create": "Added a batch",
   "academic.batch.update": "Changed a batch",
+  "academic.holiday.create": "Added a holiday",
+  "academic.holiday.change": "Changed a holiday",
+  "academic.holiday.remove": "Removed a holiday",
   "academic.offering.create": "Added a subject offering",
   "academic.period.create": "Added an academic period",
+  "academic.period.change": "Changed an academic period",
   "academic.subject.create": "Added a subject",
   "academic.year.create": "Added a study year",
   "announcement.topic.create": "Added a category",
+  "announcement.topic.change": "Changed a category",
+  "announcement.topic.delete": "Deleted a category",
   "announcement.topic.usage": "Changed where a category is used",
   "document.upload": "Uploaded a sheet",
   "document.type": "Started a timetable by hand",
@@ -1369,6 +1412,7 @@ const ACTION_LABELS: Record<string, string> = {
   "document.include": "Included a row again",
   "document.remove": "Removed a row",
   "document.resolve": "Settled a check",
+  "document.map": "Matched a name in a sheet",
   "document.publish": "Published a sheet",
   "document.discard": "Discarded a sheet",
   "document.withdraw": "Took down a sheet",
@@ -1393,10 +1437,16 @@ const ACTION_LABELS: Record<string, string> = {
   "poll.change": "Changed a poll",
   "poll.close": "Closed a poll early",
   "post.remind": "Sent reminders for a post",
+  "post.take_down": "Took down a post",
+  "post.put_back": "Put a post back",
   "recipient.exempt": "Excused a student from a post",
   "recipient.restore": "Stopped excusing a student from a post",
   "report.export": "Downloaded a report",
   "revision.create": "Saved a draft",
+  "revision.edit": "Changed a draft",
+  "revision.delete": "Deleted a draft",
+  "revision.file.add": "Added a file to a draft",
+  "revision.file.remove": "Removed a file from a draft",
   "revision.review": "Sent a draft for review",
   "revision.approve": "Approved a draft",
   "revision.publish": "Published an update",
@@ -1410,6 +1460,7 @@ const ACTION_LABELS: Record<string, string> = {
   "roster.year.confirm": "Confirmed a new year",
   "roster.year.discard": "Discarded a new year",
   "student.create": "Added a student",
+  "student.edit": "Corrected a student's details",
   "student.recovery.issued": "Sent a sign-in recovery link",
   "student.recovery.completed": "Recovered a student's sign-in",
   "student.recovery.cancelled": "Cancelled a sign-in recovery",
@@ -1450,16 +1501,19 @@ function ActivityTab({ data }: { data: RolesData }) {
   if (!log) return <p className="muted">Loading activity…</p>;
   const { rows, more } = log;
 
-  function summary(details: Record<string, unknown>) {
+  function summary(details: Record<string, unknown>, about: string) {
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const before = details.before as { capabilities?: string[] } | null;
     const after = details.after as { capabilities?: string[] } | null;
     const parts = [
+      about,
       text(details.role),
-      text(details.person) && `for ${text(details.person)}`,
+      !about && text(details.person) && `for ${text(details.person)}`,
       text(details.scope) && `in ${text(details.scope)}`,
       text(details.area) && `in ${text(details.area)}`,
       text(details.applies_to) && `for ${text(details.applies_to)}`,
+      details.active === true && "turned on",
+      details.active === false && "turned off",
     ].filter(Boolean);
     if (after?.capabilities) {
       const old = new Set(before?.capabilities ?? []);
@@ -1499,7 +1553,9 @@ function ActivityTab({ data }: { data: RolesData }) {
                     {ACTION_LABELS[row.action] ??
                       capital(row.action.replaceAll(".", " "))}
                   </div>
-                  <div className="muted small">{summary(row.details)}</div>
+                  <div className="muted small">
+                    {summary(row.details, row.about)}
+                  </div>
                 </td>
                 <td data-label="Reason" className="small">
                   {row.reason}

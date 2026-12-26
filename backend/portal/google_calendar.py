@@ -25,7 +25,7 @@ from django.db.models import Max, Q
 from django.utils import timezone
 
 from . import documents
-from .models import CalendarEvent, CalendarShare, LabGroup, Membership, Seat, TimetableCoverage
+from .models import Batch, CalendarEvent, CalendarShare, LabGroup, Membership, Seat, TimetableCoverage
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ def status():
             "events": events,
             "calendars": {},
             "failures": [],
+            "without_groups": [],
         }
     return {
         "configured": True,
@@ -80,15 +81,35 @@ def status():
             set(CalendarEvent.objects.filter(status="failed").values_list("error", flat=True)[:50])
             | set(CalendarShare.objects.filter(status="failed").values_list("error", flat=True)[:50])
         )[:10],
+        "without_groups": _without_groups(),
     }
+
+
+def _without_groups():
+    """Batches with classes ahead but no lab group, so nobody there gets them in a calendar."""
+    found = (
+        Batch.objects.open()
+        .filter(
+            pk__in=TimetableCoverage.objects.filter(
+                document__status="published", ends__gte=documents.today()
+            ).values("batch")
+        )
+        .exclude(pk__in=LabGroup.objects.open().values("batch"))
+    )
+    return [documents.batch_name(b) for b in found.select_related("year", "period").order_by("name")]
 
 
 # Queueing -------------------------------------------------------------------------------------
 
 
+def _nothing_to_do():
+    """While sync is off nothing is added, but what no longer counts is still marked for removal."""
+    return not configured() and not CalendarEvent.objects.filter(deleted=False).exists()
+
+
 def queue_document(document):
-    """Queue calendar changes after a document is published, or a timetable is taken down."""
-    if not configured():
+    """Queue calendar changes after a document is published or taken down."""
+    if _nothing_to_do():
         return 0
     if document.kind == "timetable":
         return _queue_classes(document)
@@ -97,11 +118,45 @@ def queue_document(document):
     queued = 0
     if document.replaces_id:
         queued += _remove(CalendarEvent.objects.filter(seat__document_id=document.replaces_id, deleted=False))
+    if not configured():
+        return queued
     events = CalendarEvent.objects.bulk_create(
         CalendarEvent(owner=seat.student.user, calendar="primary", seat=seat)
         for seat in Seat.objects.filter(document=document).select_related("student__user")
     )
     return queued + len(events)
+
+
+def _upcoming(user):
+    return CalendarEvent.objects.filter(owner=user, seat__ends__gt=timezone.now(), deleted=False)
+
+
+def address_changed(user, before):
+    """Move somebody's coming exams from the Google account of their old address to the new one."""
+    if before.casefold() == user.email.casefold():
+        return
+    events = list(_upcoming(user).select_for_update(of=("self",)))
+    # One that is being written right now may still reach the old account.
+    moved = [e for e in events if e.address or e.status == "running"]
+    for event in moved:
+        event.address = event.address or before
+    CalendarEvent.objects.bulk_update(moved, ["address"])
+    _remove(CalendarEvent.objects.filter(pk__in=[e.pk for e in moved]))
+    CalendarEvent.objects.bulk_create(
+        CalendarEvent(owner=user, calendar="primary", seat_id=event.seat_id) for event in moved
+    )
+    _again(user)
+
+
+def came_back(user):
+    """Write the exams that were left out while this account was off."""
+    _again(user)
+
+
+def _again(user):
+    _upcoming(user).filter(status__in=["skipped", "failed"]).update(
+        status="queued", attempts=0, next_attempt=timezone.now(), error=""
+    )
 
 
 def _remove(events):
@@ -115,7 +170,7 @@ def _queue_classes(document):
 
 def queue_holiday(*dates):
     """Queue calendar changes after a holiday is added, moved or removed. Takes (first, last) pairs."""
-    if not configured():
+    if _nothing_to_do():
         return 0
     first, last = min(d for d, _ in dates), max(d for _, d in dates)
     return _queue_dates(list(documents.Shown(first, last).by_batch), first, last)
@@ -153,6 +208,8 @@ def _queue_dates(batches, first, last):
             event.session = current[1]
             moved.append(event)
     CalendarEvent.objects.bulk_update(moved, ["session"], batch_size=1000)
+    if not configured():
+        return _remove(CalendarEvent.objects.filter(pk__in=stale))
     groups = {pk for pk, _ in wanted.values()}
     CalendarShare.objects.filter(lab_group__in=groups, status="synced").update(
         status="queued", attempts=0, next_attempt=timezone.now()
@@ -181,9 +238,10 @@ def queue_members():
     current, due, now = members(), [], timezone.now()
     for share in CalendarShare.objects.filter(status__in=["synced", "failed"]).exclude(calendar_id=""):
         wanted, has = current.get(share.lab_group_id, set()), set(share.shared_with)
+        leaving = (has | set(share.asked)) - wanted
         # The time in a failed job is when its last try would have been over.
         fresh = share.status == "synced" or share.next_attempt < now - AGAIN
-        if wanted != has and (fresh or (has - wanted and share.attempts < MAX_ATTEMPTS)):
+        if (wanted != has or leaving) and (fresh or (leaving and share.attempts < MAX_ATTEMPTS)):
             share.attempts = 0 if fresh else share.attempts
             share.status, share.next_attempt = "queued", now
             due.append(share)
@@ -340,12 +398,28 @@ def in_domain(email):
     return bool(email) and email.lower().endswith("@" + settings.GOOGLE_CALENDAR_DOMAIN.lower())
 
 
+ACCOUNT_OFF = "The student's account is deactivated."
+
+
 def sync_event(event):
     if event.seat_id:
-        subject, calendar = event.owner.email, "primary"
-        if not in_domain(subject):
-            event.status, event.error = "skipped", "The student's account is outside the Workspace domain."
+        if event.deleted and not event.address and not event.google_id:
+            event.status = "synced"  # it was never written
             return
+        subject, calendar = event.address or event.owner.email, "primary"
+        if not event.address:
+            if not event.owner.is_active:
+                event.status, event.error = "skipped", ACCOUNT_OFF
+                return
+            if not in_domain(subject):
+                event.status, event.error = (
+                    "skipped",
+                    "The student's account is outside the Workspace domain.",
+                )
+                return
+            # Kept before Google is asked: the event is found there again even if the address changes.
+            event.address = subject
+            event.save(update_fields=["address"])
     else:
         subject = settings.GOOGLE_CALENDAR_OWNER
         calendar = (
@@ -362,6 +436,10 @@ def sync_event(event):
         )
         items = found.get("items") or []
         event.google_id = items[0]["id"] if items else ""
+        if event.seat_id and not (event.google_id or event.deleted or event.owner.is_active):
+            # Turned off since an earlier try, which wrote nothing.
+            event.status, event.error = "skipped", ACCOUNT_OFF
+            return
     if event.deleted:
         if event.google_id:
             try:
@@ -407,29 +485,35 @@ def members(**only):
 def sync_share(share):
     owner, group = settings.GOOGLE_CALENDAR_OWNER, share.lab_group
     name = f"Classes · {group.batch.name} · {group.name}"
-    fresh = not share.calendar_id
-    if fresh:
-        made = call(
-            "POST",
-            f"{API}/calendars",
-            owner,
-            json={
-                "summary": name,
-                "description": "Weekly classes from the academic portal. Read-only.",
-                "timeZone": settings.ACADEMIC_TIME_ZONE,
-            },
-        )
-        share.calendar_id = made["id"]
+    fresh = False
+    if not share.calendar_id:
+        share.calendar_id = _made_before(share)
+        if not share.calendar_id:
+            made = call(
+                "POST",
+                f"{API}/calendars",
+                owner,
+                json={
+                    "summary": name,
+                    "description": f"Weekly classes from the academic portal. Read-only. Portal id: {share.key}",
+                    "timeZone": settings.ACADEMIC_TIME_ZONE,
+                },
+            )
+            share.calendar_id, fresh = made["id"], True
         share.save(update_fields=["calendar_id"])
     calendar = quote(share.calendar_id, safe="")
     wanted = members(lab_group=share.lab_group_id).get(share.lab_group_id, set())
     # Whoever left goes first: a problem with a new member must not keep the calendar open to them.
-    for email in sorted(set(share.shared_with) - wanted):
+    for email in sorted({*share.shared_with, *share.asked} - wanted):
         _stop_sharing(share.calendar_id, email)
         share.shared_with = sorted(set(share.shared_with) - {email})
-        share.save(update_fields=["shared_with"])
+        share.asked = sorted(set(share.asked) - {email})
+        share.save(update_fields=["shared_with", "asked"])
     refused = 0
     for email in sorted(wanted - set(share.shared_with)):
+        # Kept before Google is asked, so that access given without an answer is taken back later.
+        share.asked = sorted({*share.asked, email})
+        share.save(update_fields=["asked"])
         try:
             _share_with(share.calendar_id, email)
         except ProviderError as error:
@@ -437,9 +521,10 @@ def sync_share(share):
             if error.retryable or error.status not in {400, 403, 404}:
                 raise
             refused += 1
-            continue
-        share.shared_with = sorted(set(share.shared_with) | {email})
-        share.save(update_fields=["shared_with"])
+        else:
+            share.shared_with = sorted({*share.shared_with, email})
+        share.asked = sorted(set(share.asked) - {email})
+        share.save(update_fields=["shared_with", "asked"])
     if not fresh:
         call("PATCH", f"{API}/calendars/{calendar}", owner, json={"summary": name})
     if refused:
@@ -448,6 +533,19 @@ def sync_share(share):
             f"{name}: Google refused the address of {students}. The others have the calendar."
         )
     share.status = "synced"
+
+
+def _made_before(share):
+    """The calendar of this lab group if Google made it but the answer was lost."""
+    params = {"minAccessRole": "owner", "maxResults": 250}
+    while True:
+        found = call("GET", f"{API}/users/me/calendarList", settings.GOOGLE_CALENDAR_OWNER, params=params)
+        for item in found.get("items") or []:
+            if str(share.key) in item.get("description", ""):
+                return item["id"]
+        if not found.get("nextPageToken"):
+            return ""
+        params = {**params, "pageToken": found["nextPageToken"]}
 
 
 def _share_with(calendar_id, email):
@@ -466,7 +564,12 @@ def _share_with(calendar_id, email):
         if error.status == 409:  # already in the list
             return
         if not error.retryable:
-            _stop_sharing(calendar_id, email)
+            try:
+                _stop_sharing(calendar_id, email)
+            except ProviderError:
+                raise ProviderError(
+                    "Google did not take back access to a calendar.", retryable=True
+                ) from None
         raise
 
 

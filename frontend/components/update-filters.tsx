@@ -4,6 +4,7 @@ import { ArrowDownUp, Search, SlidersHorizontal } from "lucide-react";
 import type { Post } from "../lib/api";
 import type { ReadingNode } from "../lib/audiences";
 import { collegeDate } from "../lib/documents";
+import { postedAt } from "../lib/post-text";
 import {
   updatePortalLocation,
   updatePortalParams,
@@ -52,9 +53,7 @@ function readFilters(params: URLSearchParams, kind: string) {
 }
 
 function updateDate(post: Listed, kind: string) {
-  return listsByDay(kind)
-    ? (post.published_at ?? post.effective_at)
-    : post.effective_at;
+  return listsByDay(kind) ? postedAt(post) : post.effective_at;
 }
 
 /** For each audience, the audiences whose posts concern it: itself, what contains it, what is inside. */
@@ -255,6 +254,8 @@ export function UpdateFilters({
         ref={trigger}
         popoverTarget={id}
         aria-expanded={open}
+        // On a phone the word is hidden.
+        aria-label={count > 0 ? `Filters (${count})` : "Filters"}
       >
         <SlidersHorizontal size={16} aria-hidden="true" />
         <span className="filters-label">Filters</span>

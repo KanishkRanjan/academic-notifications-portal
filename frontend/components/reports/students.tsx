@@ -29,7 +29,12 @@ import {
 } from "./shared";
 import { usePage } from "../interaction";
 
-export function Students({ canExport }: { canExport: boolean }) {
+export function Students({
+  canExport,
+}: {
+  /** Whether this person may download reports about this type of post, or about any without one. */
+  canExport: (kind: string | null) => boolean;
+}) {
   const { params } = usePortalLocation();
   const student = routeId(params, "student");
   return student ? (
@@ -47,7 +52,12 @@ const LISTS = [
 ] as const;
 type List = (typeof LISTS)[number]["id"];
 
-function StudentList({ canExport }: { canExport: boolean }) {
+function StudentList({
+  canExport,
+}: {
+  canExport: (kind: string | null) => boolean;
+}) {
+  const { params } = usePortalLocation();
   const filters = useFilters();
   const report = useReport("reports/students" + filters, studentsSchema);
   const [term, setTerm] = useState("");
@@ -82,7 +92,7 @@ function StudentList({ canExport }: { canExport: boolean }) {
               placeholder="Name or roll number"
             />
           </label>
-          {canExport && all.length > 0 && (
+          {canExport(params.get("kind")) && all.length > 0 && (
             <a className="button" href={"/api/export/students" + filters}>
               Download all
             </a>
@@ -192,7 +202,14 @@ function PostLines({ posts }: { posts: StudentPost[] }) {
   );
 }
 
-function Student({ id }: { id: number }) {
+export function Student({
+  id,
+  onlyForms = false,
+}: {
+  id: number;
+  /** For staff who see forms and polls, but no reports of posts and no list of students. */
+  onlyForms?: boolean;
+}) {
   const report = useReport(`reports/students/${id}`, studentReportSchema);
   const data = report.data;
   const missing = data?.posts.filter((p) => p.groups.includes("missing")) ?? [];
@@ -204,7 +221,7 @@ function Student({ id }: { id: number }) {
           <>
             <DetailHeading
               title={data.name}
-              back="All students"
+              back={onlyForms ? "Forms & polls" : "All students"}
               close={() => updatePortalParams({ student: null })}
             >
               <p className="muted">
@@ -214,26 +231,32 @@ function Student({ id }: { id: number }) {
                   : "Has never signed in"}
               </p>
             </DetailHeading>
-            <dl className="report-stats">
-              <Stat
-                label="Opened while signed in"
-                value={data.posts.filter((p) => p.opened_at).length}
-                hint={`of ${plural(data.posts.length, "post")}`}
-              />
-              <Stat
-                label="Something still to do"
-                value={missing.filter((p) => p.asks).length}
-              />
-              <Stat
-                label="Overdue"
-                value={missing.filter((p) => p.groups.includes("late")).length}
-              />
-            </dl>
-            <h3>Missing now</h3>
-            {missing.length ? (
-              <PostLines posts={missing} />
-            ) : (
-              <p className="empty">Nothing missing.</p>
+            {!onlyForms && (
+              <>
+                <dl className="report-stats">
+                  <Stat
+                    label="Opened while signed in"
+                    value={data.posts.filter((p) => p.opened_at).length}
+                    hint={`of ${plural(data.posts.length, "post")} since they joined`}
+                  />
+                  <Stat
+                    label="Something still to do"
+                    value={missing.filter((p) => p.asks).length}
+                  />
+                  <Stat
+                    label="Overdue"
+                    value={
+                      missing.filter((p) => p.groups.includes("late")).length
+                    }
+                  />
+                </dl>
+                <h3>Missing now</h3>
+                {missing.length ? (
+                  <PostLines posts={missing} />
+                ) : (
+                  <p className="empty">Nothing missing.</p>
+                )}
+              </>
             )}
             {data.forms.length > 0 && (
               <>
@@ -280,7 +303,9 @@ function Student({ id }: { id: number }) {
             )}
             <p className="fine-print">
               Only posts, forms and polls you have permission to report on are
-              listed.
+              listed, from every academic year.
+              {!onlyForms &&
+                " The list of students counts only the time that is chosen there."}
             </p>
           </>
         )}

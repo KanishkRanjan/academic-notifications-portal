@@ -18,7 +18,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 from portal import files, forms, publishing, upload_scanning, upload_storage
-from botocore.exceptions import ClientError, MissingDependencyException
+from botocore.exceptions import ClientError, MissingDependencyException, ReadTimeoutError
 from s3_test_support import mock_upload_bucket
 from portal.models import FormVersion, Upload, Revision
 
@@ -339,6 +339,67 @@ class UploadScanningTests(TestCase):
                 self.assertIsNone(logs.records[0].exc_info)
                 for private in ["private", "portal-test-uploads", upload.filename]:
                     self.assertNotIn(private, line)
+
+    def test_a_lost_answer_of_the_storage_leaves_no_file_behind(self):
+        """The file arrives and the storage's answer does not, once or every time."""
+        endpoint = upload_storage.client("us-east-1")._endpoint
+        answer = endpoint._do_get_response
+        for lost, stored in ((1, 1), (3, 0)):
+            tries = []
+
+            def ask(request, model, context):
+                result = answer(request, model, context)
+                if model.name == "PutObject":
+                    tries.append(result)
+                    if len(tries) <= lost:
+                        return None, ReadTimeoutError(endpoint_url="https://example.invalid")
+                return result
+
+            with self.subTest(lost=lost), patch.object(endpoint, "_do_get_response", ask):
+                if stored:
+                    self.assertEqual(files.verified_bytes(self.pdf()), b"%PDF-1.4\nSynthetic response")
+                else:
+                    with self.assertRaisesMessage(ValidationError, "File storage is unavailable"):
+                        self.pdf()
+                self.assertGreater(len(tries), 1)
+            self.assertEqual(Upload.objects.count(), stored)
+            self.assertEqual(self.s3.list_objects_v2(Bucket="portal-test-uploads")["KeyCount"], stored)
+            for upload in Upload.objects.all():
+                files.forget(upload)
+
+    def test_a_file_deleted_during_its_scan_does_not_stop_the_worker(self):
+        upload = self.pdf()
+        read = files.verified_bytes
+
+        def read_and_forget(one):
+            raw = read(one)
+            files.forget(Upload.objects.get(pk=one.pk))
+            return raw
+
+        with (
+            override_settings(UPLOAD_SCAN_COMMAND=self.scanner("raise SystemExit(0)")),
+            patch("portal.files.verified_bytes", read_and_forget),
+        ):
+            self.assertTrue(upload_scanning.process_one())
+        self.assertFalse(Upload.objects.filter(pk=upload.pk).exists())
+
+    def test_a_long_name_keeps_its_ending_and_an_unknown_archive_is_refused(self):
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr("word/document.xml", "<document/>")
+        raw = bytearray(raw.getvalue())
+
+        def add(name):
+            return files.store(
+                self.student, SimpleUploadedFile(name, bytes(raw)), form_version=self.version
+            ).filename
+
+        self.assertEqual(add("a" * 160 + ".DOCX"), "a" * 145 + ".DOCX")
+        self.assertEqual(add("a" * 145 + ".docx"), "a" * 145 + ".docx")
+        raw[raw.find(b"PK\x01\x02") + 6] = 99  # the version of zip that is needed to read it
+        with self.assertRaisesMessage(ValidationError, "Invalid Office document."):
+            add("new.docx")
 
     def test_write_failure_rolls_back_record_and_rejects_oversized_or_macro_documents(self):
         with override_settings(UPLOAD_S3_BUCKET=""):

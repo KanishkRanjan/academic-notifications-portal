@@ -13,11 +13,12 @@ import { ArrowLeft, ChevronRight, Clock, Copy, Plus } from "lucide-react";
 import { api, capital, okSchema, type Session } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
+  changedFields,
   clockLabel,
   collegeDate,
   collegeToday,
+  collegeMoment,
   dateTimeInput,
-  typedMoment,
   ZONE,
 } from "../lib/documents";
 import {
@@ -37,6 +38,7 @@ import {
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
+import { reread, useMissed, wasRead } from "../lib/reread";
 import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
@@ -99,13 +101,13 @@ const looksAfter = (meeting: Meeting) =>
   !!meeting.change ||
   !!meeting.error ||
   meeting.jobs.length > 0;
+/** Whether there is no link yet. Staff who only read attendance cannot join one that is there. */
+const lacksLink = (meeting: Meeting) => meeting.status in MEETING_STATUS;
 /** Why nobody can join yet. Only the people who look after the meeting can do something about it. */
 function LinkState({ meeting }: { meeting: Meeting }) {
-  if (meeting.joinable) return null;
+  if (!lacksLink(meeting)) return null;
   return looksAfter(meeting) ? (
-    <span className="meeting-trouble">
-      {MEETING_STATUS[meeting.status] ?? capital(meeting.status)}
-    </span>
+    <span className="meeting-trouble">{MEETING_STATUS[meeting.status]}</span>
   ) : (
     <span>The link comes later</span>
   );
@@ -122,6 +124,9 @@ export type Listed = Meeting & { calls: Meeting[] };
 /** When a call is over: after its length, or an hour for a meeting without one. */
 const endOf = (meeting: Meeting) =>
   at(meeting) + (meeting.minutes ?? 60) * MINUTE;
+/** Whether it took place already, as Django counts it: one without a length has no end to tell by. */
+const hasEnded = (meeting: Meeting, now: number) =>
+  isOver(meeting, now) || (!!meeting.minutes && endOf(meeting) <= now);
 const goingOn = (meeting: Meeting, now: number) =>
   !meeting.cancelled && at(meeting) <= now && now < endOf(meeting);
 
@@ -203,11 +208,12 @@ const clock = (meeting: Meeting) =>
     ? ` to ${clockLabel(new Date(endOf(meeting)).toISOString())}`
     : "");
 
+/** "Fri, 25 Dec". */
+const day = (meeting: Meeting) =>
+  `${part(meeting.starts, { weekday: "short" })}, ${part(meeting.starts, { day: "numeric", month: "short" })}`;
 /** "17:30" today, or "Fri, 25 Dec, 15:30". */
 const when = (meeting: Meeting) =>
-  isToday(meeting)
-    ? clock(meeting)
-    : `${part(meeting.starts, { weekday: "short" })}, ${part(meeting.starts, { day: "numeric", month: "short" })}, ${clock(meeting)}`;
+  isToday(meeting) ? clock(meeting) : `${day(meeting)}, ${clock(meeting)}`;
 
 /** Who it is for, or how many calls there are. */
 const forWhom = ({ calls, audience }: Listed) =>
@@ -272,7 +278,7 @@ function MeetingRow({ meeting }: { meeting: Listed }) {
         </a>
         <p>{forWhom(meeting)}</p>
         {at(meeting) > Date.now() &&
-          !meeting.joinable &&
+          lacksLink(meeting) &&
           !meeting.cancelled && (
             <p>
               <LinkState meeting={meeting} />
@@ -544,7 +550,7 @@ function MeetingAccount({
                 account: current.id,
                 capacity,
               });
-              await reload();
+              await reread(reload);
               return `One call now takes ${capacity} people.`;
             });
           }}
@@ -619,7 +625,7 @@ function MeetingAccount({
           close={() => setRemoving(null)}
           save={async () => {
             await api("google/disconnect", okSchema, { account: removing.id });
-            await reload();
+            await reread(reload);
           }}
         >
           <p className="muted">
@@ -688,7 +694,7 @@ function Attendance({ conference }: { conference: Conference }) {
                     <td>{r.display_name}</td>
                     <td data-label="Identity">
                       {r.user_id
-                        ? `${r.portal_name} · verified${r.in_audience ? " · audience" : " · outside audience"}`
+                        ? `${[r.portal_name, r.registration].filter(Boolean).join(", ")} · verified${r.in_audience ? " · audience" : " · outside audience"}`
                         : "Unmatched participant"}
                     </td>
                     <td data-label="Connected for">
@@ -706,7 +712,9 @@ function Attendance({ conference }: { conference: Conference }) {
             identity.
           </p>
           {report.without_matched_session.map((u) => (
-            <p key={u.user_id}>{u.name}</p>
+            <p key={u.user_id}>
+              {[u.name, u.registration].filter(Boolean).join(", ")}
+            </p>
           ))}
           {!report.without_matched_session.length && (
             <p>Every audience account has a matched session.</p>
@@ -741,12 +749,20 @@ function StaffTools({
         kind,
         ...more,
       });
-      await reload();
+      await reread(reload);
     });
   const calls = [...meeting.conferences].sort(
     (a, b) => Date.parse(b.starts ?? "") - Date.parse(a.starts ?? ""),
   );
   const { guests, change, entry } = meeting;
+  const inviting = meeting.jobs.some(
+    ({ kind, status }) =>
+      kind === "guests" && ["queued", "running"].includes(status),
+  );
+  const stopped = meeting.jobs.find(
+    ({ kind, status }) => kind === "guests" && status === "failed",
+  );
+  const asks = entry && (entry.state !== "set" || guests);
   // With several calls on the page, say which one this is about.
   const ofCall = meeting.group && ` of the ${clockLabel(meeting.starts)} call`;
   const again = (kind: "create" | "entry" | "guests") =>
@@ -763,12 +779,14 @@ function StaffTools({
     );
   return (
     <>
-      {!meeting.cancelled && (
+      {!meeting.cancelled && (meeting.link || lacksLink(meeting) || asks) && (
         <section>
-          <h2>Link{ofCall}</h2>
-          {meeting.link ? (
-            <CopyLink link={meeting.link} />
-          ) : (
+          <h2>
+            {meeting.link || lacksLink(meeting) ? "Link" : "Who can join"}
+            {ofCall}
+          </h2>
+          {meeting.link && <CopyLink link={meeting.link} />}
+          {lacksLink(meeting) && (
             <div className="meeting-call">
               <p>
                 {meeting.status === "failed"
@@ -802,8 +820,15 @@ function StaffTools({
             <div className="meeting-call">
               <p>
                 {guests.waiting
-                  ? `${guests.added} of ${plural(guests.added + guests.refused + guests.waiting, "student")} can join without asking. The others follow, about 80 each minute.`
+                  ? `${guests.added} of ${plural(guests.added + guests.refused + guests.waiting, "student")} can join without asking. ${
+                      inviting
+                        ? "The others follow, about 80 each minute."
+                        : "The others are not invited yet."
+                    }`
                   : `${plural(guests.added, "student")} can join without asking.`}
+                {guests.waiting > 0 && !inviting && stopped?.error && (
+                  <small>{stopped.error}</small>
+                )}
                 {guests.refused > 0 && (
                   <small>
                     Google did not take{" "}
@@ -943,6 +968,7 @@ function CallList({
 }) {
   const now = useNow();
   const { offline } = useConnection();
+  const days = new Set(calls.map(({ starts }) => collegeDate(starts))).size;
   return (
     <section>
       <h2>{plural(calls.length, "call")}</h2>
@@ -959,6 +985,7 @@ function CallList({
             }
           >
             <span className="call-time">
+              {days > 1 && <small>{day(call)}</small>}
               <time dateTime={call.starts}>{clock(call)}</time>
               {goingOn(call, now) && <em>Going on now</em>}
             </span>
@@ -998,17 +1025,21 @@ function CallList({
   );
 }
 
+/** The calls that a change of all calls is about, and whether that is more than the one on the page. */
+type Choice = { calls: Meeting[]; several: boolean; every: boolean };
+
 /** Whether a change is for one call of a divided meeting or for all of them. */
 function WhichCalls({
-  count,
+  choice: { calls, several, every },
   all,
   setAll,
 }: {
-  count: number;
+  choice: Choice;
   all: boolean;
   setAll: (all: boolean) => void;
 }) {
-  if (count < 2) return null;
+  if (!several) return null;
+  const count = calls.length;
   return (
     <fieldset className="field entry-field">
       <legend>Which calls?</legend>
@@ -1020,7 +1051,13 @@ function WhichCalls({
             checked={all === value}
             onChange={() => setAll(value)}
           />
-          <span>{value ? `All ${count} calls` : "Only this call"}</span>
+          <span>
+            {!value
+              ? "Only this call"
+              : every
+                ? `All ${count} calls`
+                : `The ${count > 1 ? `${count} calls` : "call"} you can still change`}
+          </span>
         </label>
       ))}
     </fieldset>
@@ -1029,19 +1066,19 @@ function WhichCalls({
 
 /** Correct a meeting. A new time sends a message, and the window says so. */
 function ChangeMeeting({
-  meeting,
-  calls,
-  change,
   reload,
   close,
+  ...now
 }: {
   meeting: Meeting;
-  /** The calls of the same meeting that can still be changed, this one too. */
-  calls: Meeting[];
+  choice: Choice;
   change: NonNullable<Meeting["change"]>;
   reload: () => Promise<void>;
   close: () => void;
 }) {
+  // As it was when the window opened. Only what differs from that is sent, so that saving never
+  // undoes what somebody else changed meanwhile.
+  const [{ meeting, choice, change }] = useState(now);
   const before = dateTimeInput(meeting.starts);
   const [title, setTitle] = useState(meeting.title);
   const [starts, setStarts] = useState(before);
@@ -1050,24 +1087,32 @@ function ChangeMeeting({
   const [all, setAll] = useState(false);
   // While Google is still at it, a link of one's own would only be in the way.
   const typed = !all && change.join_uri !== null && meeting.status !== "queued";
-  const told = invitedTo(all ? calls : [meeting]);
+  const calls = all ? choice.calls : [meeting];
+  const told = invitedTo(calls);
+  const differ = calls.some(
+    (call) =>
+      call.title !== meeting.title || call.change?.entry !== change.entry,
+  );
   return (
     <FormDialog
       title="Change meeting"
       confirm="Save changes"
       close={close}
       save={async () => {
+        const link = uri.trim();
         await api(`meetings/${meeting.id}/change`, okSchema, {
-          title: title.trim(),
-          starts: typedMoment(starts, meeting.starts),
           all_calls: all,
-          ...(entry && { entry }),
-          ...(typed && uri.trim() && { join_uri: uri.trim() }),
+          ...changedFields(
+            { title: meeting.title, entry: change.entry },
+            { title: title.trim(), entry },
+          ),
+          ...(starts !== before && { starts: collegeMoment(starts) }),
+          ...(typed && link && link !== change.join_uri && { join_uri: link }),
         });
-        await reload();
+        await reread(reload);
       }}
     >
-      <WhichCalls count={calls.length} all={all} setAll={setAll} />
+      <WhichCalls choice={choice} all={all} setAll={setAll} />
       <label className="field">
         Title
         <input
@@ -1100,6 +1145,11 @@ function ChangeMeeting({
       ) : (
         entry && <EntryField value={entry} onChange={setEntry} />
       )}
+      {differ && (
+        <p className="muted">
+          These calls differ. Each keeps what you do not change here.
+        </p>
+      )}
       {starts !== before && told > 0 && (
         <p className="muted" role="status">
           {all && "All calls move by the same time. "}
@@ -1116,26 +1166,27 @@ const invitedTo = (calls: Meeting[]) =>
 
 function CancelMeeting({
   meeting,
-  calls,
+  choice,
   reload,
   close,
 }: {
   meeting: Meeting;
-  calls: Meeting[];
+  choice: Choice;
   reload: () => Promise<void>;
   close: () => void;
 }) {
   const [reason, setReason] = useState("");
   const [all, setAll] = useState(false);
+  const { calls, several } = choice;
   const told = invitedTo(all ? calls : [meeting]);
   return (
     <FormDialog
-      title={calls.length > 1 ? "Cancel calls?" : "Cancel this meeting?"}
+      title={several ? "Cancel calls?" : "Cancel this meeting?"}
       confirm={
-        calls.length < 2
+        !several
           ? "Cancel meeting"
           : all
-            ? "Cancel all calls"
+            ? `Cancel ${plural(calls.length, "call")}`
             : "Cancel this call"
       }
       back="Keep meeting"
@@ -1147,10 +1198,10 @@ function CancelMeeting({
           reason: reason.trim(),
           all_calls: all,
         });
-        await reload();
+        await reread(reload);
       }}
     >
-      <WhichCalls count={calls.length} all={all} setAll={setAll} />
+      <WhichCalls choice={choice} all={all} setAll={setAll} />
       <p className="muted">
         {told > 0 &&
           `${plural(told, "student gets", "students get")} a message with your reason. `}
@@ -1199,7 +1250,13 @@ function MeetingPage({
   const over = isOver(meeting, now);
   const [shown, setShown] = useState<"change" | "cancel" | null>(null);
   const { change } = meeting;
-  const changeable = calls.filter((call) => call.change);
+  // Django leaves out the same calls: those that took place, and those of other staff.
+  const left = calls.filter((call) => call.change && !hasEnded(call, now));
+  const choice = {
+    calls: left,
+    several: left.some(({ id }) => id !== meeting.id),
+    every: left.length === calls.length,
+  };
   const audience = shortAudience(meeting.audience);
   const changeButton = (place: string) =>
     change && (
@@ -1289,7 +1346,7 @@ function MeetingPage({
             >
               <div className="answer-heading">
                 <h2 id={heading}>{distance(meeting, now)}</h2>
-                {!meeting.joinable && (
+                {lacksLink(meeting) && (
                   <p className="muted small">
                     <LinkState meeting={meeting} />
                   </p>
@@ -1334,7 +1391,7 @@ function MeetingPage({
       {change && shown === "change" && (
         <ChangeMeeting
           meeting={meeting}
-          calls={changeable}
+          choice={choice}
           change={change}
           reload={reload}
           close={() => setShown(null)}
@@ -1343,7 +1400,7 @@ function MeetingPage({
       {change && shown === "cancel" && (
         <CancelMeeting
           meeting={meeting}
-          calls={changeable}
+          choice={choice}
           reload={reload}
           close={() => setShown(null)}
         />
@@ -1363,13 +1420,18 @@ export function Meetings({
 }) {
   const { params } = usePortalLocation();
   // What Google answered, kept after it leaves the address so that a reload does not repeat it.
+  const missed = !!useMissed();
   const [returned] = useState(() => params.get("google"));
   const [meetings, setMeetings] = useState<Meeting[] | null>(null);
   const [connection, setConnection] = useState<GoogleStatus | null>(null);
   const [failed, setFailed] = useState("");
-  const [message, setMessage] = useState(
-    returned === "connected" ? "The Google account is connected." : "",
-  );
+  // What was said on one page is not about the next one.
+  const [message, setSaid] = useState({
+    text: returned === "connected" ? "The Google account is connected." : "",
+    on: chosen,
+  });
+  if (message.text && message.on !== chosen) setSaid({ text: "", on: chosen });
+  const setMessage = (text: string) => setSaid({ text, on: chosen });
   const [busy, setBusy] = useState(false);
   const going = useRef(false);
   const mayShare = session.areas.some(({ permissions }) =>
@@ -1387,10 +1449,14 @@ export function Meetings({
     setMeetings(items);
     setConnection(status);
     setFailed("");
-    if (status.connection_error) setMessage(status.connection_error);
+    if (status.connection_error)
+      setSaid({ text: status.connection_error, on: null });
   }, []);
   const load = useCallback(() => {
-    void reload().catch((e) => setFailed(errorText(e)));
+    void reload().then(
+      () => wasRead(reload),
+      (e) => setFailed(errorText(e)),
+    );
   }, [reload]);
   useEffect(() => {
     load();
@@ -1435,9 +1501,9 @@ export function Meetings({
       window.location.assign(url);
     });
 
-  const notice = message && (
+  const notice = message.text && (
     <p role="status" className="notice">
-      {message}
+      {message.text}
     </p>
   );
   const meeting = meetings?.find(({ id }) => id === chosen);
@@ -1463,7 +1529,7 @@ export function Meetings({
     );
   return (
     <>
-      {chosen && meetings && (
+      {chosen && meetings && !missed && (
         <p className="notice">This meeting is no longer available to you.</p>
       )}
       <PageHeading
@@ -1497,7 +1563,7 @@ export function Meetings({
           busy={busy}
           run={act}
           created={async (id) => {
-            await reload();
+            await reread(reload);
             updatePortalParams({ new: null, meeting: String(id) });
           }}
         />

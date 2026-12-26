@@ -1,10 +1,12 @@
 "use client";
+import { plural } from "../lib/reports";
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { ArrowLeft, FileUp } from "lucide-react";
 import { api, postFiles } from "../lib/api";
 import {
   calendarStatusSchema,
+  dateLabel,
   documentDetailSchema,
   documentSummarySchema,
   type CalendarStatus,
@@ -26,6 +28,7 @@ import {
 import { updatePortalParams, usePortalLocation } from "../lib/portal-location";
 import { Dialog, LoadError, FileField } from "./interaction";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 
 const STATUS_LABEL = {
   scanning: "Waiting for malware scan",
@@ -224,12 +227,17 @@ function UploadDocument({
   );
 }
 
-function CalendarPanel() {
+export function CalendarPanel() {
   const [state, setState] = useState<CalendarStatus | null>(null);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [retryError, setRetryError] = useState("");
+  const read = async () =>
+    setState(await api("calendar/status", calendarStatusSchema));
   async function load() {
+    setError("");
     try {
-      setState(await api("calendar/status", calendarStatusSchema));
+      await read();
     } catch (err) {
       setError(message(err));
     }
@@ -271,6 +279,13 @@ function CalendarPanel() {
           Events: {counts.map(([k, n]) => `${n} ${k}`).join(" · ")}
         </p>
       )}
+      {state.without_groups.length > 0 && (
+        <p>
+          Classes reach Google calendars through lab groups. These batches have
+          none, so their students see classes only in Campus:{" "}
+          {state.without_groups.join(", ")}.
+        </p>
+      )}
       {state.failures.length > 0 && (
         <>
           <ul>
@@ -281,13 +296,30 @@ function CalendarPanel() {
           <button
             type="button"
             className="button"
+            disabled={busy}
             onClick={async () => {
-              await api("calendar/retry", z.object({ queued: z.number() }), {});
-              await load();
+              setBusy(true);
+              setRetryError("");
+              try {
+                await api(
+                  "calendar/retry",
+                  z.object({ queued: z.number() }),
+                  {},
+                );
+                await reread(read);
+              } catch (err) {
+                setRetryError(message(err));
+              }
+              setBusy(false);
             }}
           >
             Retry failed
           </button>
+          {retryError && (
+            <p className="notice" role="alert">
+              {retryError}
+            </p>
+          )}
         </>
       )}
     </section>
@@ -302,7 +334,19 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
   const [focus, setFocus] = useState<Source>(null);
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [unsaved, setUnsaved] = useState(false);
+  const [refused, setRefused] = useState("");
 
+  async function publish(fingerprint?: string) {
+    setRefused("");
+    try {
+      await run("publish", { fingerprint });
+    } catch (err) {
+      setRefused(message(err));
+      // The plan may have changed meanwhile, so show it as it is now.
+      await load();
+    }
+  }
   const toList = (
     <button type="button" className="button" onClick={back}>
       <ArrowLeft size={16} aria-hidden="true" /> All seating plans
@@ -357,7 +401,7 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
           </p>
         </div>
       </div>
-      {actionError && (
+      {actionError && !(editable && actionError === refused) && (
         <p className="notice" role="alert">
           {actionError}
         </p>
@@ -390,7 +434,15 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
       {doc.rows && doc.issues && (
         <>
           <Summary doc={doc} />
-          {editable && <Details doc={doc} run={run} busy={busy} />}
+          {editable && (
+            <Details
+              key={JSON.stringify([doc.title, doc.context])}
+              doc={doc}
+              run={run}
+              busy={busy}
+              unsaved={setUnsaved}
+            />
+          )}
           <Issues
             issues={doc.issues}
             editable={editable}
@@ -425,7 +477,9 @@ function DocumentReview({ id, back }: { id: string; back: () => void }) {
             <Publish
               doc={doc}
               busy={busy}
-              publish={() => run("publish", { fingerprint: doc.fingerprint })}
+              unsaved={unsaved}
+              problem={actionError === refused ? refused : ""}
+              publish={() => void publish(doc.fingerprint)}
               discard={discard}
             />
           )}
@@ -457,7 +511,9 @@ function Summary({ doc }: { doc: DocumentDetail }) {
   const facts: [string, number][] = [
     ["Rooms", doc.rooms?.length ?? 0],
     ["Seats read", doc.rows?.length ?? 0],
-    ["Students to notify", plan.notify ?? 0],
+    doc.status === "review"
+      ? ["Students to notify", plan.notify ?? 0]
+      : ["Students with a seat", plan.students ?? 0],
     ["Not in the portal", plan.not_in_portal ?? 0],
   ];
   return (
@@ -481,42 +537,63 @@ function Details({
   doc,
   run,
   busy,
+  unsaved,
 }: {
   doc: DocumentDetail;
   run: (action: string, body: unknown) => Promise<unknown>;
   busy: boolean;
+  unsaved: (changed: boolean) => void;
 }) {
+  // What is typed goes with this form, which opens anew for every saved change.
+  useEffect(() => () => unsaved(false), []);
   const c = doc.context;
   const text = (key: string) => (c[key] === undefined ? "" : String(c[key]));
+  const saved: Record<string, string> = {
+    title: doc.title,
+    date: text("date"),
+    starts: text("starts"),
+    ends: text("ends"),
+  };
   return (
     <section className="panel" aria-labelledby="document-details-heading">
       <h3 id="document-details-heading">Exam details</h3>
       <form
         className="document-details"
+        onInput={(event) =>
+          unsaved(
+            Object.keys(changedFields(new FormData(event.currentTarget), saved))
+              .length > 0,
+          )
+        }
         onSubmit={async (event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
-          const values: Record<string, string> = {};
-          for (const [key, value] of form.entries())
-            if (typeof value === "string" && value !== "") values[key] = value;
-          await run("details", values).catch(() => {});
+          // Only what was changed here, so that it does not undo what somebody else saved.
+          const values = changedFields(form, saved);
+          if (Object.keys(values).length)
+            await run("details", values).catch(() => {});
         }}
       >
         <label className="field">
           Title
-          <input name="title" defaultValue={doc.title} maxLength={200} />
+          <input
+            name="title"
+            required
+            defaultValue={saved.title}
+            maxLength={200}
+          />
         </label>
         <label className="field">
           Exam date
-          <input name="date" type="date" defaultValue={text("date")} />
+          <input name="date" type="date" defaultValue={saved.date} />
         </label>
         <label className="field">
           Starts
-          <input name="starts" type="time" defaultValue={text("starts")} />
+          <input name="starts" type="time" defaultValue={saved.starts} />
         </label>
         <label className="field">
           Ends
-          <input name="ends" type="time" defaultValue={text("ends")} />
+          <input name="ends" type="time" defaultValue={saved.ends} />
         </label>
         <button className="button" disabled={busy}>
           Save details
@@ -562,7 +639,7 @@ function Rows({
     if (filter === "flagged" && !flagged.has(r.key)) return false;
     if (filter === "edited" && !r.edited.length) return false;
     if (filter === "excluded" && !r.excluded) return false;
-    if (filter === "unknown" && r.student) return false;
+    if (filter === "unknown" && (r.student || r.excluded)) return false;
     if (!needle) return true;
     return JSON.stringify([r.roll, r.name, r.room, r.position])
       .toLowerCase()
@@ -654,39 +731,41 @@ function Rows({
                     <span className="fine-print">Not in the portal</span>
                   )}
                 </td>
-                <td className="document-row-actions">
-                  {r.source && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => show(r)}
-                    >
-                      Source
-                    </button>
-                  )}
-                  {editable && (
-                    <>
+                <td>
+                  <div className="document-row-actions">
+                    {r.source && (
                       <button
                         type="button"
                         className="button"
-                        onClick={() => edit(r)}
+                        onClick={() => show(r)}
                       >
-                        Correct
+                        Source
                       </button>
-                      <button
-                        type="button"
-                        className="button"
-                        onClick={() => exclude(r)}
-                      >
-                        {r.excluded ? "Include" : "Leave out"}
-                      </button>
-                    </>
-                  )}
-                  {r.excluded && (
-                    <span className="fine-print">
-                      Left out: {r.excluded.reason}
-                    </span>
-                  )}
+                    )}
+                    {editable && (
+                      <>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => edit(r)}
+                        >
+                          Correct
+                        </button>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => exclude(r)}
+                        >
+                          {r.excluded ? "Include" : "Leave out"}
+                        </button>
+                      </>
+                    )}
+                    {r.excluded && (
+                      <span className="fine-print">
+                        Left out: {r.excluded.reason}
+                      </span>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -720,42 +799,85 @@ function Rows({
   );
 }
 
+/** The fields of a form that differ from what it was opened with. */
+function changedFields(form: FormData, before: Record<string, string>) {
+  const values: Record<string, string> = {};
+  for (const [name, old] of Object.entries(before)) {
+    // The portal keeps single spaces, so more of them are no change.
+    const value = String(form.get(name) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (value !== old) values[name] = value;
+  }
+  return values;
+}
+
 function Publish({
   doc,
   busy,
+  unsaved,
+  problem,
   publish,
   discard,
 }: {
   doc: DocumentDetail;
   busy: boolean;
-  publish: () => Promise<unknown>;
+  /** Whether the exam details hold something that is not saved. */
+  unsaved: boolean;
+  problem: string;
+  publish: () => void;
   discard: () => void;
 }) {
   const plan = doc.plan ?? {};
   const blocked = (doc.open_blocking ?? 0) + (doc.open_warnings ?? 0);
+  const { date, starts, ends } = doc.context;
   return (
     <section className="panel" aria-labelledby="document-publish-heading">
       <h3 id="document-publish-heading">Publish</h3>
+      {date && starts && ends && (
+        <p>
+          <strong>
+            {dateLabel(String(date), {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}
+            , {starts} to {ends}
+          </strong>
+        </p>
+      )}
       <p>
-        {plan.notify ?? 0} students will be told their room and seat
+        {plural(plan.notify ?? 0, "student")} will be told their room and seat
         {doc.replaces
-          ? ` (${plan.changed ?? 0} moved, ${plan.removed ?? 0} no longer seated; everyone else keeps the earlier notice)`
+          ? ` (${plan.changed ?? 0} with a new seat, time or exam name, ${plan.removed ?? 0} no longer seated; everyone else keeps the earlier notice)`
           : ""}
-        . {plan.not_in_portal ?? 0} roll numbers are not in the portal and will
-        not be notified: add them through roster import first.
+        .
+        {(plan.not_in_portal ?? 0) > 0 &&
+          ` ${plural(plan.not_in_portal ?? 0, "roll number")} ${plan.not_in_portal === 1 ? "is" : "are"} not in the portal and will get no seat and no notice. Add missing students through the roster import first.`}
       </p>
       {blocked > 0 && (
         <p className="notice" role="status">
-          Settle {doc.open_blocking ?? 0} blocking issues and{" "}
-          {doc.open_warnings ?? 0} warnings first.
+          Settle {plural(doc.open_blocking ?? 0, "blocking issue")} and{" "}
+          {plural(doc.open_warnings ?? 0, "warning")} first.
+        </p>
+      )}
+      {unsaved && (
+        <p className="notice" role="status">
+          You changed the exam details. Press Save details first.
+        </p>
+      )}
+      {problem && (
+        <p className="notice" role="alert">
+          {problem}
         </p>
       )}
       <div className="document-publish-actions">
         <button
           type="button"
           className="button primary"
-          disabled={busy || blocked > 0}
-          onClick={() => void publish().catch(() => {})}
+          disabled={busy || unsaved || blocked > 0}
+          onClick={publish}
         >
           Publish and notify
         </button>
@@ -790,16 +912,28 @@ function RowEditor({
         onSubmit={async (e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
-          const get = (k: string) => String(form.get(k) ?? "").trim();
-          const values = {
-            roll: get("roll"),
-            name: get("name"),
-            room: get("room"),
-            position: get("position"),
+          const before = {
+            roll: row?.roll ?? "",
+            name: row?.name ?? "",
+            room: row?.room ?? "",
+            position: row?.position ?? "",
           };
+          // A new row needs every field. Otherwise only what was changed here, so that a window
+          // opened earlier does not undo what somebody else corrected.
+          const typed = changedFields(form, before);
+          const values = row ? typed : { ...before, ...typed };
+          if (row && !Object.keys(typed).length) {
+            setError("Change at least one value.");
+            return;
+          }
           setBusy(true);
+          setError("");
           try {
-            await save(row?.key ?? "new", values, get("reason"));
+            await save(
+              row?.key ?? "new",
+              values,
+              String(form.get("reason") ?? "").trim(),
+            );
             close();
           } catch (err) {
             setError(message(err));
@@ -823,11 +957,21 @@ function RowEditor({
           </label>
           <label className="field">
             Room
-            <input name="room" required defaultValue={row?.room} />
+            <input
+              name="room"
+              required
+              maxLength={40}
+              defaultValue={row?.room}
+            />
           </label>
           <label className="field">
             Seat position
-            <input name="position" required defaultValue={row?.position} />
+            <input
+              name="position"
+              required
+              maxLength={200}
+              defaultValue={row?.position}
+            />
           </label>
         </div>
         <label className="field">

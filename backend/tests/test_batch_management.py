@@ -127,6 +127,16 @@ class BatchManagementTests(TestCase):
         old = AcademicPeriod.objects.create(name="Past", starts=date(2020, 7, 1), ends=date(2021, 6, 30))
         self.assertEqual(self.post("add", {**data, "period": old.pk}).status_code, 400)
 
+    def test_a_batch_is_added_to_the_year_as_it_is_under_the_lock(self):
+        stale = AcademicPeriod.objects.get()
+        AcademicPeriod.objects.update(name="Renamed")
+        data = {"period": stale, "year": 3, "name": "Late", "capacity": None, "labs": []}
+        batch = batches.add(self.owner, data)
+        self.assertEqual(Scope.objects.get(batch=batch).name, "Renamed · Year 3 · Batch Late")
+        AcademicPeriod.objects.update(starts=date(2020, 7, 1), ends=date(2021, 6, 30))
+        with self.assertRaisesMessage(ValidationError, "past academic year"):
+            batches.add(self.owner, {**data, "name": "Later"})
+
     def test_rename_shows_everywhere_without_changing_who_received_it(self):
         area = Area.objects.get(scope__batch=self.batch, category__name="General")
         subject = Subject.objects.create(code="REN1", name="Renaming")
@@ -258,6 +268,12 @@ class BatchManagementTests(TestCase):
         self.assertEqual([self.lab_of(s) for s in self.people], ["Enigma"] * 3)
         self.assertEqual([self.lab_of(s) for s in new], ["Enigma"] + ["Lambda"] * 3)
 
+    def test_split_counts_roll_numbers_as_people_do(self):
+        for number, student in zip((10, 2, 1), self.people):
+            Student.objects.filter(pk=student.pk).update(registration=f"cs{number}")
+        self.labs("Sigma", split="everyone")
+        self.assertEqual([self.lab_of(s) for s in self.people], ["Sigma", "Lambda", "Enigma"])
+
     def test_by_hand_and_rename_move_nobody(self):
         self.labs("Sigma")
         kept = [{"id": lab.pk, "name": f"{lab.name} 2"} for lab in self.batch.lab_groups.open()]
@@ -299,6 +315,7 @@ class BatchManagementTests(TestCase):
         User.objects.filter(pk=away.user_id).update(is_active=False)
         preview = self.labs(removed=[(self.enigma.pk, "Lambda")])
         self.assertEqual(preview["moving"], 4)
+        self.assertEqual(preview["leaving"], [{"id": self.enigma.pk, "students": 4}])
         # The deactivated student is not counted as somebody who studies there.
         self.assertEqual([lab["students"] for lab in preview["labs"]], [2])
         self.assertEqual(self.lab_of(away), "Lambda")
@@ -389,8 +406,12 @@ class BatchManagementTests(TestCase):
                 "reason": "Merge",
             },
         )
+        # A meeting and its notice are one thing.
+        sent = {"audience_keys": [f"batch:{self.batch.pk}"], "area": Area.objects.first(), "title": "Talk"}
+        notice = ContentItem.objects.create(kind="meeting", **sent)
+        Meeting.objects.create(organizer=self.owner, starts=timezone.now(), notice=notice, **sent)
         affected = batches.check_removal(self.owner, self.batch)
-        self.assertEqual((affected["students"], affected["posts"], affected["subjects"]), (0, 1, ["ARCH"]))
+        self.assertEqual((affected["students"], affected["posts"], affected["subjects"]), (0, 2, ["ARCH"]))
         self.assertFalse(batches.remove(self.owner, self.batch, "Merged into B"))
         gone = self.batch.pk
         self.assertTrue(Membership.objects.filter(batch=gone).exists())

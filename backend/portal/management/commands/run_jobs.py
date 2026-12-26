@@ -11,8 +11,9 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+ACCOUNT_MAIL = "deliver_account_mail"
 OFTEN = (
-    ("deliver_account_mail", {}),
+    (ACCOUNT_MAIL, {}),
     ("deliver_notifications", {}),
     ("process_calendar_jobs", {"limit": 200}),
     ("process_meet_jobs", {"limit": 20}),
@@ -26,6 +27,7 @@ DAILY = (
     ("clearsessions", {}),
 )
 MORNING = 7  # o’clock at the college
+MAIL_EVERY = 20  # seconds. Somebody waits for a sign-in link, also while thousands of notices go out.
 
 
 class Command(BaseCommand):
@@ -36,12 +38,12 @@ class Command(BaseCommand):
         parser.add_argument("--interval", type=int, default=60)
 
     def handle(self, *args, **options):
-        self.stopping, self.done = False, {}
+        self.stopping, self.done, self.mail_due = False, {}, 0
         if not options["watch"]:
             return self.once(options["verbosity"])
 
         def stop(signum, frame):
-            # Let the running job end. Cut off in the middle, an email could go out twice.
+            # Let the running job end what it is at. Cut off in the middle, an email could go out twice.
             self.stopping = True
 
         previous = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGINT)}
@@ -62,19 +64,29 @@ class Command(BaseCommand):
             waiting = [job for job in DAILY if self.done.get(job[0]) != now.date()]
             for name in self.run_all(waiting, verbosity):
                 self.done[name] = now.date()
-        self.run_all(OFTEN, verbosity)
+        self.run_all(OFTEN, verbosity, go_on=lambda: self.go_on(verbosity))
 
-    def run_all(self, jobs, verbosity):
+    def go_on(self, verbosity):
+        """The frequent jobs ask this before each email or call, so that account mail does not wait for their end."""
+        if not self.stopping and time.monotonic() >= self.mail_due:
+            self.run_all(OFTEN[:1], verbosity, go_on=lambda: self.go_on(verbosity))
+        return not self.stopping
+
+    def run_all(self, jobs, verbosity, **more):
         """Each job stands alone, so that one with a problem does not hold up the others. Names what worked."""
         worked = []
         for name, options in jobs:
             if self.stopping:
                 break
             close_old_connections()
+            if name == ACCOUNT_MAIL:
+                self.mail_due = float("inf")  # Not once more from inside itself.
             try:
-                call_command(name, verbosity=verbosity, stdout=self.stdout, **options)
+                call_command(name, verbosity=verbosity, stdout=self.stdout, **options, **more)
                 worked.append(name)
             except Exception as error:
                 # Only the kind: the text of an error can hold an address or a name.
                 logger.error("Background job %s failed: %s", name, type(error).__name__)
+            if name == ACCOUNT_MAIL:
+                self.mail_due = time.monotonic() + MAIL_EVERY
         return worked

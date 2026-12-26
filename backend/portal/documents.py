@@ -13,6 +13,7 @@ import datetime
 import hashlib
 import json
 import re
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -21,8 +22,9 @@ from django.db import connection, transaction
 from django.db.models import Max, Prefetch, Q
 from django.db.models.functions import Upper
 from django.utils import timezone
+from django.utils.functional import cached_property
 
-from . import access, audiences, files, publishing
+from . import access, audiences, files, publishing, upload_storage
 from .dates import sensible
 from .document_import import PARSER_VERSION, apart, seating, timetable
 from .models import (
@@ -46,7 +48,7 @@ from .models import (
 
 READING = 7301  # names the database lock of the one document that is being read
 SEAT_FIELDS = ("roll", "name", "room", "position")
-ROW_LIMITS = {"subject": 120, "kind": 20}
+ROW_LIMITS = {"subject": 120, "kind": 20, "room": 40}
 SESSION_FIELDS = ("day", "start", "end", "subject", "kind", "rooms", "groups")
 TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -57,8 +59,7 @@ def zone():
     return ZoneInfo(settings.ACADEMIC_TIME_ZONE)
 
 
-def normal(text):
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+normal = timetable.normal
 
 
 def today():
@@ -102,8 +103,13 @@ class TimetableRights:
             area.scope.batch_id: area
             for area in Area.objects.filter(
                 scope__batch__isnull=False, category__name="Timetable"
-            ).select_related("scope__batch", "category")
+            ).select_related("scope__batch__year", "category")
         }
+
+    @cached_property
+    def known(self):
+        """The batches that drafts can be for, loaded once for a whole list of them."""
+        return open_batches(), batch_aliases()
 
     def may(self, action, batch_id):
         area = self.areas.get(batch_id)
@@ -117,7 +123,7 @@ class TimetableRights:
 
     def open(self, document):
         """A draft is open to its author and to staff who may write timetables for all its batches."""
-        batches = batch_ids(document)
+        batches = batch_ids(document, self.known)
         if document.status in {"published", "withdrawn"}:
             return any(self.may("write", b) or self.may("publish", b) for b in batches)
         if document.author_id == self.actor.pk:
@@ -136,15 +142,17 @@ def is_typed(document):
     return bool(document.result.get("typed"))
 
 
-def batch_ids(document):
-    """The batches a timetable is for."""
+def batch_ids(document, known=None):
+    """The batches a timetable is for. `known` holds the open batches and the saved names."""
     if document.status in {"published", "withdrawn"}:
         return {c.batch_id for c in document.coverages.all()}
+    batches, aliases = known or (open_batches(), batch_aliases())
     if is_typed(document):
-        return {b.pk for b in _typed_batches(document)}
+        return {b.pk for b in batches} & set(document.context.get("batches", []))
     if document.status != "review":
         return set()
-    return {v["id"] for v in resolve_labels(document)["batch"].values() if v["id"]}
+    found = _map_batches(document, labels_of(document)[0], candidate_batches(document, batches), aliases)
+    return {v["id"] for v in found.values() if v["id"]}
 
 
 # Creating and reading -------------------------------------------------------------------------
@@ -170,16 +178,7 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
     if any(s not in {"pdf", "xlsx"} for s in suffixes) or len(set(suffixes)) != len(suffixes):
         raise ValidationError("Upload at most one PDF and one .xlsx file of the same document.")
     if replaces is not None:
-        if replaces.kind != kind or replaces.status != "published":
-            raise ValidationError("A new version can only replace a published document of the same type.")
-        # A file that could not be read is no version, so another try may follow it.
-        newer = replaces.replacements.exclude(status__in=["discarded", "failed"])
-        if newer.filter(status="published").exists():
-            raise ValidationError("That document already has a newer version. Replace the newest one.")
-        if newer.exists():
-            raise ValidationError(
-                "A new version of that document is already uploaded. Publish or discard it first."
-            )
+        _may_replace(replaces, kind)
     document = DocumentImport(kind=kind, title=title, author=actor, replaces=replaces)
     if details:
         _set_context(document, details)
@@ -189,6 +188,9 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
         for upload in uploads:
             stored.append(files.store(actor, upload))
         with transaction.atomic():
+            if replaces is not None:
+                # Somebody else may have uploaded a new version while the files were stored.
+                _may_replace(DocumentImport.objects.select_for_update().get(pk=replaces.pk), kind)
             document.save()
             DocumentFile.objects.bulk_create(DocumentFile(document=document, upload=file) for file in stored)
             access.audit(actor, "document.upload", document.pk, details={"kind": kind, "files": len(uploads)})
@@ -200,8 +202,51 @@ def create(actor, kind, title, uploads, replaces=None, details=None):
     return document
 
 
+def _may_replace(replaces, kind):
+    if replaces.kind != kind or replaces.status != "published":
+        raise ValidationError("A new version can only replace a published document of the same type.")
+    # A file that could not be read is no version, so another try may follow it.
+    newer = replaces.replacements.exclude(status__in=["discarded", "failed"])
+    if newer.filter(status="published").exists():
+        raise ValidationError("That document already has a newer version. Replace the newest one.")
+    if newer.exists():
+        raise ValidationError(
+            "A new version of that document is already uploaded. Publish or discard it first."
+        )
+
+
 def _default_title(batches):
     return ", ".join(batch_name(b) for b in batches)[:200]
+
+
+def named_after(batch):
+    """The timetables whose name is made of the names of their batches, with this one among them."""
+    found = []
+    for document in (
+        DocumentImport.objects.filter(kind="timetable", title__contains=batch_name(batch))
+        .exclude(status="discarded")
+        .defer("edits", "excluded", "resolved")
+        .prefetch_related("coverages")
+    ):
+        if document.title == _default_title(_named_batches(document)):
+            found.append(document)
+    return found
+
+
+def _named_batches(document):
+    """The batches that the usual name lists, also those that were removed since."""
+    if document.status in {"published", "withdrawn"}:
+        batches = Batch.objects.filter(timetables__document=document)
+    else:
+        batches = Batch.objects.filter(pk__in=document.context.get("batches", []))
+    return batches.select_related("year").order_by("year__number", "name")
+
+
+def rename(found):
+    """Give these timetables the names that their batches have now."""
+    for document in found:
+        document.title = _default_title(_named_batches(document))
+        document.save(update_fields=["title"])
 
 
 @transaction.atomic
@@ -246,6 +291,8 @@ def refresh(document):
             return locked
         try:
             result = read_files(locked, uploads)
+        except upload_storage.Unavailable:
+            return document  # the next look tries again
         except ValidationError as error:
             return _fail(document, " ".join(error.messages)[:300])
         locked.result = result
@@ -322,6 +369,14 @@ def compare(kind, first, second):
 
 
 # Review state -----------------------------------------------------------------------------------
+
+
+def open_batches():
+    return list(Batch.objects.open().select_related("year", "period").order_by("year__number", "name"))
+
+
+def batch_aliases():
+    return {a.label: a for a in LabelAlias.objects.filter(kind="batch")}
 
 
 def _typed_batches(document):
@@ -406,6 +461,11 @@ def class_dates(document):
 
 def labels_of(document):
     batches, groups, subjects = {}, {}, {}
+    if document.kind == "timetable" and not is_typed(document):
+        # A batch in the sheet without any class counts too: its students have none on these dates.
+        for g in class_groups(document):
+            if normal(g["batch"]) and "all" not in normal(g["batch"]).split():
+                batches.setdefault(normal(g["batch"]), g["batch"])
     for row in rows(document):
         if row["excluded"]:
             continue
@@ -419,20 +479,41 @@ def labels_of(document):
     return batches, groups, subjects
 
 
-def candidate_batches(document):
+def candidate_batches(document, batches=None):
+    """The batches of the academic year of its dates: this year until dates are chosen, or else the next."""
     if is_typed(document):
         return _typed_batches(document)
+    batches = open_batches() if batches is None else batches
     start = document.context.get("starts_on")
-    found = Batch.objects.open().select_related("year", "period")
-    if start:
-        found = found.filter(period__starts__lte=start, period__ends__gte=start)
-    return list(found.order_by("year__number", "name"))
+    day = datetime.date.fromisoformat(start) if start else today()
+    found = [b for b in batches if b.period.starts <= day <= b.period.ends]
+    if found or start:
+        return found
+    coming = min((b.period.starts for b in batches if b.period.starts > day), default=None)
+    return [b for b in batches if b.period.starts == coming]
 
 
 def offered_subjects(document):
     """Subjects taught in the academic period of these dates, the only ones a class can link to."""
     periods = {b.period_id for b in candidate_batches(document)}
     return Subject.objects.filter(offering__period__in=periods).distinct().order_by("code")
+
+
+def _map_batches(document, labels, options, aliases):
+    """The batch that each label stands for. See resolve_labels."""
+    chosen, found = document.context.get("mapped", {}).get("batch", {}), {}
+    options_by_id = {b.pk: b for b in options}
+    for key, label in labels.items():
+        alias = aliases.get(key)
+        match = options_by_id.get(chosen.get(key))
+        if match is None and alias:
+            match = options_by_id.get(alias.batch_id)
+        if match is None:
+            bare = re.sub(r"\b(batch|section)\b", "", key).strip()
+            same = [b for b in options if normal(b.name) in {key, bare}]
+            match = same[0] if len(same) == 1 else None
+        found[key] = {"label": label, "id": match.pk if match else None, "alias": bool(alias)}
+    return found
 
 
 def resolve_labels(document):
@@ -445,21 +526,11 @@ def resolve_labels(document):
         return document.result["mapping"]
     batches, groups, subjects = labels_of(document)
     options = candidate_batches(document)
-    mapping = {"batch": {}, "group": {}, "subject": {}}
+    mapping = {"batch": _map_batches(document, batches, options, batch_aliases()), "group": {}, "subject": {}}
     offered = list(offered_subjects(document))
-    aliases = {(a.kind, a.label): a for a in LabelAlias.objects.select_related("batch", "lab_group")}
+    aliases = {(a.kind, a.label): a for a in LabelAlias.objects.exclude(kind="batch")}
     chosen = document.context.get("mapped", {})
     open_labs = {g.pk: g for g in LabGroup.objects.open().filter(batch__in=options)}
-    for key, label in batches.items():
-        alias = aliases.get(("batch", key))
-        match = next((b for b in options if b.pk == chosen.get("batch", {}).get(key)), None)
-        if match is None:
-            match = alias.batch if alias and alias.batch in options else None
-        if match is None:
-            bare = re.sub(r"\b(batch|section)\b", "", key).strip()
-            same = [b for b in options if normal(b.name) in {key, bare}]
-            match = same[0] if len(same) == 1 else None
-        mapping["batch"][key] = {"label": label, "id": match.pk if match else None, "alias": bool(alias)}
     for key, (batch_label, label) in groups.items():
         batch_id = mapping["batch"].get(normal(batch_label), {}).get("id")
         alias = aliases.get(("group", key))
@@ -485,10 +556,13 @@ def resolve_labels(document):
         if not key:
             continue
         alias = aliases.get(("subject", key))
-        match = next((s for s in offered if s.pk == chosen.get("subject", {}).get(key)), None)
-        if match is None and alias:
+        picked = chosen.get("subject", {})
+        # Somebody may have said that this one has no link.
+        unlinked = key in picked and picked[key] is None
+        match = next((s for s in offered if s.pk == picked.get(key)), None)
+        if match is None and alias and not unlinked:
             match = next((s for s in offered if s.pk == alias.subject_id), None)
-        if match is None:
+        if match is None and not unlinked:
             same = [s for s in offered if label.strip().casefold() in {s.code.casefold(), s.name.casefold()}]
             match = same[0] if len(same) == 1 else None
         mapping["subject"][key] = {"label": label, "id": match.pk if match else None, "alias": bool(alias)}
@@ -529,9 +603,16 @@ MUST_FIX = {
         "bad_time",
         "class_gone",
     ),
-    "seating": ("missing_date", "missing_starts", "missing_ends", "bad_times", "duplicate_roll"),
+    "seating": (
+        "missing_date",
+        "missing_starts",
+        "missing_ends",
+        "bad_times",
+        "duplicate_roll",
+        "too_long",
+    ),
 }
-RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash", "colour_mismatch"}
+RECOMPUTED = {"duplicate_roll", "duplicate_seat", "double_booked", "room_clash"}
 
 
 def review(document, rights=None):
@@ -551,7 +632,7 @@ def review(document, rights=None):
     active = [r for r in current if not r["excluded"]]
     mapping = None
     if document.kind == "seating":
-        issues += seating_checks(document, active)
+        issues += seating_checks(document, current, active)
     else:
         mapping = resolve_labels(document)
         issues += timetable_checks(document, active, mapping, rights)
@@ -563,6 +644,9 @@ def review(document, rights=None):
             document.status != "review" or (not item["must_fix"] and answer.get("about") == _wording(item))
         )
         item["resolution"] = {k: v for k, v in answer.items() if k != "about"} if stands else None
+    if document.status != "review":
+        # Accounts and names go on changing, but nobody can settle that for a plan that went out.
+        issues = [i for i in issues if i["resolution"] or i["level"] == "note"]
     open_blocking = [i for i in issues if i["level"] == "blocking" and not i["resolution"]]
     open_warnings = [i for i in issues if i["level"] == "warning" and not i["resolution"]]
     state = {
@@ -572,6 +656,11 @@ def review(document, rights=None):
         "open_blocking": len(open_blocking),
         "open_warnings": len(open_warnings),
     }
+    # A timetable that somebody publishes meanwhile would be replaced without a word.
+    covers = state["covers"] = []
+    if document.kind == "timetable" and document.status == "review" and (dates := span(document)):
+        shown = Shown(*dates, _covered(document, mapping))
+        covers += [[pk, str(c.document_id)] for pk in sorted(shown.by_batch) for c in shown.all(pk)]
     state["fingerprint"] = hashlib.sha256(
         json.dumps(
             [
@@ -580,6 +669,7 @@ def review(document, rights=None):
                 mapping,
                 document.context,
                 document.title,
+                covers,
             ],
             sort_keys=True,
             default=str,
@@ -588,7 +678,32 @@ def review(document, rights=None):
     return state
 
 
-def seating_checks(document, active):
+def _count(number, one, many):
+    return f"{number} {one if number == 1 else many}"
+
+
+def _name_words(name):
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return normal(plain).split()
+
+
+def same_name(one, two):
+    """Whether two ways to write a name can be one person: words left out, moved or only initials."""
+    one, two = sorted((_name_words(one), _name_words(two)), key=len)
+    if not one or "".join(one) == "".join(two):
+        return True
+    left = list(two)
+    for word in sorted(one, key=len, reverse=True):
+        match = next((w for w in left if w == word), None) or next(
+            (w for w in left if min(len(w), len(word)) == 1 and w[0] == word[0]), None
+        )
+        if match is None:
+            return False
+        left.remove(match)
+    return True
+
+
+def seating_checks(document, current, active):
     found = []
     pattern = seating.roll_pattern()
     by_roll, by_place = {}, {}
@@ -597,6 +712,17 @@ def seating_checks(document, active):
             found.append(
                 issue("bad_roll", "blocking", f"“{row['roll']}” is not a complete roll number.", row["key"])
             )
+        for field, limit in (("room", 40), ("position", 200)):
+            if len(row[field]) > limit:
+                found.append(
+                    issue(
+                        f"too_long_{field}",
+                        "blocking",
+                        f"The {field} of {row['roll']} is longer than {limit} characters. Shorten it here, or "
+                        "take long notes out of the sheet and upload it again.",
+                        row["key"],
+                    )
+                )
         by_roll.setdefault(row["roll"].upper(), []).append(row)
         by_place.setdefault((normal(row["room"]), normal(row["position"])), []).append(row)
     for roll, group in by_roll.items():
@@ -619,47 +745,46 @@ def seating_checks(document, active):
                         "blocking",
                         f"Room {row['room']} · {row['position']} is given to {len(group)} students.",
                         row["key"],
+                        _digest(r["roll"].upper() for r in group),
                     )
                 )
     students = {
         s.registration.upper(): s
         for s in Student.objects.annotate(roll=Upper("registration"))
-        .filter(roll__in=list(by_roll))
+        .filter(roll__in={r["roll"].upper() for r in current})
         .select_related("user")
     }
-    unknown, inactive = [], []
-    for row in active:
+    for row in current:
         student = students.get(row["roll"].upper())
-        row["student"] = None
-        if student is None:
-            unknown.append(row)
-            continue
-        row["student"] = {
+        row["student"] = student and {
             "id": student.pk,
             "name": student.user.get_full_name() or student.user.username,
             "active": student.user.is_active,
         }
-        if not student.user.is_active:
+    unknown, inactive = [], []
+    for row in active:
+        if row["student"] is None:
+            unknown.append(row)
+            continue
+        if not row["student"]["active"]:
             inactive.append(row)
-        if row["name"]:
-            written = set(normal(row["name"]).split())
-            roster = set(normal(row["student"]["name"]).split())
-            if written and roster and not written & roster:
-                found.append(
-                    issue(
-                        "name_differs",
-                        "warning",
-                        f"{row['roll']} is written as “{row['name']}” but the roster says “{row['student']['name']}”.",
-                        row["key"],
-                    )
+        if not same_name(row["name"], row["student"]["name"]):
+            found.append(
+                issue(
+                    "name_differs",
+                    "warning",
+                    f"{row['roll']} is written as “{row['name']}” but the roster says “{row['student']['name']}”.",
+                    row["key"],
                 )
+            )
     if unknown:
         found.append(
             issue(
                 "not_in_portal",
                 "warning",
-                f"{len(unknown)} roll numbers are not in the portal and will not be notified. Add them "
-                "through the roster import, then read the document again.",
+                f"{_count(len(unknown), 'roll number is', 'roll numbers are')} not in the portal and will get "
+                "no seat and no notice. Add missing students through the roster import before you publish. Whoever "
+                "is added later needs a new version of this plan.",
                 about=_digest(r["roll"].upper() for r in unknown),
             )
         )
@@ -668,7 +793,8 @@ def seating_checks(document, active):
             issue(
                 "inactive",
                 "warning",
-                f"{len(inactive)} students have deactivated accounts and will not be notified.",
+                f"{_count(len(inactive), 'student has a deactivated account', 'students have deactivated accounts')} "
+                "and will not be notified. They see their seat once the account is active again.",
                 about=_digest(r["roll"].upper() for r in inactive),
             )
         )
@@ -681,8 +807,27 @@ def seating_checks(document, active):
     if context.get("starts") and context.get("ends") and context["starts"] >= context["ends"]:
         found.append(issue("bad_times", "blocking", "The exam must end after it starts."))
     elif document.status == "review" and (times := _exam_times(document)):
-        found += _time_checks(document, active, *times)
+        found += _place_checks(active, times[0]) + _time_checks(document, active, *times)
     return found
+
+
+def _place_checks(active, starts):
+    """Students in no batch now or at the exam. They may still sit it, so somebody has to say."""
+    rolls = {r["student"]["id"]: r["roll"].upper() for r in active if r["student"] and r["student"]["active"]}
+    placed = {**current_batches(rolls, timezone.now()), **current_batches(rolls, starts)}
+    without = sorted(roll for pk, roll in rolls.items() if pk not in placed)
+    if not without:
+        return []
+    named = ", ".join(without[:3]) + (f" and {len(without) - 3} more" if len(without) > 3 else "")
+    return [
+        issue(
+            "no_batch",
+            "warning",
+            f"{_count(len(without), 'student is', 'students are')} in no batch now, for example because they "
+            f"left or are on leave: {named}. Leave out whoever does not sit this exam. The others are told.",
+            about=_digest(without),
+        )
+    ]
 
 
 def _time_checks(document, active, starts, ends):
@@ -743,6 +888,23 @@ def _date_checks(document, active, mapping):
                     f"{spoken(period.ends, True)}.",
                 )
             )
+    if document.status == "review" and last < today():
+        found.append(
+            issue(
+                "dates_over",
+                "warning",
+                f"This timetable ended on {spoken(last, True)}, so it is over already.",
+            )
+        )
+    elif document.status == "review" and document.replaces_id and first < monday(today()):
+        found.append(
+            issue(
+                "past_start",
+                "warning",
+                f"This timetable starts on {spoken(first, True)}, so it also changes weeks that are over. "
+                "To keep those as they were, choose a later first date.",
+            )
+        )
     held = {d.weekday() for d in class_dates(document)}
     for day in sorted({r["day"] for r in active} - held):
         # Keyed by the dates, so acknowledging one choice does not cover a later one.
@@ -818,10 +980,16 @@ def timetable_checks(document, active, mapping, rights=None):
     found = _date_checks(document, active, mapping) + _newer_checks(document)
     if rights is not None:
         found += _permission_checks(document, mapping, rights)
-    if is_typed(document):
-        used = {g["batch_id"] for r in active for g in r["groups"]}
-        for batch in _typed_batches(document):
-            if active and batch.pk not in used:
+    covered = _covered(document, mapping)
+    open_labs = _open_labs(covered)
+    lab_batch = {lab: pk for pk, labs in open_labs.items() for lab in labs}
+    reached = {r["key"]: _session_targets(r, mapping) for r in active}
+    used = {g.get("batch_id") for r in active for g in r["groups"]}
+    for whole, labs in reached.values():
+        used |= whole | {lab_batch.get(lab) for lab in labs}
+    if active and covered - used:
+        for batch in candidate_batches(document):
+            if batch.pk in covered - used:
                 found.append(
                     issue(
                         f"no_classes_{batch.pk}",
@@ -829,6 +997,7 @@ def timetable_checks(document, active, mapping, rights=None):
                         f"{batch_name(batch)} has no classes, so its students will see none on these dates.",
                     )
                 )
+    if is_typed(document):
         for row in active:
             if any(g.get("gone") for g in row["groups"]):
                 found.append(
@@ -863,20 +1032,22 @@ def timetable_checks(document, active, mapping, rights=None):
             found.append(
                 issue("bad_time", "blocking", f"{row['subject']}: check the start and end times.", row["key"])
             )
-    labs = {}
-    for g in class_groups(document):
-        labs.setdefault(g["batch"], []).append(g)
 
-    def everyone(groups):
-        # A class for a whole batch is also a class for each of its lab groups.
-        return [m for g in groups for m in (labs.get(g["batch"], [g]) if not g["group"] else [g])]
+    def everyone(row):
+        # A class for a whole batch is also a class for each of its lab groups. Labels that stand for
+        # the same batch are the same students, and one without a batch yet stands for itself.
+        whole, labs = reached[row["key"]]
+        found = {(pk, lab) for pk in whole for lab in (None, *open_labs.get(pk, ()))}
+        found |= {(lab_batch.get(lab), lab) for lab in labs}
+        found |= {(g["batch"], g["group"]) for g in row["groups"] if not g.get("gone")}
+        return [{"batch": batch, "group": group} for batch, group in found]
 
     checks = timetable.Issues()
     timetable._check(
         [
             {
                 **r,
-                "groups": everyone(r["groups"]),
+                "groups": everyone(r),
                 "text": class_title(r["subject"], r["kind"]),
                 "day_label": DAY_NAMES[r["day"]],
             }
@@ -885,7 +1056,8 @@ def timetable_checks(document, active, mapping, rights=None):
         checks,
     )
     for item in checks.items:
-        found.append(issue(item["code"], item["level"], item["message"], item["row"]))
+        pair = f"{item['row']}:{item['other']}"
+        found.append(issue(item["code"], item["level"], item["message"], pair) | {"row": item["row"]})
     return found
 
 
@@ -948,6 +1120,14 @@ def _row_values(document, values, partial):
     return clean
 
 
+def _left_out_groups(document, key):
+    """The batches of a class that are left out now, which somebody may still put back."""
+    left_out = set(document.context.get("left_out", []))
+    read = next((r for r in document.result.get("sessions", []) if r["key"] == key), {})
+    groups = {**read, **document.edits.get(key, {})}["groups"]
+    return [g for g in groups if not g.get("all") and normal(g["batch"]) in left_out]
+
+
 @transaction.atomic
 def edit_row(actor, document, key, values, reason=""):
     """Add or change a row. Changing what a sheet says needs a reason; a typed class does not."""
@@ -969,7 +1149,11 @@ def edit_row(actor, document, key, values, reason=""):
         if key not in known:
             raise ValidationError("That row is not in this document.")
         changes = _row_values(document, values, partial=True)
+        if document.kind == "seating" and not changes:
+            raise ValidationError("Change at least one value.")
         before = {f: known[key].get(f) for f in changes}
+        if "groups" in changes and not is_typed(document):
+            changes["groups"] += _left_out_groups(document, key)
         if key.startswith("m"):
             document.edits[key].update(changes)
         else:
@@ -1048,19 +1232,24 @@ def _choose_batches(document, value, rights):
     """Set a typed timetable's batches. Classes lose any batch that is no longer chosen."""
     if not isinstance(value, list) or not value or any(type(pk) is not int for pk in value):
         raise ValidationError("Choose at least one batch.")
+    # A batch that was removed since cannot be chosen, but it does not stand in the way either. Classes
+    # that only it had stay, until somebody says who has them now.
+    held = set(document.context.get("batches", []))
+    listed = held | {g["batch_id"] for row in document.edits.values() for g in row["groups"]}
+    removed = listed - set(Batch.objects.open().filter(pk__in=listed).values_list("pk", flat=True))
+    value = set(value) - removed
     chosen = list(
         Batch.objects.open().filter(pk__in=value).select_related("year").order_by("year__number", "name")
     )
-    if len(chosen) != len(set(value)) or len({b.period_id for b in chosen}) != 1:
+    if len(chosen) != len(value) or len({b.period_id for b in chosen}) != 1:
         raise ValidationError("Choose batches of one academic year from the list.")
-    held = set(document.context.get("batches", []))
     for batch in chosen:
         if batch.pk not in held and not rights.may("write", batch.pk):
             raise PermissionDenied(f"You cannot add timetables for {batch_name(batch)}.")
-    named = _default_title(_typed_batches(document))
+    named = _default_title(_named_batches(document))
     ids = [b.pk for b in chosen]
     for key, row in list(document.edits.items()):
-        groups = [g for g in row["groups"] if g["batch_id"] in ids]
+        groups = [g for g in row["groups"] if g["batch_id"] in ids or g["batch_id"] in removed]
         if groups:
             document.edits[key] = {**row, "groups": groups}
         else:
@@ -1163,7 +1352,9 @@ def map_label(actor, document, kind, label_key, target_id):
     document.context = {**document.context, "mapped": chosen}
     document.save(update_fields=["context"])
     alias = LabelAlias.objects.filter(kind=kind, label=label_key).select_related("lab_group").first()
-    if not _may_remember(actor, rights, alias, kind):
+    if len(label_key) > LabelAlias._meta.get_field("label").max_length:
+        pass  # Too long to be a name that comes back in the next sheet.
+    elif not _may_remember(actor, rights, alias, kind):
         pass
     elif target_id is None:
         LabelAlias.objects.filter(kind=kind, label=label_key).delete()
@@ -1209,24 +1400,16 @@ def current_batches(student_ids, moment):
 
 
 def plan(document, state=None):
-    """Who publication will notify, compared with what they see now."""
+    """Who publication will notify, compared with what they see now. Afterwards, who has a seat."""
     state = state or review(document)
     active = [r for r in state["rows"] if not r["excluded"]]
     if document.kind == "timetable":
         return _timetable_plan(document, active, state["mapping"])
+    if document.status != "review":
+        given = _with_account(document.seats.select_related("student__user"))
+        return {"students": len(given), "not_in_portal": len(active) - document.seats.count()}
     seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
-    previous = {
-        pk: (s.room, s.position, s.starts.timestamp(), s.ends.timestamp())
-        for pk, s in _seats_before(document).items()
-    }
-    times = _exam_times(document)
-    changed = [
-        sid
-        for sid, r in seats.items()
-        if not times
-        or previous.get(sid) != (r["room"], r["position"], times[0].timestamp(), times[1].timestamp())
-    ]
-    removed = [sid for sid in previous if sid not in seats]
+    changed, removed = _seat_changes(document, seats, _seats_before(document))
     return {
         "students": len(seats),
         "notify": len(changed) + len(removed),
@@ -1240,7 +1423,26 @@ def _seats_before(document):
     """The seats that students see until this version is published, by student."""
     if not document.replaces_id or document.replaces.status == "withdrawn":
         return {}
-    return {s.student_id: s for s in document.replaces.seats.all()}
+    return {s.student_id: s for s in document.replaces.seats.select_related("student__user")}
+
+
+def _with_account(seats):
+    return {s.student_id for s in seats if s.student.user.is_active}
+
+
+def _seat_changes(document, seats, before):
+    """The students whose seat, time or exam name is new, and those who lose their seat."""
+    times = _exam_times(document)
+    renamed = bool(before) and document.title != document.replaces.title
+    changed = {
+        sid
+        for sid, r in seats.items()
+        if renamed
+        or not times
+        or (old := before.get(sid)) is None
+        or (old.room, old.position, old.starts, old.ends) != (r["room"], r["position"], *times)
+    }
+    return changed, _with_account(before.values()) - set(seats)
 
 
 def _exam_times(document):
@@ -1338,13 +1540,26 @@ def _changed_batches(document, active, mapping):
     return {pk for pk in batches if new[pk] != old[pk]}
 
 
+def _planned(batches):
+    """The students planned into these batches of a year that has not begun, as {user id: batch id}."""
+    return dict(
+        Membership.objects.filter(
+            batch__in=batches,
+            batch__period__starts__gt=today(),
+            cancelled_at=None,
+            status__in=["active", "repeat"],
+            student__user__is_active=True,
+        ).values_list("student__user_id", "batch_id")
+    )
+
+
 def _timetable_plan(document, active, mapping):
     """What publishing a timetable does: its batches and students, and the timetables it covers up."""
     ids = _covered(document, mapping)
     batches = Batch.objects.filter(pk__in=ids).select_related("year").order_by("year__number", "name")
     changed = _changed_batches(document, active, mapping)
     students = {}
-    for batch_id in audiences.recipients([f"batch:{pk}" for pk in ids]).values():
+    for batch_id in [*audiences.recipients([f"batch:{pk}" for pk in ids]).values(), *_planned(ids).values()]:
         students[batch_id] = students.get(batch_id, 0) + 1
     replaces = {}
     if dates := span(document):
@@ -1433,6 +1648,18 @@ def _exam_audience(actor, student_ids, moment):
     return audiences.plan(actor, "exam", keys, "publish")
 
 
+def _require_unplaced(actor, student_ids, moment):
+    """A student in no batch belongs to nobody's batch, so only the whole college's publisher tells them."""
+    if set(student_ids) - set(current_batches(student_ids, moment)):
+        try:
+            audiences.plan(actor, "exam", ["college"], "publish")
+        except PermissionDenied as error:
+            raise PermissionDenied(
+                "This plan seats students who are in no batch now. Leave them out, or ask someone who may "
+                "publish exam notices to the whole college."
+            ) from error
+
+
 def _earlier(document):
     """The versions that this one follows, newest first."""
     found, previous = [], document.replaces_id
@@ -1450,13 +1677,12 @@ def _notice_of(versions):
 
 def _publish_seating(actor, document, active):
     starts, ends = _exam_times(document)
-    seated = {}
-    for row in active:
-        if row.get("student") and row["student"]["active"]:
-            seated[row["student"]["id"]] = row
+    known = {row["student"]["id"]: row for row in active if row.get("student")}
+    # A deactivated student has a seat for when the account is back, but nobody is told or asked about it.
+    seated = {pk: row for pk, row in known.items() if row["student"]["active"]}
     previous = _seats_before(document)
-    for student_id, row in seated.items():
-        Seat.objects.create(
+    Seat.objects.bulk_create(
+        Seat(
             document=document,
             student_id=student_id,
             room=row["room"],
@@ -1464,19 +1690,18 @@ def _publish_seating(actor, document, active):
             starts=starts,
             ends=ends,
         )
-    notify = {
-        sid
-        for sid, row in seated.items()
-        if (p := previous.get(sid)) is None
-        or (p.room, p.position, p.starts, p.ends) != (row["room"], row["position"], starts, ends)
-    } | {sid for sid in previous if sid not in seated}
+        for student_id, row in known.items()
+    )
+    changed, removed = _seat_changes(document, seated, previous)
+    notify, now = changed | removed, timezone.now()
+    # Whoever had a seat before counts too, also when nobody is told.
+    if people := set(seated) | _with_account(previous.values()) or set(previous):
+        _exam_audience(actor, people, now)
+    _require_unplaced(actor, seated, now)
     if not notify:
         return
     users = dict(Student.objects.filter(pk__in=notify).values_list("pk", "user_id"))
-    now = timezone.now()
     batches = current_batches(notify, now)
-    # Moved or removed students are notified too, so their batches need the same permission.
-    _exam_audience(actor, set(seated) | notify, now)
     filed = _exam_audience(actor, seated, now)
     item = None
     if document.replaces_id:
@@ -1508,6 +1733,11 @@ def _publish_seating(actor, document, active):
     )
     publishing.transition(actor, revision, "publish", targets={users[s]: batches.get(s) for s in notify})
     document.revisions.add(revision)
+    if changed == set(seated):
+        # Everybody has the new notice, so one for other batches would only repeat what is outdated.
+        ContentItem.objects.filter(revisions__documents__in=_earlier(document)).exclude(
+            pk=revision.item_id
+        ).update(withdrawn=True)
 
 
 def _publish_timetable(actor, document, active, mapping, rights):
@@ -1520,9 +1750,14 @@ def _publish_timetable(actor, document, active, mapping, rights):
             raise PermissionDenied(f"You cannot publish timetables for {batch_name(batch)}.")
     changed = _changed_batches(document, active, mapping)
     dates = class_dates(document)
+    open_labs = _open_labs(covered)
     sessions, targets = [], []
     for row in active:
-        reached = _session_targets(row, mapping)
+        whole, labs = _session_targets(row, mapping)
+        # A class for every lab group is for the whole batch, also for a student without a lab group
+        # and for a lab group that is added later.
+        whole |= {pk for pk in covered if _part(pk, whole, labs, open_labs) == ()}
+        reached = whole, labs - {lab for pk in whole for lab in open_labs[pk]}
         subject_id = mapping["subject"].get(normal(row["subject"]), {}).get("id")
         for day in dates:
             if day.weekday() == row["day"]:
@@ -1577,8 +1812,12 @@ def _notify_batch(actor, document, batch, active, mapping, area):
             f"{', '.join(row['rooms']) or 'room to be announced'} · {who}"
         )
     off = ", ".join(spoken(d) for d in sorted(days_off(document)))
+    coming = batch.period.starts > today()
     body = [
         document.context.get("note", ""),
+        f"This is the timetable of {batch_name(batch)}. It counts from {spoken(first, True)}."
+        if coming
+        else "",
         "\n".join(lines) or "No classes on these dates.",
         f"No classes on {off}." if off else "",
     ]
@@ -1602,7 +1841,7 @@ def _notify_batch(actor, document, batch, active, mapping, area):
         },
         item,
     )
-    publishing.transition(actor, revision, "publish")
+    publishing.transition(actor, revision, "publish", targets=_planned([batch.pk]) if coming else None)
     document.revisions.add(revision)
     return revision.recipients.count()
 
@@ -1687,7 +1926,7 @@ def copy(actor, document):
         first = max(first, today())
     return _type_in(
         actor,
-        "" if document.title == _default_title(covered) else document.title,
+        "" if document.title == _default_title(_named_batches(document)) else document.title,
         {
             "batches": batches,
             "starts_on": first.isoformat(),
@@ -1718,16 +1957,65 @@ def withdraw(actor, document, reason):
     reason = access.clean_reason(reason)
     document.status = "withdrawn"
     document.save(update_fields=["status"])
-    # Its notices list classes that no longer apply, and unsent ones must not go out.
-    for revision in document.revisions.select_related("item"):
-        if publishing.operative(revision.item) == revision:
-            revision.item.withdrawn = True
-            revision.item.save(update_fields=["withdrawn"])
+    notices = ContentItem.objects.filter(
+        pk__in=Revision.objects.filter(documents__in=[document.pk, *_earlier(document)]).values("item"),
+        area__scope__batch__in=batch_ids(document),
+        withdrawn=False,
+    ).select_related("area__scope")
+    if notices:
+        family = _family(document)
+        for item in notices:
+            _correct_notice(actor, item, family)
     access.audit(actor, "document.withdraw", document.pk, reason)
     from . import google_calendar
 
     google_calendar.queue_document(document)
     return document
+
+
+def notice(document, batch_id):
+    """The post that told a batch about its classes in this version, or None.
+
+    A version that changed nothing for the batch has none of its own, so this looks further back.
+    """
+    told = Revision.objects.filter(item__area__scope__batch=batch_id, state="published").order_by("-pk")
+    version = document.pk
+    while version:
+        if found := told.filter(documents=version).first():
+            return found
+        version = DocumentImport.objects.filter(pk=version).values_list("replaces_id", flat=True).first()
+    return None
+
+
+def _family(document):
+    """The published timetables that were changed from one another, newest first."""
+    found = new = [document.pk, *_earlier(document)][-1:]
+    while new:
+        new = list(DocumentImport.objects.filter(replaces__in=new).values_list("pk", flat=True))
+        found = found + new
+    return list(
+        DocumentImport.objects.filter(pk__in=found, status="published")
+        .prefetch_related("coverages")
+        .order_by("-published_at")
+    )
+
+
+def _correct_notice(actor, item, family):
+    """After a timetable was taken down, a batch's notice lists the classes of the version that counts now.
+
+    Without such a version it goes, and what was not sent yet does not go out.
+    """
+    batch, last = item.area.scope.batch_id, publishing.operative(item)
+    current = next((d for d in family if batch in batch_ids(d)), None)
+    told = current and notice(current, batch)
+    if told and told == last:
+        return
+    if told and told.item_id == item.pk and span(current)[1] >= today():
+        revision = publishing.show_again(actor, told, last)
+        revision.documents.set(told.documents.all())
+        return
+    item.withdrawn = True
+    item.save(update_fields=["withdrawn"])
 
 
 def _withdraw_seating(actor, document, reason):
@@ -1737,9 +2025,9 @@ def _withdraw_seating(actor, document, reason):
         raise ValidationError("A newer version took the place of this plan. Take that one down.")
     now, seats = timezone.now(), list(document.seats.select_related("student__user"))
     versions = [document.pk, *_earlier(document)]
-    if seats:
+    if people := _with_account(seats) or {s.student_id for s in seats}:
         # Only somebody who may publish exam notices to all these students.
-        _exam_audience(actor, {s.student_id for s in seats}, now)
+        _exam_audience(actor, people, now)
     item = _notice_of(versions)
     told = item if item and not item.withdrawn and any(s.ends > now for s in seats) else None
     if told:
@@ -1927,36 +2215,66 @@ def class_row(session):
     }
 
 
-def my_sessions(user, week=None):
-    membership = (
-        Membership.objects.filter(
-            student__user=user, cancelled_at=None, starts__lte=timezone.now(), status__in=["active", "repeat"]
-        )
-        .filter(Q(ends__isnull=True) | Q(ends__gt=timezone.now()))
-        .order_by("-starts")
-        .first()
+def my_sessions(user, week=None, batch=None):
+    """A student's classes in one week, each day in the batch they are in on that day, or those of the
+    `batch` they are planned into. Days gone by show the batch they are in now."""
+    now = timezone.now()
+    placements = list(
+        Membership.objects.filter(student__user=user, cancelled_at=None, status__in=["active", "repeat"])
+        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
+        .order_by("starts", "pk")
     )
-    if membership is None:
+    current = next((m for m in reversed(placements) if m.starts <= now), None)
+    if batch and (current is None or current.batch_id != batch):
+        current = next((m for m in placements if m.batch_id == batch), None)
+        placements = [current]
+    if current is None:
         return {"week_start": None, "sessions": [], "covered": False, "note": None, "holidays": []}
     start = week or monday(today())
-    labs = [membership.lab_group_id] if membership.lab_group_id else []
-    shown = Shown(start, start + datetime.timedelta(days=6), [membership.batch_id])
+    last = start + datetime.timedelta(days=6)
+    begin, end = at(start, "00:00"), at(last + datetime.timedelta(days=1), "00:00")
+    placed = [
+        m
+        for m in placements
+        if m == current
+        or (m.starts > current.starts and m.starts < end and (m.ends is None or m.ends > begin))
+    ]
+    if len(placed) > 1 and current.ends and current.ends <= begin:
+        placed.remove(current)
+    shown = Shown(start, last, [m.batch_id for m in placed])
+    sessions, states = [], []
+    for m in placed:
+        labs = [m.lab_group_id] if m.lab_group_id else []
+        sessions += [
+            s
+            for s in classes(start, 7, [m.batch_id], labs, shown)
+            if (m == current or s.starts >= m.starts)
+            and (len(placed) == 1 or m.ends is None or s.starts < m.ends)
+        ]
+        states.append(week_state(shown, m.batch_id))
+    state = next((s for s in states if s["covered"]), states[0])
     return {
         "week_start": start.isoformat(),
-        "sessions": [class_row(s) for s in classes(start, 7, [membership.batch_id], labs, shown)],
-        **week_state(shown, membership.batch_id),
+        "sessions": [class_row(s) for s in sorted(sessions, key=lambda s: (s.starts, s.ends, s.pk))],
+        **state,
     }
 
 
-def seat_in(revision, user):
-    """This person's seat in the plan that this notice belongs to, as it is now.
+def plan_of(item):
+    """The seating plan that this notice belongs to, as it is now, or None.
 
     A new version may have a notice of its own, or none when nobody's seat changed, so this follows
     the plans themselves.
     """
-    plan = DocumentImport.objects.filter(revisions__item=revision.item, kind="seating").first()
+    plan = DocumentImport.objects.filter(revisions__item=item, kind="seating").first()
     while plan and (newer := plan.replacements.filter(status="published").first()):
         plan = newer
+    return plan
+
+
+def seat_in(revision, user):
+    """This person's seat in the plan that this notice belongs to."""
+    plan = plan_of(revision.item)
     if plan and plan.status == "withdrawn":
         return None
     return Seat.objects.filter(document=plan, student__user=user).first()
@@ -1981,7 +2299,7 @@ def personal_lines(revision, user):
     start = monday(max(first, min(today(), last)))
     if start < first and start + datetime.timedelta(days=7) <= last:
         start += datetime.timedelta(days=7)
-    found = my_sessions(user, start)["sessions"]
+    found = my_sessions(user, start, revision.item.area.scope.batch_id)["sessions"]
     lines = []
     for s in found:
         begin = datetime.datetime.fromisoformat(s["starts"]).astimezone(zone())

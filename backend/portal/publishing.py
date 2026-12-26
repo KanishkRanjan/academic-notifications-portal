@@ -12,12 +12,14 @@ from django.utils.text import slugify
 from . import audiences, phones, post_requests
 from .access import audit, clean_reason, content_allowed, has_global, lock_portal, require, require_content
 from .models import (
+    AcademicPeriod,
     AnnouncementTopic,
     Approval,
     Audit,
     ContentItem,
     Enrolment,
     GuestViewDaily,
+    Holiday,
     Membership,
     Outbox,
     Preference,
@@ -25,6 +27,8 @@ from .models import (
     Revision,
     ScanOverrideAlert,
     Scope,
+    Seat,
+    Student,
 )
 
 
@@ -72,6 +76,34 @@ def audience(scope, at=None):
     return {m.student.user_id: m.batch_id for m in memberships}
 
 
+# --- which version counts -------------------------------------------------------------------------
+# Of the published versions that have started, the one that started last counts. When two start at the
+# same time, the higher number does. A version that was dropped before it started never counts.
+UNPUBLISHED = ("draft", "review", "approved")
+
+
+def posted_at(revision):
+    """The time a post is listed under: when students could first read it.
+
+    The notice about a planned policy or exam reaches them before it starts.
+    """
+    published = revision.published_at or revision.effective_at
+    return published if revision.item.kind in NOTICE_KINDS else max(published, revision.effective_at)
+
+
+def place(revision):
+    """Sorts the versions of one post: of those that have started, the last one counts."""
+    return revision.effective_at, revision.number
+
+
+def after(revision, starts=None, prefix=""):
+    """The versions that count instead of this one, once they have started."""
+    starts = starts or revision.effective_at
+    return Q(**{f"{prefix}effective_at__gt": starts}) | Q(
+        **{f"{prefix}effective_at": starts, f"{prefix}number__gt": revision.number}
+    )
+
+
 def operative(item, at=None):
     return (
         item.revisions.filter(state="published", effective_at__lte=at or timezone.now())
@@ -113,10 +145,7 @@ def told_newer(recipient):
             revision__state="published",
             revision__effective_at__lte=timezone.now(),
         )
-        .filter(
-            Q(revision__effective_at__gt=revision.effective_at)
-            | Q(revision__effective_at=revision.effective_at, revision__number__gt=revision.number)
-        )
+        .filter(after(revision, prefix="revision__"))
         .exists()
     )
 
@@ -282,6 +311,11 @@ def delete_topic(actor, topic):
     audit(actor, "announcement.topic.delete", target, topic.label)
 
 
+def usable_topics(slugs, kind):
+    """Those of these categories that still exist and that this kind of post may have."""
+    return [t.slug for t in AnnouncementTopic.objects.filter(slug__in=slugs) if t.supports(kind)]
+
+
 FIXED_AUDIENCE = "A revision cannot change the original post type or audience. Create a new post instead."
 
 
@@ -301,6 +335,9 @@ def _checked(actor, data, kind, area, keys, kept=None):
         raise ValidationError(
             "Choose an icon from the list. Policies and timetables always use their own icon."
         )
+    reason = data.get("mandatory_reason") or ""
+    if data.get("mandatory") and (not isinstance(reason, str) or not reason.strip()):
+        raise ValidationError("Say why this notification is mandatory.")
     description = data.get("description") or ""
     if not isinstance(description, str) or (description and kind != "policy"):
         raise ValidationError("Only policies have a short description.")
@@ -313,9 +350,7 @@ def _checked(actor, data, kind, area, keys, kept=None):
     if topics and kind not in {"general", "policy"}:
         raise ValidationError("Categories are available for announcements and policies.")
     if topics:
-        known = [
-            topic.slug for topic in AnnouncementTopic.objects.filter(slug__in=topics) if topic.supports(kind)
-        ]
+        known = usable_topics(topics, kind)
         if set(known) != set(topics):
             raise ValidationError("Choose categories available for this type of post.")
         topics = known
@@ -348,8 +383,8 @@ def _checked(actor, data, kind, area, keys, kept=None):
 
 
 @transaction.atomic
-def write_revision(actor, data, item=None):
-    """Save a new version: the first one of a new post, or the next one of `item`."""
+def write_revision(actor, data, item=None, base=None):
+    """Save a new version: the first one of a new post, or the next one of `item`, which starts from `base`."""
     lock_portal()
     if item:
         item = ContentItem.objects.select_for_update().get(pk=item.pk)
@@ -380,8 +415,9 @@ def write_revision(actor, data, item=None):
         or (item and item.pk == reminder.pk)
     ):
         raise ValidationError("Choose a published announcement for the same audience as the reminder.")
-    last = latest_published([item.pk]).get(item.pk) if item else None
-    values = _checked(actor, data, kind, area, keys, last)
+    if item and not base:
+        base = latest_published([item.pk]).get(item.pk)
+    values = _checked(actor, data, kind, area, keys, base)
     if not item:
         item = ContentItem.objects.create(
             title=data["title"], kind=kind, area=area, audience_keys=keys, audience_label=label
@@ -390,6 +426,7 @@ def write_revision(actor, data, item=None):
         item=item,
         number=(item.revisions.order_by("-number").values_list("number", flat=True).first() or 0) + 1,
         author=actor,
+        base=base,
         reminder_of=reminder,
         **values,
     )
@@ -407,7 +444,7 @@ def _unpublished(actor, revision):
     lock_portal()
     revision = Revision.objects.select_for_update().select_related("item__area__scope").get(pk=revision.pk)
     require_content(actor, "write", revision.item.area, revision.item.kind)
-    if revision.state == "published":
+    if revision.state not in UNPUBLISHED:
         raise ValidationError("This version is already published. Create a new version to change it.")
     if revision.item.kind == "timetable":
         raise ValidationError("Change the timetable in Workspace instead.")
@@ -425,6 +462,8 @@ def new_version(actor, data, item, remove_files=(), base=None):
         raise ValidationError(FIXED_AUDIENCE)
     require_content(actor, "write", item.area, item.kind)
     _not_taken_down(item)
+    if base and _outdated(base):
+        raise ValidationError(NEWER_BASE)
     base = base or latest_published([item.pk]).get(item.pk)
     # A published version never changes, so its files can be copied before the lock.
     copies = files.copy_files(files.kept_files(base, remove_files)) if base else []
@@ -432,7 +471,9 @@ def new_version(actor, data, item, remove_files=(), base=None):
         with transaction.atomic():
             lock_portal()
             _not_taken_down(item)
-            revision = write_revision(actor, data, item)
+            if base and _outdated(base):
+                raise ValidationError(NEWER_BASE)
+            revision = write_revision(actor, data, item, base)
             files.attach_copies(actor, copies, revision)
             if base:
                 # The notice of a seating plan still shows every student their own seat.
@@ -443,21 +484,45 @@ def new_version(actor, data, item, remove_files=(), base=None):
     return revision
 
 
+NEWER_BASE = (
+    "A newer version of this post was published after you opened it. Copy your text, open the post "
+    "again and start from the newer version."
+)
+
+
+def _outdated(base):
+    """Whether this version is dropped, or another one has taken its place already."""
+    base.refresh_from_db(fields=["state"])
+    if base.state != "published":
+        return True
+    now = timezone.now()
+    return base.effective_at <= now and operative(base.item, now).pk != base.pk
+
+
 def _not_taken_down(item):
     item.refresh_from_db(fields=["withdrawn"])
     if item.withdrawn:
         raise ValidationError("This post is taken down. Put it back before you change it.")
 
 
+CHANGED = "Somebody changed this after you opened it. Load the page again and check it."
+
+
 @transaction.atomic
-def edit_draft(actor, revision, data, remove_files=()):
+def edit_draft(actor, revision, data, remove_files=(), seen=None):
     """Change a saved draft. A policy that was reviewed or approved has to go through both again.
 
     Whoever changed it last becomes its author, so that person cannot approve their own text.
+    `seen` is the draft that the text was written over, which somebody may have changed since.
     """
     from . import files
 
     revision = _unpublished(actor, revision)
+    if seen is not None and seen != version(revision):
+        raise ValidationError(
+            "Somebody else changed this draft after you opened it. Copy your text, open the draft again "
+            "and add your changes there."
+        )
     item, before = revision.item, revision.state
     if data.get("kind", item.kind) != item.kind:
         raise ValidationError(FIXED_AUDIENCE)
@@ -552,6 +617,19 @@ def put_back(actor, item):
     current = operative(item)
     if current and current.documents.filter(status="withdrawn").exists():
         raise ValidationError("The seating plan of this notice is taken down. Upload the plan again instead.")
+    if current and current.documents.filter(kind="seating", replacements__status="published").exists():
+        raise ValidationError("A newer version of this seating plan has a notice of its own.")
+    if item.holiday:
+        holiday = Holiday.objects.filter(post=item).first()
+        if holiday is None:
+            raise ValidationError(
+                "The holiday this announcement is about was removed. Write a new announcement instead."
+            )
+        if holiday.facts != item.holiday:
+            raise ValidationError(
+                "The holiday this announcement is about has another name or other days now. "
+                "Write a new announcement instead."
+            )
     item.withdrawn = False
     item.save(update_fields=["withdrawn"])
     audit(actor, "post.put_back", item.pk)
@@ -593,6 +671,31 @@ def _digests(revision):
     return sorted(upload.digest for upload in revision.attachments.all())
 
 
+def _not_included(drafts, versions, now):
+    """For each draft the published version that counts last among those whose changes it may lack.
+
+    Those are the versions published after the draft was started, and those that were planned then and
+    take the place of the version it started from before the draft starts itself.
+    """
+    by_id = {r.pk: r for r in versions}
+    made = Audit.objects.filter(action="revision.create", target__in=[str(r.pk) for r in drafts])
+    started = {int(target): at for target, at in made.values_list("target", "at")}
+    sent = Audit.objects.filter(action="revision.publish", target__in=[str(r.pk) for r in versions])
+    published = {int(target): at for target, at in sent.values_list("target", "at")}
+    found = {}
+    for draft in drafts:
+        base, starts = by_id.get(draft.base_id), max(now, draft.effective_at or now)
+
+        def lacks(r):
+            if draft.pk in started and r.pk in published and published[r.pk] > started[draft.pk]:
+                return True
+            return base is not None and place(r) > place(base) and r.effective_at <= starts
+
+        if later := [r for r in versions if r.item_id == draft.item_id and lacks(r)]:
+            found[draft.pk] = max(later, key=place)
+    return found
+
+
 def _why_not_quietly(revision, last, current, now):
     """Why this version cannot take the place of the published one unnoticed. Empty when it can."""
     if revision.item.kind == "policy":
@@ -603,7 +706,7 @@ def _why_not_quietly(revision, last, current, now):
         return "another version is already published and starts later"
     if revision.deadline != last.deadline:
         return "the deadline changed"
-    if max(revision.effective_at, now) != max(last.effective_at, now):
+    if max(revision.effective_at or now, now) != max(last.effective_at, now):
         return "the start time changed"
     if revision.mandatory != last.mandatory:
         return "the mandatory setting changed"
@@ -617,34 +720,81 @@ def _why_not_quietly(revision, last, current, now):
 
 
 def corrections(revisions):
-    """For every unpublished version of a post that students already have: how many of them have it,
-    and why it cannot be published without telling them."""
-    now, waiting = timezone.now(), [r for r in revisions if r.state != "published"]
-    last = latest_published({r.item_id for r in waiting})
+    """What publishing each unpublished version of an already published post would mean.
+
+    `students` is how many have the version that counts now, or that starts later while `begun` is false.
+    For the notice of a seating plan it is everybody who would be told.
+    `problem` says why it cannot be replaced without telling them. `waiting` are the versions that would
+    start after this one and take its place, and `newer` has changes that this draft may lack.
+    """
+    now, drafts = timezone.now(), [r for r in revisions if r.state in UNPUBLISHED]
+    last = latest_published({r.item_id for r in drafts})
     current = operative_revisions(list(last), now)
     students = dict(
-        Recipient.objects.filter(revision__in=last.values())
+        Recipient.objects.filter(revision__in=[*{**last, **current}.values()])
         .values_list("revision")
         .annotate(count=Count("pk"))
         .order_by()
     )
+    versions = list(
+        Revision.objects.filter(item__in=last, state="published").defer("body").order_by("effective_at")
+    )
+    newer = _not_included(drafts, versions, now)
+    plans = ContentItem.objects.filter(pk__in=last, revisions__documents__kind="seating").distinct()
+    seated = {item.pk: len(_plan_students(item)) for item in plans}
     return {
         r.pk: {
-            "students": students.get(last[r.item_id].pk, 0),
+            "students": seated.get(r.item_id, students.get(current.get(r.item_id, last[r.item_id]).pk, 0)),
+            "begun": r.item_id in current,
             "problem": _why_not_quietly(r, last[r.item_id], r.item_id in current, now),
+            "waiting": [v for v in versions if v.item_id == r.item_id and _starts_later(v, r, now)],
+            "newer": newer.get(r.pk),
         }
-        for r in waiting
+        for r in drafts
         if r.item_id in last
     }
 
 
+def _starts_later(version, draft, now):
+    """Whether this published version waits, and would take the place of the draft when it starts."""
+    return version.effective_at > max(now, draft.effective_at or now)
+
+
 def _never_shown(revision, now):
     """Whether students would keep seeing another version, however long they wait for this one."""
-    begun = revision.item.revisions.filter(state="published", effective_at__lte=now)
-    return begun.filter(
-        Q(effective_at__gt=revision.effective_at)
-        | Q(effective_at=revision.effective_at, number__gt=revision.number)
-    ).exists()
+    others = revision.item.revisions.filter(
+        state="published", effective_at__lte=max(now, revision.effective_at)
+    )
+    return others.filter(after(revision)).exists()
+
+
+def _drop(revision):
+    """Take back a published version that has not started. Nobody has seen it, so nobody keeps it."""
+    Outbox.objects.filter(recipient__revision=revision).delete()
+    revision.recipients.all().delete()
+    revision.state = "dropped"
+    revision.save(update_fields=["state"])
+
+
+def _settle(revision, choice, now):
+    """Decide what happens to the published versions that have not started. Returns those dropped.
+
+    One with the same start can never count any more. One that starts later would take the place of
+    this version, so staff have to choose between dropping it and keeping it planned.
+    """
+    waiting = list(revision.item.revisions.filter(state="published", effective_at__gt=now))
+    dropped = [r for r in waiting if r.effective_at == revision.effective_at]
+    later = [r for r in waiting if _starts_later(r, revision, now)]
+    if later and choice not in ("drop", "keep"):
+        raise ValidationError(
+            "Another version of this post is planned to start later and would then take the place of this "
+            "one. Load the page again and choose whether it stays planned."
+        )
+    if choice == "drop":
+        dropped += later
+    for old in dropped:
+        _drop(old)
+    return [old.pk for old in dropped]
 
 
 def _take_over(revision, last):
@@ -660,14 +810,42 @@ def _take_over(revision, last):
     GuestViewDaily.objects.filter(revision=last).update(revision=revision)
 
 
+def show_again(actor, earlier, last):
+    """Put the words of an earlier version back in the place of the last one, without telling anybody."""
+    revision = Revision(
+        item=earlier.item,
+        number=last.item.revisions.order_by("-number").values_list("number", flat=True).first() + 1,
+        author=actor,
+        title=earlier.title,
+        body=earlier.body,
+        summary=earlier.summary,
+        announce=earlier.announce,
+        state="published",
+    )
+    revision.save()
+    _take_over(revision, last)
+    revision.fingerprint = fingerprint(revision)
+    revision.save()
+    waiting = Outbox.objects.filter(status__in=["queued", "retry"])
+    # Who never got a message about the earlier version still gets this one.
+    untold = waiting.filter(recipient__revision__item=revision.item).exclude(recipient__revision=revision)
+    waiting.filter(recipient__revision=revision).exclude(
+        recipient__user__in=untold.values("recipient__user")
+    ).update(status="skipped", error="The timetable was taken down before this was sent.")
+    audit(actor, "revision.publish", revision.pk, details={"quiet": True, "replaces": last.pk})
+    return revision
+
+
 @transaction.atomic
-def transition(actor, revision, action, targets=None, tell=True, seen=None):
+def transition(actor, revision, action, targets=None, tell=True, seen=None, waiting=None, overwrite=False):
     """Move a revision through review and publication.
 
     `targets` maps user ids to batch ids. It replaces the area audience for publications that reach
     named students only, such as an exam seating plan; the area still decides who may publish.
     Without `tell`, a corrected version replaces the published one without a message.
     `seen` is the version on the actor's screen, which somebody may have changed since.
+    `waiting` is what happens to versions that are planned to start after this one: "drop" or "keep".
+    `overwrite` publishes a draft although another version was published after it was started.
     """
     lock_portal()
     revision = Revision.objects.select_for_update().select_related("item__area__category").get(pk=revision.pk)
@@ -675,7 +853,7 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
     if action == "publish" and revision.state == "published":
         return revision
     if seen is not None and seen != version(revision):
-        raise ValidationError("Somebody changed this after you opened it. Load the page again and check it.")
+        raise ValidationError(CHANGED)
     if revision.item.withdrawn and revision.item.kind != "timetable":
         raise ValidationError("This post is taken down. Put it back before you publish a new version.")
     details = {}
@@ -700,11 +878,25 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
     else:
         from .files import publish_files, RELEASABLE_SCANS
 
+        if revision.state not in UNPUBLISHED:
+            raise ValidationError("Another version took the place of this one before it started.")
         if revision.item.kind == "policy" and (
             revision.state != "approved"
             or not revision.approval_set.filter(fingerprint=fingerprint(revision)).exists()
         ):
             raise ValidationError("Publish only an approved exact policy revision.")
+        if revision.reminder_of_id and revision.reminder_of.withdrawn:
+            raise ValidationError(
+                "The post this reminder is about is taken down. Put it back first, or delete the reminder."
+            )
+        published, now = revision.item.revisions.filter(state="published"), timezone.now()
+        if not overwrite and _not_included([revision], published, now):
+            raise ValidationError(
+                "This draft was not started from the newest version of this post, so it may lack its "
+                "changes. Load the page again and compare them."
+            )
+        # Nobody chose a start, so it starts now and not when the draft was saved.
+        revision.effective_at = revision.effective_at or now
         accepted_scans = RELEASABLE_SCANS if revision.item.kind == "general" else ("clean",)
         if revision.attachments.exclude(scan__in=accepted_scans).exists():
             raise ValidationError(
@@ -721,13 +913,17 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
             if targets is None and revision.item.kind != "timetable":
                 alone = not revision.item.revisions.exclude(pk=revision.pk).exists()
                 audiences.check_current(revision.item.audience_keys, changeable=alone)
-            if _never_shown(revision, timezone.now()):
+            if _never_shown(revision, now):
                 raise ValidationError(
                     "Students would keep seeing another version of this post, which started later. "
                     "Start a new version from that one, and delete this draft."
                 )
-            revision.resolved_rule, revision.published_at = rule, timezone.now()
-            send_out(revision, targets)
+            # A new seating plan or timetable makes every planned text about the old one wrong.
+            dropped = _settle(revision, "drop" if targets is not None else waiting, now)
+            if dropped:
+                details = {"dropped": dropped}
+            revision.resolved_rule, revision.published_at = rule, now
+            send_out(revision, _plan_students(revision.item) if targets is None else targets)
         else:
             correction = corrections([revision]).get(revision.pk)
             if not correction:
@@ -736,6 +932,8 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
                 raise ValidationError(f"This cannot be fixed quietly, because {correction['problem']}.")
             last = latest_published([revision.item_id])[revision.item_id]
             _take_over(revision, last)
+            if last.effective_at > now:
+                _drop(last)
             details = {"quiet": True, "replaces": last.pk}
         revision.state, revision.fingerprint = "published", fingerprint(revision)
         publish_files(revision)
@@ -744,6 +942,27 @@ def transition(actor, revision, action, targets=None, tell=True, seen=None):
     revision.save()
     audit(actor, f"revision.{action}", revision.pk, details=details)
     return revision
+
+
+def _plan_students(item):
+    """Whom the notice of a seating plan reaches, by account with their batch. None for any other post.
+
+    These are the students with a seat in the plan that counts now, and those who got the notice before.
+    """
+    from . import documents
+
+    plan = documents.plan_of(item) if item.kind == "exam" else None
+    if plan is None:
+        return None
+    seated = Seat.objects.filter(document=plan, document__status="published").values("student")
+    told = Recipient.objects.filter(revision__item=item).values("user")
+    students = dict(
+        Student.objects.filter(Q(pk__in=seated) | Q(user__in=told), user__is_active=True).values_list(
+            "pk", "user"
+        )
+    )
+    batches = documents.current_batches(list(students), timezone.now())
+    return {user: batches.get(pk) for pk, user in students.items()}
 
 
 def send_out(revision, targets):
@@ -773,6 +992,40 @@ def send_out(revision, targets):
         batch_size=1000,
     )
     phones.queue(recipients, "publication")
+
+
+def unreached(revision):
+    """Whether a post that shows now went to no inbox because no academic year covers today."""
+    today = audiences.today()
+    return (
+        Revision.objects.filter(pk=revision.pk, state="published", effective_at__lte=timezone.now()).exists()
+        and not revision.recipients.exists()
+        and not AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).exists()
+    )
+
+
+def follow_choices(user):
+    """Give the posts planned for later what this person chose since those were published.
+
+    A post that has started stays as it was sent. The delivery command leaves out what they turned off.
+    """
+    waiting = Recipient.objects.filter(
+        user=user, revision__state="published", revision__effective_at__gt=timezone.now()
+    ).select_related("revision__item__area")
+    chosen = {p.category_id: p for p in Preference.objects.filter(user=user)}
+    changed, emails = [], []
+    for recipient in waiting:
+        revision = recipient.revision
+        choice = chosen.get(revision.item.area.category_id)
+        if choice and not (revision.mandatory or revision.resolved_rule == "forced"):
+            if recipient.inbox != choice.inbox:
+                recipient.inbox = choice.inbox
+                changed.append(recipient)
+            if choice.email:
+                emails.append(Outbox(recipient=recipient))
+    Recipient.objects.bulk_update(changed, ["inbox"])
+    Outbox.objects.bulk_create(emails, ignore_conflicts=True)
+    phones.queue(list(waiting), "publication", again=True)
 
 
 SCAN_ALERT = "files.scan.alerts"

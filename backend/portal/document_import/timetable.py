@@ -2,6 +2,7 @@
 
 import datetime
 import re
+import unicodedata
 from collections import defaultdict
 
 from ..dates import FIRST, LAST
@@ -15,7 +16,10 @@ KINDS = [
     (re.compile(r"\b(lab|practical)\b\.?", re.I), "Lab"),
     (re.compile(r"\b(tut|tutorial)\b\.?", re.I), "Tutorial"),
 ]
-DEFAULT_ROOM = r"\b\d{3,4}[A-Z]?\b"
+# "601", "402B", "LH 101", "A-204" or "Lab 301". Any other text with a number has to be checked.
+ROOM = re.compile(r"(?<!\w)(?:(?:[A-Z]{1,3}|Lab|Hall)[ -]?)?\d{3,4}[A-Z]?\b")
+ROOM_WORDS = re.compile(r"\brooms?\b(?:\s*(?:nos?|number)(?![^\W\d_])\.?)?|\bnos?\b\.?|\band\b", re.I)
+BUILDING = re.compile(r"^[A-Z]{1,3}-\d")
 MONTHS = {
     m.lower(): i
     for i, m in enumerate(
@@ -69,10 +73,21 @@ def clock(value):
 
 
 def normal(text):
-    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+    """Text to compare names by: letters of every script, digits, and the signs in “C++” and “C#”."""
+    text = unicodedata.normalize("NFC", (text or "").casefold())
+    signs = {n for m in re.finditer(r"(?<=[^\W_])[+#]+(?!\w)", text) for n in range(*m.span())}
+    kept = (
+        c
+        if n in signs or unicodedata.category(c)[0] in "LMN"
+        else ""
+        if unicodedata.category(c) == "Cf"
+        else " "
+        for n, c in enumerate(text)
+    )
+    return " ".join("".join(kept).split())
 
 
-def describe(text, room_pattern):
+def describe(text):
     """Split 'ADA Lab (Enigma = 403)' into subject, kind, rooms and the group named beside the room."""
     flat = re.sub(r"\s+", " ", text).strip()
     head, _, tail = flat.partition("(")
@@ -84,14 +99,21 @@ def describe(text, room_pattern):
             head = pattern.sub(" ", head)
             break
     subject = re.sub(r"\s+", " ", head).strip(" -:,")
-    rooms = list(dict.fromkeys(room_pattern.findall(tail))) if tail else []
-    named = None
-    m = re.match(r"^([A-Za-z][A-Za-z ]*?)\s*(?:=|:-|:|-)\s*", tail)
+    named, place = None, tail
+    m = None if BUILDING.match(tail) else re.match(r"^([A-Za-z][A-Za-z ]*?)\s*(?:=|:-|:|-)\s*", tail)
     if m and not re.match(r"^room( no\.?)?$", m.group(1).strip(), re.I):
-        named = m.group(1).strip()
+        named, place = m.group(1).strip(), tail[m.end() :]
+    place = ROOM_WORDS.sub(",", place)
+    rooms = list(dict.fromkeys(ROOM.findall(place)))
     if not subject:
         subject = flat
-    return {"subject": subject, "kind": kind, "rooms": rooms, "named_group": named, "text": flat}
+    return {
+        "subject": subject,
+        "kind": kind,
+        "rooms": rooms,
+        "named_group": named,
+        "text": flat,
+    }, bool(rooms and re.search(r"[^\W_]", ROOM.sub("", place)))
 
 
 class Columns:
@@ -122,7 +144,15 @@ class Columns:
                 continue
             self.slots.append({"x0": cell.x0, "x1": cell.x1, "start": start, "end": end, "label": cell.text})
         for previous, slot in zip(self.slots, self.slots[1:]):
-            if slot["start"] != previous["end"]:
+            if slot["start"] < previous["end"]:
+                issues.block(
+                    "slot_order",
+                    f"The heading “{slot['label']}” was read as {clock(slot['start'])}–{clock(slot['end'])}, "
+                    f"but the one before it ends at {clock(previous['end'])}. Write afternoon times as 13:30, "
+                    "then upload the sheet again.",
+                    page=self.page,
+                )
+            elif slot["start"] != previous["end"]:
                 issues.warn(
                     "slot_gap",
                     f"Time headings jump from {clock(previous['end'])} to {clock(slot['start'])}.",
@@ -152,9 +182,8 @@ class Columns:
         )
 
 
-def parse(grid, filename="", room_pattern=None):
+def parse(grid, filename=""):
     """Read every page or tab. One without headings of its own can only be the rest of the page before."""
-    room_pattern = re.compile(room_pattern or DEFAULT_ROOM)
     issues = Issues()
     headers = {}
     for band in grid.bands():
@@ -183,7 +212,7 @@ def parse(grid, filename="", room_pattern=None):
             )
             continue
         top = header[0].bottom if header else 0
-        page_rows, page_days = _read_page(grid, number, top, columns, room_pattern, sessions, issues)
+        page_rows, page_days = _read_page(grid, number, top, columns, sessions, issues)
         taught = {(normal(r["batch"]), normal(r["group"]), r["day"]) for r in rows}
         if any((normal(r["batch"]), normal(r["group"]), r["day"]) in taught for r in page_rows if r["day"]):
             issues.block(
@@ -236,7 +265,7 @@ def _page_name(grid, number):
     return f"The tab “{name}”" if name else f"Page {number}"
 
 
-def _read_page(grid, page, top, columns, room_pattern, sessions, issues):
+def _read_page(grid, page, top, columns, sessions, issues):
     """Add the classes of one page to `sessions`. Returns its rows and days."""
     slots, tol = columns.slots, grid.tolerance
     first_slot = slots[0]["x0"]
@@ -328,7 +357,7 @@ def _read_page(grid, page, top, columns, room_pattern, sessions, issues):
                 cell,
             )
             continue
-        info = describe(cell.text, room_pattern)
+        info, unsure = describe(cell.text)
         groups = [
             {"batch": r["batch"], "group": r["group"], "all": "all" in normal(r["batch"]).split()}
             for r in covered
@@ -344,12 +373,21 @@ def _read_page(grid, page, top, columns, room_pattern, sessions, issues):
             "source": cell.source(),
         }
         sessions.append(session)
+        names = {normal(g["group"]) for g in groups} | {normal(g["batch"]) for g in groups}
+        # "(A-101)" is a room, unless the group of this row is called A.
+        unsure = unsure or any(normal(room.split("-")[0]) in names for room in info["rooms"] if "-" in room)
         if not info["rooms"]:
             issues.warn(
                 "no_room", f"{info['text']} on {day[0]['label']} {clock(start)} has no room.", session=session
             )
+        elif unsure:
+            issues.warn(
+                "room_text",
+                f"{info['text']} on {day[0]['label']} {clock(start)} was read with room "
+                f"{', '.join(info['rooms'])}. Check it, because the text in the brackets may mean something else.",
+                session=session,
+            )
         if info["named_group"]:
-            names = {normal(g["group"]) for g in groups} | {normal(g["batch"]) for g in groups}
             if normal(info["named_group"]) not in names:
                 issues.warn(
                     "group_mismatch",
@@ -380,6 +418,7 @@ def _check(sessions, issues):
                     "double_booked",
                     f"{a['text']} and {b['text']} overlap for the same group on {a['day_label']}.",
                     session=b,
+                    other=a,
                 )
             rooms = set(a["rooms"]) & set(b["rooms"])
             if rooms and normal(a["subject"]) != normal(b["subject"]):
@@ -388,4 +427,5 @@ def _check(sessions, issues):
                     f"Room {', '.join(sorted(rooms))} hosts {a['text']} and {b['text']} at the same time on "
                     f"{a['day_label']}.",
                     session=b,
+                    other=a,
                 )

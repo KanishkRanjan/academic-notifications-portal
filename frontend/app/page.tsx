@@ -60,6 +60,7 @@ import {
 import { isOffline, keepReady, onReturn, useConnection } from "../lib/saved";
 import { onNotification, phoneState, signOut } from "../lib/phone";
 import { addDays, collegeToday, mondayOf } from "../lib/documents";
+import { postedAt } from "../lib/post-text";
 import {
   api,
   contentAllowed,
@@ -108,11 +109,15 @@ import {
   openedFromList,
   routeId,
   returnToPortalList,
+  agreesToLeave,
+  guard,
   updatePortalLocation,
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
+import { readMissed, reread, wasRead } from "../lib/reread";
 import { plural } from "../lib/reports";
+import { MissedNotice } from "../components/missed-notice";
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -181,9 +186,7 @@ export default function Portal() {
     return [
       ...general,
       ...notices.filter((post) => !listed.has(post.revision_id)),
-    ].sort((a, b) =>
-      (b.published_at ?? "").localeCompare(a.published_at ?? ""),
-    );
+    ].sort((a, b) => Date.parse(postedAt(b)) - Date.parse(postedAt(a)));
   }, [posts, notices]);
   const [readingTree, setReadingTree] = useState<ReadingNode[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
@@ -249,9 +252,24 @@ export default function Portal() {
     menuButton.current?.focus();
     moreButton.current?.focus();
   }
+  // Only the newest reading counts. A late one could show what the person before had.
+  const asked = useRef(0);
+  const readFor = useRef<number>(undefined);
   const refresh = useCallback(async () => {
+    const turn = ++asked.current;
+    const late = () => turn !== asked.current;
     const current = await loadSession();
+    if (late()) return;
     setSession(current);
+    if (readFor.current !== current.user?.id) {
+      // What the person before had goes at once, also when the rest does not load.
+      readFor.current = current.user?.id;
+      setInbox([]);
+      setForms([]);
+      setPolls([]);
+      setPersonal("none");
+      wasRead();
+    }
     const signedIn = current.user && !current.user.must_change_password;
     const mine = signedIn
       ? Promise.all([
@@ -260,6 +278,8 @@ export default function Portal() {
           api("polls", z.array(pollSchema)),
         ])
       : null;
+    const missing = () =>
+      setPersonal((state) => (state === "ready" ? state : "failed"));
     // Read below. Until then a failure here must not count as one that nobody handles.
     mine?.catch(() => {});
     const [currentPosts, currentNotices, audienceTree] = await Promise.all([
@@ -267,16 +287,21 @@ export default function Portal() {
       api("public/announcements", z.array(postSchema)),
       // Only the audience filter needs this, so updates still load without it.
       api("public/audiences", z.array(readingNodeSchema)).catch(() => []),
-    ]);
+    ]).catch((e: unknown) => {
+      if (mine && !late()) missing();
+      throw e;
+    });
+    if (late()) return;
     setPosts(currentPosts);
     setReadingTree(audienceTree);
     setNotices(currentNotices);
     setLoaded(true);
     if (mine) {
       const [i, f, p] = await mine.catch((e: unknown) => {
-        setPersonal((state) => (state === "ready" ? state : "failed"));
+        if (!late()) missing();
         throw e;
       });
+      if (late()) return;
       setInbox(i);
       setForms(f);
       setPolls(p);
@@ -297,6 +322,7 @@ export default function Portal() {
       setPolls([]);
       setPersonal("none");
     }
+    wasRead(refresh);
   }, []);
   useEffect(() => {
     const onHashChange = () => {
@@ -437,6 +463,16 @@ export default function Portal() {
   }, [announcements, focusNotice, postId, view]);
 
   const userId = session?.user?.id;
+  /** Reads the inbox again. Returns what makes a late answer count for nothing. */
+  const readInbox = useCallback(() => {
+    let wanted = true;
+    void api("inbox", z.array(postSchema))
+      .then((rows) => wanted && setInbox(rows))
+      .catch(() => {});
+    return () => {
+      wanted = false;
+    };
+  }, []);
   const opened = useRef(false);
   useEffect(() => {
     if (loading) return;
@@ -445,11 +481,59 @@ export default function Portal() {
       opened.current = true;
       return;
     }
-    if (!["inbox", "overview"].includes(view) || !userId || postId) return;
-    void api("inbox", z.array(postSchema))
-      .then(setInbox)
-      .catch(() => {});
-  }, [view, userId, postId, loading]);
+    if (["inbox", "overview"].includes(view) && userId && !postId)
+      return readInbox();
+  }, [view, userId, postId, loading, readInbox]);
+  // Every page shows how much is unread, so coming back to the portal counts again.
+  useEffect(() => {
+    if (!userId || loading) return;
+    let stop = () => {};
+    const back = () => {
+      stop();
+      if (document.visibilityState === "visible") stop = readInbox();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [userId, loading, readInbox]);
+  // Staff may have published, replaced or closed one since the portal opened.
+  const pollId = view === "polls" ? routeId(params, "poll") : null;
+  const answering =
+    userId && !loading && (view === "forms" || view === "polls")
+      ? `${userId}/${view}/${formVersion ?? pollId ?? ""}`
+      : "";
+  // What the list said about it when that page was opened.
+  const [looked, setLooked] = useState({ key: "", gone: false });
+  const search =
+    looked.key !== answering ? "looking" : looked.gone ? "gone" : "failed";
+  const justRead = useRef(true);
+  useEffect(() => {
+    if (loading) return;
+    const first = justRead.current;
+    justRead.current = false;
+    if (!answering) return;
+    let active = true;
+    const done = (gone: boolean) =>
+      active && setLooked({ key: answering, gone });
+    if (first) {
+      // The portal read both a moment ago, when it opened, or took the copies on this device.
+      done(!isOffline());
+      return;
+    }
+    (view === "forms"
+      ? api("forms", z.array(formSchema)).then((f) => active && setForms(f))
+      : api("polls", z.array(pollSchema)).then((p) => active && setPolls(p))
+    ).then(
+      // A copy on this device may be older than what is looked for.
+      () => done(!isOffline()),
+      () => done(false),
+    );
+    return () => {
+      active = false;
+    };
+  }, [answering, view, loading]);
   useEffect(() => {
     postRequest.current++;
     setReading(null);
@@ -496,17 +580,32 @@ export default function Portal() {
       onReturn((own) => {
         setError("");
         setPersonal((state) => (state === "failed" ? "none" : state));
-        void refresh().catch(() => {});
+        void refresh()
+          .then(() => setLooked((last) => ({ ...last, gone: !isOffline() })))
+          .catch(() => {})
+          .then(readMissed);
         if (own) setVisit((count) => count + 1);
         if (postId) void readPost(postId, revisionId, sourceNotice);
       }),
     [refresh, readPost, postId, revisionId, sourceNotice],
   );
+  /** The pages of the person who signed out never stay on the screen. */
+  async function afterSignOut() {
+    try {
+      await refresh();
+    } catch {
+      window.location.assign("/");
+      return;
+    }
+    setPasswordOpen(false);
+    navigate("overview");
+  }
   function go(destination: string, replace = false) {
+    if (!updatePortalLocation(destination, replace)) return false;
     setError("");
     setMobile(false);
-    updatePortalLocation(destination, replace);
     main.current?.focus();
+    return true;
   }
 
   // A phone that somebody else signs in on stops showing the notifications of the person before.
@@ -517,10 +616,19 @@ export default function Portal() {
   }, [reader, phoneKey]);
   useEffect(() =>
     onNotification((address) => {
-      go(address);
+      if (!go(address)) return;
       // The page may be open already, with what it read before this was sent.
       setVisit((count) => count + 1);
-      void refresh().catch(() => {});
+      const id = routeId(new URL(address, location.href).searchParams, "post");
+      void refresh()
+        .catch(() => {})
+        .then(() => {
+          // The post may be open already, as it was before this was sent. Reading it last also
+          // marks it as read in the inbox that was just read.
+          const shown = new URLSearchParams(window.location.search);
+          if (id && routeId(shown, "post") === id && !shown.has("revision"))
+            void readPost(id, null);
+        });
     }),
   );
 
@@ -559,6 +667,16 @@ export default function Portal() {
         (permission.startsWith("content.") &&
           contentAllowed(a, permission.split(".")[1])),
     ) ?? false;
+  const canAccess = ["roles.manage", "roles.assign", "audit.read"].some(can);
+  const canAdminister = [
+    "roster.manage",
+    "academic.manage",
+    "accounts.provision",
+    "accounts.recover",
+    "accounts.domains",
+    "documents.import",
+    "calendar.manage",
+  ].some(can);
   const canManagePublishing =
     !!session?.areas.some((a) =>
       ["write", "review", "approve", "publish"].some((action) =>
@@ -761,14 +879,7 @@ export default function Portal() {
             </a>
           </>
         )}
-        {(canManagePublishing ||
-          canReport ||
-          can("roles.manage") ||
-          can("academic.manage") ||
-          can("accounts.provision") ||
-          can("accounts.recover") ||
-          can("roster.manage") ||
-          can("documents.import")) && (
+        {(canManagePublishing || canReport || canAccess || canAdminister) && (
           <>
             <div className="nav-label">MANAGE</div>
             {canManagePublishing && (
@@ -799,9 +910,7 @@ export default function Portal() {
                 Reports & controls
               </a>
             )}
-            {(can("roles.manage") ||
-              can("roles.assign") ||
-              can("audit.read")) && (
+            {canAccess && (
               <a
                 className="nav-item"
                 aria-current={view === "access" && !detail ? "page" : undefined}
@@ -812,11 +921,7 @@ export default function Portal() {
                 Permissions
               </a>
             )}
-            {(can("roster.manage") ||
-              can("academic.manage") ||
-              can("accounts.provision") ||
-              can("accounts.recover") ||
-              can("documents.import")) && (
+            {canAdminister && (
               <a
                 className="nav-item"
                 aria-current={view === "roster" && !detail ? "page" : undefined}
@@ -846,10 +951,11 @@ export default function Portal() {
                 aria-label="Sign out"
                 disabled={offline}
                 onClick={async () => {
+                  if (!agreesToLeave()) return;
                   try {
                     await signOut();
-                    await refresh();
-                    navigate("overview");
+                    guard(null);
+                    await afterSignOut();
                   } catch {
                     setError(
                       "You may still be signed in. Check your connection and sign out again.",
@@ -938,6 +1044,7 @@ export default function Portal() {
               </button>
             </div>
           )}
+          <MissedNotice />
           {loading || (postId && reading?.key !== readingKey) ? (
             <div className="loading">
               <span className="spinner" />
@@ -1156,7 +1263,7 @@ export default function Portal() {
                     className={subjects ? " subject-list" : ""}
                     items={filtered}
                     byDay={groupByPostedDay}
-                    posted={(post) => post.published_at ?? post.effective_at}
+                    posted={postedAt}
                     nothing="updates"
                     linked={(post) => post.revision_id === focusNotice}
                     row={(post) => (
@@ -1195,11 +1302,15 @@ export default function Portal() {
                     )}
                     changed={refresh}
                   />
+                ) : formVersion && search === "looking" ? (
+                  <p role="status">Loading form…</p>
                 ) : (
                   <>
-                    {formVersion && (
+                    {formVersion && personal === "ready" && (
                       <p className="notice">
-                        This form version is no longer available to you.
+                        {search === "gone"
+                          ? "You can no longer open this version of the form. If there is a newer one, it is in the list."
+                          : "This form could not be loaded. Load the page again."}
                       </p>
                     )}
                     <FormsPage
@@ -1219,8 +1330,9 @@ export default function Portal() {
               {view === "polls" && (
                 <Polls
                   polls={polls}
-                  chosen={routeId(params, "poll")}
+                  chosen={pollId}
                   ready={personal === "ready"}
+                  search={search}
                   failed={personalFailed}
                   offline={offline}
                   manage={can("poll.manage")}
@@ -1230,7 +1342,7 @@ export default function Portal() {
               {view === "workspace" && session && (
                 <Workspace
                   session={session}
-                  changed={() => void refresh()}
+                  changed={() => void reread(refresh)}
                   build={(form) =>
                     go(
                       form
@@ -1251,7 +1363,7 @@ export default function Portal() {
                       `${workspacePath("forms", "drafts")}?draft=${version}`,
                       true,
                     );
-                    void refresh();
+                    void reread(refresh);
                   }}
                 />
               )}
@@ -1322,7 +1434,7 @@ export default function Portal() {
           }}
           close={() => setLoginOpen(false)}
           loggedIn={async () => {
-            await refresh();
+            await reread(refresh);
             setLoginOpen(false);
             setMobile(false);
             requestAnimationFrame(() => {
@@ -1339,7 +1451,7 @@ export default function Portal() {
           requestNew={() => setRecovery({ kind: "request" })}
           close={() => setRecovery(null)}
           signIn={async () => {
-            await refresh();
+            await reread(refresh);
             setRecovery(null);
             setLoginOpen(true);
           }}
@@ -1355,9 +1467,7 @@ export default function Portal() {
           }}
           signOut={async () => {
             await signOut();
-            await refresh();
-            setPasswordOpen(false);
-            navigate("overview");
+            await afterSignOut();
           }}
         />
       )}
@@ -1433,6 +1543,13 @@ function LoginDialog({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    // Back from Google shows this window again as it was left, still waiting.
+    const back = (event: PageTransitionEvent) =>
+      event.persisted && setBusy(false);
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
   return (
     <Dialog
       heading="login-heading"
@@ -1509,6 +1626,7 @@ function LoginDialog({
           <input
             data-initial-focus=""
             autoComplete="username"
+            autoCapitalize="none"
             required
             value={username}
             onChange={(e) => setUsername(e.target.value)}

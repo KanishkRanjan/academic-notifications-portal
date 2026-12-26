@@ -9,7 +9,7 @@ import {
 } from "react";
 import { ArrowLeft, Check, Plus } from "lucide-react";
 import { z } from "zod";
-import { api, okSchema, type Poll } from "../lib/api";
+import { api, ApiError, okSchema, pollSchema, type Poll } from "../lib/api";
 import { portalPaths } from "../lib/content-navigation";
 import {
   collegeDate,
@@ -18,12 +18,14 @@ import {
   dateTimeInput,
   typedMoment,
 } from "../lib/documents";
-import { openItem, returnToPortalList } from "../lib/portal-location";
+import { mayLeave, openItem, returnToPortalList } from "../lib/portal-location";
 import { plural } from "../lib/reports";
-import { dayName, Due } from "./announcements";
+import { dayInText, dayName, Due } from "./announcements";
+import { useUnsaved } from "../lib/unsaved";
+import { reread } from "../lib/reread";
 import { AudiencePicker } from "./audience-picker";
 import { FirstItem, PlainRow } from "./first-item";
-import { FormDialog, PageHeading, usePage } from "./interaction";
+import { FormDialog, PageHeading, RestoredNote, usePage } from "./interaction";
 import { PageDrawing } from "./signed-out";
 
 const TILE = "#f0e6ff";
@@ -33,11 +35,8 @@ const waiting = (poll: Poll) => poll.eligible && !poll.voted && !closed(poll);
 const byDeadline = (a: Poll, b: Poll) =>
   Date.parse(a.deadline) - Date.parse(b.deadline);
 
-/** A day inside a sentence: "5 Dec", or "yesterday". */
-const day = (value: string) =>
-  dayName(value, "date").replace(/^[TY]/, (letter) => letter.toLowerCase());
 const closing = (poll: Poll) =>
-  `${closed(poll) ? "Closed" : "Closes"} ${day(poll.deadline)}`;
+  `${closed(poll) ? "Closed" : "Closes"} ${dayInText(poll.deadline)}`;
 /** How the answers are kept, for whoever votes and for staff. */
 const kept = (poll: Poll) =>
   poll.mode === "anonymous"
@@ -63,9 +62,11 @@ function outcome(poll: Poll) {
   const { results } = poll;
   if (!results) return about(poll);
   if (results.suppressed)
-    return closed(poll)
+    return poll.closed
       ? `No results, because fewer than ${poll.threshold} people voted`
-      : "Results appear when the poll closes";
+      : closed(poll)
+        ? "Open this poll again to see the result"
+        : "Results appear when the poll closes";
   if (!results.total) return closed(poll) ? "Nobody voted" : "No votes yet";
   const most = Math.max(...results.counts);
   const top = poll.options.filter((_, i) => results.counts[i] === most);
@@ -254,7 +255,7 @@ function ChangePoll({
             mode,
           }),
         });
-        await changed();
+        await reread(changed);
       }}
     >
       {words ? (
@@ -329,7 +330,7 @@ function AnswerPrivacy({
  * the bottom of the screen.
  */
 function PollPage({
-  poll,
+  poll: given,
   next,
   offline,
   changed,
@@ -340,6 +341,9 @@ function PollPage({
   offline: boolean;
   changed: () => Promise<void>;
 }) {
+  // A vote from this page counts at once, also when the portal cannot be read again after it.
+  const [voted, setVoted] = useState(false);
+  const poll = voted ? { ...given, voted } : given;
   const form = useId();
   const heading = useId();
   const [choice, setChoice] = useState<number | null>(null);
@@ -376,10 +380,18 @@ function PollPage({
         choice,
         version: poll.version,
       });
-      await changed();
+      setVoted(true);
       setSaved(true);
+      await reread(changed);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Your vote was not saved.");
+      // A vote whose reply got lost is in all the same.
+      const now = await api("polls", z.array(pollSchema)).catch(() => []);
+      if (now.some(({ id, voted }) => id === poll.id && voted)) {
+        setVoted(true);
+        setSaved(true);
+        if (!(e instanceof ApiError)) setError("");
+      }
     } finally {
       setBusy(false);
     }
@@ -549,13 +561,16 @@ function PollPage({
           danger
           save={async () => {
             await api(`polls/${poll.id}/close`, okSchema, {});
-            await changed();
+            await reread(changed);
           }}
           close={() => setShown(null)}
         >
           <p className="muted">
-            {voters(poll)}. Nobody can vote after this, and students see the
-            result. This cannot be undone.
+            {voters(poll)}. Nobody can vote after this.{" "}
+            {poll.mode === "anonymous"
+              ? `Students see the result only if at least ${poll.threshold} people voted.`
+              : "Students see the result."}{" "}
+            This cannot be undone.
           </p>
         </FormDialog>
       )}
@@ -563,7 +578,7 @@ function PollPage({
   );
 }
 
-function PollCreator({ created }: { created: () => void }) {
+function PollCreator({ created }: { created: () => Promise<void> }) {
   const [title, setTitle] = useState("");
   const [options, setOptions] = useState("");
   const [mode, setMode] = useState("identified");
@@ -571,8 +586,23 @@ function PollCreator({ created }: { created: () => void }) {
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  /** Sending the same poll again, after a lost reply, must not open a second one. */
-  const attempt = useRef({ key: "", id: "" });
+  /**
+   * Sending the same poll again, after a lost reply, must not open a second one. It is kept with what was
+   * typed, because the reply may have been lost before a reload.
+   */
+  const [attempt, setAttempt] = useState({ key: "", id: "" });
+  const work = useUnsaved(
+    "poll:new",
+    { title, options, mode, audience, deadline, attempt },
+    (kept) => {
+      setTitle(kept.title);
+      setOptions(kept.options);
+      setMode(kept.mode);
+      setAudience(kept.audience);
+      setDeadline(kept.deadline);
+      setAttempt(kept.attempt);
+    },
+  );
   return (
     <form
       className="panel editor poll-creator"
@@ -590,23 +620,27 @@ function PollCreator({ created }: { created: () => void }) {
             deadline: collegeMoment(deadline),
           };
           const key = JSON.stringify(poll);
-          if (attempt.current.key !== key)
-            attempt.current = { key, id: crypto.randomUUID() };
+          const { id } =
+            attempt.key === key ? attempt : { id: crypto.randomUUID() };
+          setAttempt({ key, id });
           await api("polls", z.object({ id: z.number() }), {
             ...poll,
-            operation: attempt.current.id,
+            operation: id,
           });
-          created();
+          work.saved();
+          await created();
         } catch (e) {
           setMessage(e instanceof Error ? e.message : "Create failed.");
           setBusy(false);
         }
       }}
     >
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <label className="field">
         Question
         <input
           value={title}
+          maxLength={200}
           onChange={(e) => setTitle(e.target.value)}
           required
         />
@@ -652,6 +686,7 @@ export function Polls({
   polls,
   chosen,
   ready,
+  search,
   failed,
   offline,
   manage,
@@ -661,6 +696,8 @@ export function Polls({
   /** The poll in the address. */
   chosen: number | null;
   ready: boolean;
+  /** What came of looking for the poll in the address, when it is not among these. */
+  search: "looking" | "gone" | "failed";
   /** Shown when the polls could not be loaded. */
   failed: ReactNode;
   offline: boolean;
@@ -682,10 +719,15 @@ export function Polls({
         changed={changed}
       />
     );
+  if (chosen && search === "looking") return <p role="status">Loading poll…</p>;
   return (
     <>
       {chosen && ready && (
-        <p className="notice">This poll is no longer available to you.</p>
+        <p className="notice">
+          {search === "gone"
+            ? "This poll is no longer available to you."
+            : "This poll could not be loaded. Load the page again."}
+        </p>
       )}
       <PageHeading
         title="Polls"
@@ -694,7 +736,9 @@ export function Polls({
             <button
               className="button primary"
               aria-expanded={creating}
-              onClick={() => setCreating((shown) => !shown)}
+              onClick={() => {
+                if (mayLeave()) setCreating((shown) => !shown);
+              }}
             >
               <Plus size={17} aria-hidden="true" />
               Create a poll
@@ -704,9 +748,9 @@ export function Polls({
       />
       {creating && (
         <PollCreator
-          created={() => {
+          created={async () => {
+            await reread(changed);
             setCreating(false);
-            void changed();
           }}
         />
       )}

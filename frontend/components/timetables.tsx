@@ -10,9 +10,11 @@ import {
 } from "../lib/content-navigation";
 import {
   addDays,
+  changedFields,
   classTitle,
   collegeToday,
   dateLabel,
+  daysOffWithin,
   documentSummarySchema,
   groupLabel,
   mondayOf,
@@ -49,6 +51,7 @@ import {
 import { Dialog, LoadError, SectionTabs, FileField } from "./interaction";
 import { Picker, type PickerNode } from "./picker";
 import { moment } from "../lib/reports";
+import { asking, draftOf, keepDraft } from "../lib/saved";
 
 const listSchema = z.array(timetableSummarySchema);
 const tabs = [
@@ -341,30 +344,26 @@ function DateFields({
   values,
   onChange,
   period,
+  limits = period,
   optional = false,
 }: {
   values: Values;
   onChange: (values: Values) => void;
   period?: Period | null;
+  /** The dates to choose from, when they can also be in another year than `period`. */
+  limits?: Pick<Period, "starts" | "ends"> | null;
   optional?: boolean;
 }) {
-  const [off, setOff] = useState("");
+  const [day, setDay] = useState("");
   const monday = mondayOf(collegeToday());
-  const set = (change: Partial<Values>) => {
-    const next = { ...values, ...change };
-    onChange({
-      ...next,
-      days_off: next.days_off.filter(
-        (d) => next.starts_on <= d && d <= next.ends_on,
-      ),
-    });
-  };
+  const set = (change: Partial<Values>) => onChange({ ...values, ...change });
+  const off = daysOffWithin(values);
   const within = (date: string) =>
-    period
-      ? date < period.starts
-        ? period.starts
-        : date > period.ends
-          ? period.ends
+    limits
+      ? date < limits.starts
+        ? limits.starts
+        : date > limits.ends
+          ? limits.ends
           : date
       : date;
   const range = !!values.starts_on && !!values.ends_on;
@@ -383,8 +382,8 @@ function DateFields({
           <input
             type="date"
             required={!optional || !!values.ends_on}
-            min={period?.starts}
-            max={period?.ends}
+            min={limits?.starts}
+            max={limits?.ends}
             value={values.starts_on}
             onChange={(e) => set({ starts_on: e.target.value })}
           />
@@ -394,8 +393,8 @@ function DateFields({
           <input
             type="date"
             required={!optional || !!values.starts_on}
-            min={values.starts_on || period?.starts}
-            max={period?.ends}
+            min={values.starts_on || limits?.starts}
+            max={limits?.ends}
             value={values.ends_on}
             onChange={(e) => set({ ends_on: e.target.value })}
           />
@@ -428,7 +427,7 @@ function DateFields({
         )}
       </div>
       {range && (
-        <details open={values.days_off.length > 0 || undefined}>
+        <details open={off.length > 0 || undefined}>
           <summary>Days off (optional)</summary>
           <div className="timetable-dates">
             <label className="field">
@@ -437,30 +436,30 @@ function DateFields({
                 type="date"
                 min={values.starts_on}
                 max={values.ends_on}
-                value={off}
-                onChange={(e) => setOff(e.target.value)}
+                value={day}
+                onChange={(e) => setDay(e.target.value)}
               />
             </label>
             <button
               type="button"
               className="button"
               disabled={
-                !validDate(off) ||
-                off < values.starts_on ||
-                off > values.ends_on ||
-                values.days_off.includes(off)
+                !validDate(day) ||
+                day < values.starts_on ||
+                day > values.ends_on ||
+                off.includes(day)
               }
               onClick={() => {
-                set({ days_off: [...values.days_off, off].sort() });
-                setOff("");
+                set({ days_off: [...values.days_off, day].sort() });
+                setDay("");
               }}
             >
               Add day off
             </button>
           </div>
-          {values.days_off.length > 0 && (
+          {off.length > 0 && (
             <ul className="timetable-days-off">
-              {values.days_off.map((day) => (
+              {off.map((day) => (
                 <li key={day}>
                   {dateLabel(day, {
                     weekday: "short",
@@ -576,6 +575,7 @@ function NewTimetable() {
                   kind: "timetable",
                   batches: batches.map(Number),
                   ...current,
+                  days_off: daysOffWithin(current),
                 })
               : await postFiles(
                   "documents",
@@ -587,6 +587,7 @@ function NewTimetable() {
                     ...(current.starts_on && {
                       starts_on: current.starts_on,
                       ends_on: current.ends_on,
+                      days_off: daysOffWithin(current).join(","),
                     }),
                   },
                   documentSummarySchema,
@@ -724,7 +725,7 @@ function Draft({
           {doc.batches.length > 0 &&
             doc.batches.join(", ") !== doc.title &&
             ` · ${doc.batches.join(", ")}`}
-          {doc.replaces &&
+          {doc.replaces_shown &&
             editable &&
             " · Students see the published timetable until you publish this one."}
           {!editable && doc.published_at && ` · ${STATE_LABEL[doc.state]}`}
@@ -759,7 +760,28 @@ function Draft({
   );
 }
 
-type Run = (action: string, body: unknown) => Promise<TimetableDetail>;
+type Run = (
+  action: string,
+  body: unknown,
+  quietly?: boolean,
+) => Promise<TimetableDetail>;
+
+/** The draft's batches with these added or left out. One that somebody else added meanwhile stays. */
+async function batchesWith(
+  doc: TimetableDetail,
+  added: number[],
+  dropped: number[],
+) {
+  const now = await api(`documents/${doc.id}`, timetableDetailSchema).catch(
+    () => doc,
+  );
+  return [
+    ...new Set([
+      ...now.context.batches.filter((b) => !dropped.includes(b)),
+      ...added,
+    ]),
+  ];
+}
 
 function DraftDetails({
   doc,
@@ -770,15 +792,13 @@ function DraftDetails({
   busy: boolean;
   run: Run;
 }) {
-  const directory = useRoute(
-    doc.typed ? "timetables" : null,
-    timetableDirectorySchema,
-  );
-  const [values, setValues] = useState<Values>({
+  const directory = useRoute("timetables", timetableDirectorySchema);
+  const [saved] = useState<Values>({
     starts_on: doc.starts_on ?? "",
     ends_on: doc.ends_on ?? "",
     days_off: doc.context.days_off,
   });
+  const [values, setValues] = useState(saved);
   const [chosen, setChosen] = useState(doc.context.batches.map(String));
   const [title, setTitle] = useState(doc.title);
   const next = directory.data?.next?.batches ?? [];
@@ -786,15 +806,42 @@ function DraftDetails({
   const known = next.some((b) => doc.context.batches.includes(b.id))
     ? next
     : (directory.data?.batches ?? []);
+  // A sheet is for whichever year its dates are in, so the dates of every open year can be chosen.
+  const years = [
+    directory.data?.period,
+    directory.data?.next?.period,
+    doc.period,
+  ].filter((year): year is Period => !!year);
+  const period = doc.typed
+    ? doc.period
+    : (years.find(
+        (y) => y.starts <= values.starts_on && values.starts_on <= y.ends,
+      ) ?? years[0]);
+  const limits =
+    doc.typed || !years.length
+      ? doc.period
+      : {
+          starts: years.map((y) => y.starts).sort()[0],
+          ends: years.map((y) => y.ends).sort()[years.length - 1],
+        };
   return (
     <form
       className="panel stack"
       onSubmit={async (event) => {
         event.preventDefault();
+        const before = doc.context.batches;
+        const now = chosen.map(Number);
+        const added = now.filter((b) => !before.includes(b));
+        const dropped = before.filter((b) => !now.includes(b));
         await run("details", {
-          ...values,
+          ...changedFields(saved, {
+            ...values,
+            days_off: daysOffWithin(values),
+          }),
           ...(title !== doc.title && { title }),
-          ...(doc.typed && { batches: chosen.map(Number) }),
+          ...(added.length + dropped.length > 0 && {
+            batches: await batchesWith(doc, added, dropped),
+          }),
         }).then(
           () => updatePortalParams({ step: "check" }),
           () => {},
@@ -819,7 +866,12 @@ function DraftDetails({
           </span>
         </div>
       )}
-      <DateFields values={values} onChange={setValues} period={doc.period} />
+      <DateFields
+        values={values}
+        onChange={setValues}
+        period={period}
+        limits={limits}
+      />
       <label className="field">
         Name (only staff see it)
         <input
@@ -1118,15 +1170,11 @@ function Fix({
     <button
       type="button"
       className="button"
-      onClick={() =>
+      onClick={async () =>
         void run(
           "details",
           doc.typed
-            ? {
-                batches: doc.context.batches.filter(
-                  (b) => String(b) !== refused,
-                ),
-              }
+            ? { batches: await batchesWith(doc, [], [Number(refused)]) }
             : { left_out: [...doc.context.left_out, refused] },
         ).catch(() => {})
       }
@@ -1295,7 +1343,7 @@ function ClassEditor({
   const [chosen, setChosen] = useState<Group[]>(
     row?.groups?.filter((g) => !g.gone) ?? (whole.length === 1 ? whole : []),
   );
-  const [fields, setFields] = useState({
+  const [opened] = useState({
     day: row?.day ?? day,
     start: row?.start ?? "",
     end: row?.end ?? "",
@@ -1304,6 +1352,7 @@ function ClassEditor({
     rooms: row?.rooms?.join(", ") ?? "",
     reason: "",
   });
+  const [fields, setFields] = useState(opened);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1316,6 +1365,22 @@ function ClassEditor({
     !!g.group && chosen.some((c) => c.batch === g.batch && !c.group);
   const set = (change: Partial<typeof fields>) =>
     setFields((current) => ({ ...current, ...change }));
+  const values = (from: typeof fields, groups: Group[]) => ({
+    day: from.day,
+    start: from.start,
+    end: from.end,
+    subject: from.subject,
+    kind: from.kind,
+    rooms: from.rooms
+      .split(/[,&]/)
+      .map((r) => r.trim())
+      .filter(Boolean),
+    groups: groups.map((g) =>
+      g.batch_id === undefined
+        ? { batch: g.batch, group: g.group }
+        : { batch_id: g.batch_id, lab_id: g.lab_id ?? null },
+    ),
+  });
 
   return (
     <Dialog heading="timetable-class-heading" onDismiss={close}>
@@ -1334,28 +1399,14 @@ function ClassEditor({
             setError("Choose who the class is for.");
             return;
           }
+          const entered = values(fields, chosen);
+          const changes = row
+            ? changedFields(values(opened, row.groups ?? []), entered)
+            : entered;
+          if (!Object.keys(changes).length) return close();
           setBusy(true);
           try {
-            await save(
-              row?.key ?? "new",
-              {
-                day: fields.day,
-                start: fields.start,
-                end: fields.end,
-                subject: fields.subject,
-                kind: fields.kind,
-                rooms: fields.rooms
-                  .split(/[,&]/)
-                  .map((r) => r.trim())
-                  .filter(Boolean),
-                groups: chosen.map((g) =>
-                  g.batch_id === undefined
-                    ? { batch: g.batch, group: g.group }
-                    : { batch_id: g.batch_id, lab_id: g.lab_id ?? null },
-                ),
-              },
-              fields.reason,
-            );
+            await save(row?.key ?? "new", changes, fields.reason);
             if (!again.current) return close();
             setSaved(
               `Added ${fields.subject} on ${WEEKDAYS[fields.day]}, ${fields.start}–${fields.end}.`,
@@ -1531,6 +1582,7 @@ function reviewed(doc: TimetableDetail) {
     doc.starts_on,
     doc.ends_on,
     doc.context.days_off,
+    doc.covers,
   ]);
 }
 
@@ -1551,8 +1603,57 @@ function Publish({
     `documents/${doc.id}/plan`,
     timetablePlanSchema,
   );
-  const [note, setNote] = useState(doc.context.note);
+  const person = asking() || 0;
+  const draft = `timetable-note:${doc.id}`;
+  // A note whose own save failed waits on this device.
+  const [note, setNote] = useState(() => {
+    const words = person ? draftOf(draft, person, "")?.note : null;
+    return typeof words === "string" ? words : doc.context.note;
+  });
   const [problem, setProblem] = useState("");
+  const kept = useRef(doc.context.note);
+  /** Save the note. Tells whether the rest of the timetable is still what was on screen. */
+  async function keep(quietly = false) {
+    const before = kept.current;
+    kept.current = note.trim();
+    try {
+      const next = await run("details", { note }, quietly);
+      keepDraft(draft, person, null);
+      const same = reviewed(next) === reviewed(doc);
+      if (!same) {
+        setProblem(
+          "Someone else changed this timetable, or published another one for the same batches, while it was open here. Check it again, then publish.",
+        );
+        retry();
+      }
+      return { next, same };
+    } catch (err) {
+      kept.current = before;
+      if (person) keepDraft(draft, person, { note });
+      throw err;
+    }
+  }
+  // The note saves itself, also for those who cannot publish and when another step is opened.
+  const leave = () => {
+    const changed = note.trim() !== kept.current;
+    if (changed) void keep(true).catch(() => {});
+    return changed;
+  };
+  const leaving = useRef(leave);
+  useEffect(() => {
+    leaving.current = leave;
+  });
+  useEffect(() => {
+    // Closing the tab is too quick for that, so the browser asks while the note is saved.
+    const closing = (event: BeforeUnloadEvent) => {
+      if (leaving.current()) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", closing);
+    return () => {
+      window.removeEventListener("beforeunload", closing);
+      leaving.current();
+    };
+  }, []);
   if (error) return <LoadError message={error} retry={retry} />;
   if (!data) return <p role="status">Checking who is affected…</p>;
   const { plan } = data;
@@ -1568,20 +1669,16 @@ function Publish({
     try {
       let current = doc;
       if (note.trim() !== doc.context.note) {
-        current = await run("details", { note });
-        if (reviewed(current) !== reviewed(doc)) {
-          setProblem(
-            "Someone else changed this timetable while it was open here. Check it again, then publish.",
-          );
-          retry();
-          return;
-        }
+        const { next, same } = await keep();
+        if (!same) return;
+        current = next;
       }
       await run("publish", { fingerprint: current.fingerprint });
       done(told);
     } catch {
       // The reason is shown above; the draft may have moved on, so read it again.
       reload();
+      retry();
     }
   }
   return (
@@ -1652,6 +1749,7 @@ function Publish({
           value={note}
           placeholder="For example: Thursday’s lab moves to room 605."
           onChange={(e) => setNote(e.target.value)}
+          onBlur={leave}
         />
         <span className="fine-print">
           Shown above their classes and in the notification.

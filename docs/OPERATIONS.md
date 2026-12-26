@@ -31,7 +31,7 @@ The command writes a random initial password to `.runtime/owner-credentials.txt`
 
 After signing in, create the academic year, batches, intake cohort and subject offerings, then add students. `academic.manage`, `accounts.provision` and `roster.manage` are separate college-wide permissions that can be assigned through custom bundles. A publishing permission alone does not grant account administration.
 
-Before the next academic year, use **Batches → Start new year**. Confirming needs both `roster.manage` and `academic.manage`. It creates the period, batches, lab groups and chosen subjects, and schedules every student's placement. No cron job is needed: effective-dated memberships take over at the start date. A subject whose batch or lab group does not exist next year is listed for you to add by hand. Students added after confirming are not in the plan; place them in next year's batch from the Batches page. If the year change is started late, students move from the moment it is confirmed. Batches, sizes and lab groups are managed from the same page with `academic.manage`; changing students' labs also needs `roster.manage`. A size is a warning, not a limit. Removing a batch or lab that was ever used archives it, so reports and history stay complete, and its name can be used again. Class calendars in Google follow a new name of a batch or lab group within a minute or so. A year change, or any other move, can be undone from Batches until 14 days after it takes effect. Preserve audit and membership history during any privileged maintenance.
+Before the next academic year, use **Batches → Start new year**. Confirming needs both `roster.manage` and `academic.manage`. It creates the period, batches, lab groups and chosen subjects, and schedules every student's placement. No cron job is needed: effective-dated memberships take over at the start date. A subject whose batch or lab group does not exist next year is listed for you to add by hand. Batches, lab groups and subjects that next year already has stay, and the set-up names them. Students added after confirming are not in the plan. The Batches page lists them under **Next year → Not in the plan**, and those who graduate or withdraw under **Leaving before it**; both can be given a place in next year's batches there. If the year change is started late, students move from the moment it is confirmed. Batches, sizes and lab groups are managed from the same page with `academic.manage`; changing students' labs also needs `roster.manage`. A size is a warning, not a limit. Removing a batch or lab that was ever used archives it, so reports and history stay complete, and its name can be used again. Class calendars in Google follow a new name of a batch or lab group within a minute or so. A year change, or any other move, can be undone from Batches until 14 days after it takes effect. Preserve audit and membership history during any privileged maintenance.
 
 ## Configuration
 
@@ -67,6 +67,8 @@ Do not put real student email addresses in a demo database configured to use SES
 
 This runs every job on time until it is stopped: account mail, notifications, Calendar and Meet jobs every minute; reminders and the cleanup of old limits once a day, from seven in the morning at the college. A daily job that fails is tried again every minute until midnight. The production containers start it as the `jobs` service. Each job can also be run alone, such as `./scripts/manage deliver_notifications`. A job with a problem is logged by its name and does not hold up the others.
 
+Account mail goes out every 20 seconds or so, also while a long job is under way, because somebody waits for a sign-in link. When the service is stopped, the running job ends the email or call that it is at; the rest waits for the next start. Compose gives it 60 seconds for that. A mail server that does not answer is given up after 15 seconds, and the email is tried again.
+
 `queue_reminders` first asks students who joined after a policy was published for the current policies; signing in does the same for one student at once. `queue_reminders` finds posts that ask students for something: to open a link or file, confirm reading, reply, or fill in a form or poll. It reminds the students who have not done it the day before the deadline and once after it, or weekly without a deadline. A form or poll is reminded by its own deadline and only the day before, because it cannot be answered late. A missed day is caught up on the next run. A student is never reminded about the same post twice in a day, whether staff or the portal sent it. Staff reminders use the same delivery command. Observe `Outbox` and `DeliveryAttempt` in the owner data inspector or secured reports. Email failures retain a generic diagnostic to avoid storing credentials or provider payloads. Inspect provider logs separately without logging message bodies. A post with a problem is named in the log by its version, and the other posts still get their reminders.
 
 Uploads remain unavailable without a scanner. Run `scan_uploads --watch` under supervision and schedule official ClamAV signature updates. The adapter distinguishes clean, rejected and operational-error outcomes. Local real-engine verification passed; production scanner service deployment remains separate. See [upload operations](UPLOADS.md).
@@ -83,7 +85,7 @@ SES uses the same AWS sign-in as the file storage, so there is no mail password.
 
 A new SES account is in the sandbox: 200 emails in 24 hours, one a second, and only to confirmed addresses. That cannot serve a college. An operator asks for production access in the SES console, after confirming the domain, and AWS decides on the limits. Count one email for each student, post and reminder: 1,000 students and three posts a day are 3,000 emails.
 
-`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
+`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. They ask for it again every hour, and a minute after SES did not answer; without an answer they send one email a second. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. The same happens when SES cannot be reached. When SES took the request but its answer was lost, it may have sent the email, so that one email counts as a try and the others wait. Other mail servers are treated the same way. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
 
 Try it with `./scripts/manage sendtestemail name@college.example`.
 
@@ -97,7 +99,7 @@ Notifications go through the push service of each phone's browser: Google, Apple
 
 Put the printed `PUSH_PRIVATE_KEY` line in the private `.env`, and set `PUSH_CONTACT` to a `mailto:` or `https:` address where those services can reach the operator. Both are needed; without them the feature is off. Keep the key: after a change every phone has to be turned on again. The portal must be served over HTTPS, and the server must be able to reach `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`. No other address is accepted or called, and redirects are not followed.
 
-`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
+`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. One that cannot be reached is tried again until it can, and is asked only once in a run. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
 
 ## Account invitations and recovery
 
@@ -124,7 +126,7 @@ Limits use hashed identifiers and PostgreSQL transactions across workers. Recove
 
 The application uses `REMOTE_ADDR`. Behind the supplied gateway that would be the gateway for everybody, so the gateway writes the real address into `X-Client-Address`, replacing whatever a visitor sent. Never set `TRUST_CLIENT_ADDRESS=1` where Django can be reached without that gateway. If another proxy is put in front of the gateway, such as Cloudflare's, name its addresses in Caddy's `trusted_proxies` first, or all its visitors count as one. Django Admin and infrastructure-level login protection remain separate deployment responsibilities.
 
-`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions, form files that were never sent and previews of uploaded student lists. To run them alone:
+`run_jobs` includes the account-mail worker and the daily pruning of expired rate counters, ended sessions, form files that can no longer be sent and previews of uploaded student lists. To run them alone:
 
 ```sh
 ./scripts/manage deliver_account_mail
@@ -150,7 +152,7 @@ Roster previews store identity data and the proposed group assignments. Each pre
 | Guesses of the current password in an open session | 10 in 15 minutes | the `password` route in `backend/portal/api.py` |
 | Signing in at `/admin` | not possible. The data inspector opens for the owner after signing in to the portal, which limits wrong passwords | `backend/portal/admin.py` |
 | Reading one uploaded seating plan or timetable | 30 seconds and 512 MB, in a process without the portal's secrets, one at a time | `backend/portal/document_import/apart.py` |
-| Form files that were never sent | deleted after 15 days, because a page keeps unsent answers for 14 | `prune_uploads` |
+| Form files that were never sent | deleted after 15 days, once the form is closed or replaced, or the scan rejected the file | `prune_uploads` |
 | Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
 
 A worker has 12 threads, and those that wait for a large message are never more than 8. Change `AT_A_TIME` together with `--threads` in `deploy/backend.Dockerfile`.
@@ -178,7 +180,7 @@ docker compose -f deploy/compose.yml run --rm backend python backend/manage.py b
   --credentials-file /app/.runtime/mail/initial-owner.txt
 ```
 
-Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider.
+Retrieve the private initial credentials from the mail volume and change the password through the portal. Keep operator credentials outside the upload directory. With the supplied local gateway, export the CA from `gateway:/data/caddy/pki/authorities/local/root.crt` and trust it only in the rehearsal client. Use a trusted certificate for the college origin. `GET /api/health` checks the connection and access to the portal state table. It does not check every worker or external provider. A page that fails leaves one line in the log of `backend`, with its address, the kind of error and where in the code it was. The text of the error is left out, because it can repeat an answer or an email address.
 
 Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV and the FreshClam updater. The worker reads uploads from S3. ClamAV gets each file over a socket, mounts the signatures read-only and has no network and no secrets. Failed scans keep files in quarantine. Monitor signature age, queue depth and scan errors. The `jobs` service runs the email, reminder, account mail, Calendar and Meet jobs. Keep the demo seed and test credentials confined to isolated rehearsal environments.
 
@@ -198,7 +200,29 @@ Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV 
 
 The first start takes a while, because the server builds the images itself. Its log is `/var/log/portal-setup.log`. `--demo` fills the database with invented people once and leaves the sign-ins of the demo staff in the encrypted parameter `/campus/logins`. Leave it out for a real college and create the owner with `bootstrap_college`.
 
-To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The gateway starts anew each time, because it reads its rules only then. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`. All visitors reach Django through Caddy, so limits by connection address count them together.
+To update, run `git -C /opt/portal pull` and `deploy/server-setup` with the same values in a session on the server. The gateway starts anew each time, because it reads its rules only then. The site asks search engines to stay away, and `/admin` is closed from outside; both are in `deploy/Caddyfile.public`.
+
+#### A database from another version
+
+While the portal is in development it has one database migration, which is made anew whenever the tables change. `migrate` does not notice that, so an older database stays as it was. The `init` service therefore runs `check_tables` after `migrate`. When the tables are not the ones that this version needs, the start stops and nothing is changed. `deploy/server-setup` runs this check before it touches the running portal, so the old version stays up. It names the tables that differ.
+
+There is no way to keep the data of such a database. The owner of the portal decides what happens to it. Until then, stay on the version that made it. Portals with real students need real migrations first.
+
+A demonstration can be made again. This **erases everything in its database**: people, posts, answers and sign-ins. Run it as root on the server, after `deploy/server-setup` has built the new version and stopped:
+
+```sh
+cd /opt/portal
+umask 077
+portal() { docker compose --env-file /srv/portal/compose.env -f deploy/compose.yml -f deploy/compose.public.yml --profile scanning "$@"; }
+portal stop backend jobs scanner
+portal run --rm --no-deps -T -e DEBUG=1 backend sh -ec 'python backend/manage.py seed_demo --reset >&2 && python backend/manage.py fill_demo >&2 && cat .runtime/demo-credentials.txt' > /srv/portal/logins
+aws ssm put-parameter --region REGION --name /campus/logins --type SecureString --overwrite --value file:///srv/portal/logins
+rm /srv/portal/logins
+```
+
+Then run `deploy/server-setup` again. The new sign-ins of the demo staff are in `/campus/logins`. Files of the old demonstration stay in the bucket.
+
+On your own computer, `./scripts/manage check_tables` tells whether the database fits, and `./scripts/manage seed_demo --reset` makes it again.
 
 `deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
 

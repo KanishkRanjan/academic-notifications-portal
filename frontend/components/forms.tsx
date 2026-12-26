@@ -1,5 +1,10 @@
 "use client";
-import { useId, useState, type CSSProperties } from "react";
+import {
+  useId,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+} from "react";
 import { z } from "zod";
 import {
   Plus,
@@ -34,7 +39,8 @@ import {
 import { dateTimeInput, typedMoment } from "../lib/documents";
 
 import { AudiencePicker } from "./audience-picker";
-import { PageHeading } from "./interaction";
+import { useUnsaved } from "../lib/unsaved";
+import { PageHeading, RestoredNote } from "./interaction";
 import { ResponseUpload } from "./uploads";
 import { IconField, suggestIcon } from "./post-icon";
 
@@ -81,6 +87,44 @@ export const answered = (value: unknown) =>
     (Array.isArray(value) && !value.length)
   );
 
+/**
+ * One line that is typed. What stands in it stays as it was typed: a number that is written back
+ * while somebody types turns "9.0" into "9", and 9.05 into 95.
+ */
+function TypedAnswer({
+  value,
+  onChange,
+  ...input
+}: Omit<ComponentProps<"input">, "value" | "onChange"> & {
+  value: unknown;
+  onChange: (value: string | number) => void;
+}) {
+  // The text and the answer it stands for. Another answer from outside takes its place.
+  const [typed, setTyped] = useState({ text: String(value ?? ""), value });
+  return (
+    <input
+      {...input}
+      value={typed.value === value ? typed.text : String(value ?? "")}
+      onChange={(e) => {
+        const text = e.target.value;
+        const next = input.type === "number" && text ? Number(text) : text;
+        setTyped({ text, value: next });
+        onChange(next);
+      }}
+    />
+  );
+}
+
+/** The questions whose number or date the browser cannot read. It gives those as empty. */
+export const unreadable = (fields: Field[]) =>
+  fields
+    .filter(
+      ({ id }) =>
+        document.getElementById(`question-${id}`)?.querySelector("input")
+          ?.validity.badInput,
+    )
+    .map(({ id }) => id);
+
 export function FormFields({
   fields,
   values,
@@ -89,6 +133,7 @@ export function FormFields({
   disabled = false,
   onUploadBusy,
   missing = [],
+  unclear = [],
 }: {
   fields: Field[];
   values: Record<string, unknown>;
@@ -98,18 +143,26 @@ export function FormFields({
   onUploadBusy?: (key: string, busy: boolean) => void;
   /** Required questions that were still empty when the form was sent. */
   missing?: string[];
+  /** Questions whose answer could not be read when the form was sent. */
+  unclear?: string[];
 }) {
   const instance = useId();
   return (
     <div className="questions">
       {fields.map((field) => {
         const label = `${instance}-${field.id}`;
-        const empty = missing.includes(field.id);
+        const problem = unclear.includes(field.id)
+          ? field.type === "date"
+            ? "Enter the whole date."
+            : "Enter one number, such as 12 or 7.5."
+          : missing.includes(field.id)
+            ? "Answer this question to send the form."
+            : "";
         const about = {
           "aria-labelledby": label,
           "aria-required": field.required || undefined,
-          "aria-invalid": empty || undefined,
-          "aria-describedby": empty ? `${label}-missing` : undefined,
+          "aria-invalid": !!problem || undefined,
+          "aria-describedby": problem ? `${label}-missing` : undefined,
         };
         const options = field.options ?? [];
         const one =
@@ -164,7 +217,9 @@ export function FormFields({
               >
                 <option value="">Choose an option</option>
                 {options.map((option) => (
-                  <option key={option}>{option}</option>
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
                 ))}
               </select>
             ) : field.type === "textarea" ? (
@@ -193,24 +248,18 @@ export function FormFields({
                 versionId={versionId}
                 value={values[field.id]}
                 disabled={disabled}
+                optional={!field.required}
                 onChange={(value) => onChange(field.id, value)}
                 onBusyChange={(busy) => onUploadBusy?.(field.id, busy)}
               />
             ) : (
-              <input
+              <TypedAnswer
                 {...about}
                 disabled={disabled}
-                type={field.type === "text" ? "text" : field.type}
+                type={field.type}
                 step={field.type === "number" ? "any" : undefined}
-                value={String(values[field.id] ?? "")}
-                onChange={(e) =>
-                  onChange(
-                    field.id,
-                    field.type === "number" && e.target.value !== ""
-                      ? Number(e.target.value)
-                      : e.target.value,
-                  )
-                }
+                value={values[field.id]}
+                onChange={(value) => onChange(field.id, value)}
               />
             )}
             {one && !field.required && !disabled && !!values[field.id] && (
@@ -229,9 +278,9 @@ export function FormFields({
                 Clear answer
               </button>
             )}
-            {empty && (
+            {problem && (
               <p id={`${label}-missing`} className="question-missing">
-                Answer this question to send the form.
+                {problem}
               </p>
             )}
           </div>
@@ -261,6 +310,19 @@ export function FormBuilder({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const work = useUnsaved(
+    `form:${initial?.version_id ?? "new"}`,
+    { title, description, icon, audience, deadline, editable, fields },
+    (kept) => {
+      setTitle(kept.title);
+      setDescription(kept.description);
+      setIcon(kept.icon);
+      setAudience(kept.audience);
+      setDeadline(kept.deadline);
+      setEditable(kept.editable);
+      setFields(kept.fields);
+    },
+  );
   const field = fields.find((f) => f.id === selected);
   function orderedTree(): TreeState {
     const nodes: Record<string, Node> = {};
@@ -320,10 +382,15 @@ export function FormBuilder({
           </button>
         }
       />
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <div className="form-meta">
         <label className="field">
           Form title
-          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input
+            value={title}
+            maxLength={200}
+            onChange={(e) => setTitle(e.target.value)}
+          />
         </label>
         <AudiencePicker
           kind="form"
@@ -381,7 +448,7 @@ export function FormBuilder({
       ) : (
         <div className="builder-grid">
           <aside className="panel toolbox">
-            <h3>Add a field</h3>
+            <h2>Add a field</h2>
             <p className="muted small">Choose a field to add to your form.</p>
             {Object.entries(fieldLabels).map(([key, label]) => {
               const Icon = fieldIcons[fieldType(key)];
@@ -405,7 +472,7 @@ export function FormBuilder({
             {fields.length === 0 ? (
               <div className="empty">
                 <ListChecks size={34} />
-                <h3>Your form starts here</h3>
+                <h2>Your form starts here</h2>
                 <p>Add a field from the panel to get started.</p>
               </div>
             ) : (
@@ -460,13 +527,14 @@ export function FormBuilder({
             )}
           </div>
           <aside className="panel properties">
-            <h3>Field properties</h3>
+            <h2>Field properties</h2>
             {field ? (
               <>
                 <label className="field">
                   Label
                   <input
                     value={field.label}
+                    maxLength={200}
                     onChange={(e) => patch({ label: e.target.value })}
                   />
                 </label>
@@ -527,6 +595,7 @@ export function FormBuilder({
                   ...(initial ? { form_id: initial.id } : { audience }),
                 },
               );
+              work.saved();
               saved(result.version_id);
             } catch (e) {
               setMessage(e instanceof Error ? e.message : "Save failed.");

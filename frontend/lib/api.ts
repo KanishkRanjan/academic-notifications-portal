@@ -256,6 +256,8 @@ export const pollSchema = z.object({
   mode: z.enum(["identified", "anonymous"]),
   deadline: z.string(),
   opened: z.boolean(),
+  /** Whether it was over when it was read. A copy on a device from before may not say. */
+  closed: z.boolean().default(false),
   threshold: z.number(),
   /** Names what a voter reads, so that nobody votes in a poll that was corrected meanwhile. */
   version: z.string(),
@@ -420,6 +422,8 @@ export async function upload(path: string, file: File, reason?: string) {
     credentials: "same-origin",
     headers: { "X-CSRFToken": csrf },
     body,
+  }).catch(() => {
+    throw new Error(UNREACHABLE);
   });
   const result: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(result, "The file could not be uploaded.");
@@ -469,15 +473,13 @@ export function contentAllowed(
   action: string,
   kind?: string,
 ): boolean {
-  return (
-    area.permissions.includes(`content.${action}`) ||
-    area.permissions.some((p) =>
-      kind
-        ? p === `content.${kind}.${action}`
-        : p.startsWith("content.") &&
-          p.split(".").length === 3 &&
-          p.endsWith(`.${action}`),
-    )
+  // The server lists every type that “Any type” stands for, and leaves out a type that is denied.
+  return area.permissions.some((p) =>
+    kind
+      ? p === `content.${kind}.${action}`
+      : p.startsWith("content.") &&
+        p.split(".").length === 3 &&
+        p.endsWith(`.${action}`),
   );
 }
 
@@ -492,8 +494,23 @@ const workspacePostSchema = detailSchema.extend({
   seating_plan: z.boolean(),
   /** For an unpublished version of a published post. `problem` says why it cannot be a quiet fix. */
   correction: z
-    .object({ students: z.number(), problem: z.string() })
+    .object({
+      students: z.number(),
+      /** Whether the published version that starts last has started. */
+      begun: z.boolean(),
+      problem: z.string(),
+      /** Planned versions that would later take the place of this one. */
+      waiting: z.array(
+        z.object({ title: z.string(), effective_at: z.string() }),
+      ),
+      /** Newer than the version this draft was started from, so the draft may lack its changes. */
+      newer: z
+        .object({ title: z.string(), effective_at: z.string() })
+        .nullable(),
+    })
     .nullable(),
+  /** The start somebody chose, or null when it starts on publication. */
+  starts: z.string().nullable(),
   /** Names this content, so that nobody approves or publishes something they have not seen. */
   version: z.string(),
   /** This person wrote it or changed its text or files, and so cannot approve it. */

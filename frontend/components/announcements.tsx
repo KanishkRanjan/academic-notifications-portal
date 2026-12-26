@@ -7,6 +7,7 @@ import {
   type PostIconName,
 } from "../lib/api";
 import { plainClick, updatePortalParams } from "../lib/portal-location";
+import { opening, postedAt } from "../lib/post-text";
 import { portalPaths } from "../lib/content-navigation";
 import { addDays, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { moment } from "../lib/reports";
@@ -34,16 +35,6 @@ const hrefOf = (post: Post, onPolicies = false) =>
           ? `&revision=${post.revision_id}&source=notice`
           : ""
       }`;
-
-/** The start of a message as plain words, without its headings, list marks and links. */
-export const opening = (body: string) =>
-  body
-    .replace(/^\s*#+\s.*$/gm, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s*-\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
 
 /** One or two lines about a post: its summary, or the start of its message. */
 export function excerpt(post: Post) {
@@ -87,6 +78,10 @@ export function dayName(
     timeZone: ZONE,
   });
 }
+
+/** A day inside a sentence: "5 Dec", or "yesterday". */
+export const dayInText = (value: string) =>
+  dayName(value, "date").replace(/^[TY]/, (letter) => letter.toLowerCase());
 
 export function Due({ at, closes }: { at: string; closes?: boolean }) {
   const late = Date.parse(at) < Date.now();
@@ -364,7 +359,7 @@ export function AnnouncementRow({
   onExams?: boolean;
   open: () => void;
 }) {
-  const posted = post.published_at ?? post.effective_at;
+  const posted = postedAt(post);
   const mine = post.eligible && !post.excused && post.requests.length > 0;
   const done = mine && post.requests.every((r) => r.done);
   const due = post.todo ? post.due : post.deadline;

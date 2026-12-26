@@ -71,15 +71,23 @@ from .models import (
 )
 
 
-def moment(value, default=None):
+def moment(value):
     if value is None:
-        return default
+        return None
     if not isinstance(value, str):
         raise ValidationError("Expected an ISO date and time.")
     result = parse_datetime(value)
     if result is None or timezone.is_naive(result):
         raise ValidationError("Use an ISO date and time with a timezone.")
     return sensible(result)
+
+
+def seen_version(data):
+    """The version on this person's screen, when the page says which one it was."""
+    seen = data.get("version")
+    if seen is not None and not isinstance(seen, str):
+        raise ValidationError("Load the page again.")
+    return seen
 
 
 def signed_in(request):
@@ -197,9 +205,7 @@ def revision_rows(revisions, request, detail=False, editing=False):
         if not editing:
             for item in {r.item_id: r.item for r in revisions}.values():
                 if item.kind not in publishing.KEEPS_OLD and not publishing.reads_old(request.user, item):
-                    current = max(
-                        histories.get(item.pk, []), key=lambda r: (r.effective_at, r.number), default=None
-                    )
+                    current = max(histories.get(item.pk, []), key=publishing.place, default=None)
                     histories[item.pk] = [current] if current else []
     rows = [
         _revision_row(
@@ -225,16 +231,31 @@ def revision_rows(revisions, request, detail=False, editing=False):
             for request_row in row["requests"]:
                 if request_row["kind"] in {"form", "poll"}:
                     request_row["title"] = row["asks"]["target_title"]
-            row["saved_at"] = saved.get(revision.pk, revision.effective_at).isoformat()
+            row["saved_at"] = saved[revision.pk].isoformat() if revision.pk in saved else row["effective_at"]
+            if revision.effective_at is None:
+                row["effective_at"] = row["saved_at"]
+            # Empty while nobody chose a start, so that it starts when it is published.
+            row["starts"] = revision.effective_at and revision.effective_at.isoformat()
             row["mandatory_reason"] = revision.mandatory_reason
             row["mandatory_set"] = revision.mandatory
             row["taken_down"] = revision.item.withdrawn
             row["seating_plan"] = revision.item_id in written_by
-            row["correction"] = corrections.get(revision.pk)
+            row["correction"] = correction_row(corrections.get(revision.pk))
             row["version"] = publishing.version(revision)
             # Whoever worked on a version may not approve it.
             row["own_work"] = request.user.pk in wrote[revision.pk]
     return rows
+
+
+def correction_row(correction):
+    def named(version):
+        return {"title": version.title, "effective_at": version.effective_at.isoformat()}
+
+    return correction and {
+        **correction,
+        "waiting": [named(version) for version in correction["waiting"]],
+        "newer": correction["newer"] and named(correction["newer"]),
+    }
 
 
 def _revision_row(revision, request, record, imported, versions):
@@ -260,7 +281,7 @@ def _revision_row(revision, request, record, imported, versions):
         "category": item.area.category.name,
         "author_id": revision.author_id,
         "author": revision.author.get_full_name() or revision.author.username,
-        "effective_at": revision.effective_at.isoformat(),
+        "effective_at": (revision.effective_at or timezone.now()).isoformat(),
         "published_at": revision.published_at.isoformat() if revision.published_at else None,
         "mandatory": revision.mandatory or revision.resolved_rule == "forced",
         "eligible": bool(record),
@@ -281,7 +302,7 @@ def _revision_row(revision, request, record, imported, versions):
     }
     if versions:
         history, now = versions
-        current = max(history, key=lambda r: (r.effective_at, r.number), default=None)
+        current = max(history, key=publishing.place, default=None)
         result.update(
             links=list(dict.fromkeys(revision.links)),
             current_revision=current.pk if current else None,
@@ -311,7 +332,7 @@ def inbox_rows(request):
     records = overview.inbox(request.user, *REVISION_FIELDS)
     for record in records:
         known = latest.get(record.revision.item_id)
-        if not known or known.revision.number < record.revision.number:
+        if not known or publishing.place(known.revision) < publishing.place(record.revision):
             latest[record.revision.item_id] = record
     records = [record for record in records if latest[record.revision.item_id] is record]
     rows = revision_rows((r.revision for r in records), request)
@@ -320,6 +341,17 @@ def inbox_rows(request):
         row["at"], row["unread"] = record.at.isoformat(), record.unread
         if record.reminder:
             row["reminded_at"], row["reminder_note"] = record.reminder.at.isoformat(), record.reminder.note
+    # Somebody who left the audience was not sent the correction, and must not read the old text either.
+    behind = {
+        record.revision.item_id: row
+        for row, record in zip(rows, records)
+        if not record.current and record.revision.item.kind in {"general", "subject", "exam"}
+    }
+    if behind:
+        for item, revision in publishing.operative_revisions(behind).items():
+            if not behind[item]["personal"]:
+                for field in ("title", "body", "summary"):
+                    behind[item][field] = getattr(revision, field)
     return rows
 
 
@@ -405,6 +437,8 @@ def _poll_row(poll, resolver, eligible, voted, tally):
         "mode": poll.mode,
         "deadline": poll.deadline.isoformat(),
         "opened": poll.opened,
+        # Whether it was over when this was read, because a page can stay open for longer.
+        "closed": not open_,
         "threshold": poll.threshold,
         "eligible": eligible,
         "voted": voted,
@@ -521,13 +555,14 @@ def handle(request, route):
         def login_view(raw):
             credentials = account_recovery.LoginInput(data=data)
             credentials.is_valid(raise_exception=True)
-            attempt = account_recovery.SignInAttempt(request, credentials.validated_data["username"])
+            username = account_recovery.known_username(credentials.validated_data["username"])
+            attempt = account_recovery.SignInAttempt(request, username)
             if not attempt.allowed():
                 return Response(
                     {"detail": "Incorrect username or password, or too many attempts. Try again later."},
                     status=400,
                 )
-            user = authenticate(request, **credentials.validated_data)
+            user = authenticate(request, username=username, password=credentials.validated_data["password"])
             if (
                 user is None
                 or access.is_student(user)
@@ -592,8 +627,7 @@ def handle(request, route):
         response["Referrer-Policy"] = "no-referrer"
         return response
     if route == "logout" and method == "POST":
-        signed_in(request)
-        logout(request)
+        logout(request)  # also when the session was already over
         return Response({"ok": True})
     if route == "public/announcements" and method == "GET":
         # Only the notices about other posts. The announcements themselves are in public/posts, and
@@ -641,9 +675,8 @@ def handle(request, route):
                 and (not query or query in (rev.title + " " + rev.body).lower())
             ):
                 results.append(rev)
-        return Response(
-            sorted(revision_rows(results, request), key=lambda r: r["published_at"] or "", reverse=True)
-        )
+        results.sort(key=publishing.posted_at, reverse=True)
+        return Response(revision_rows(results, request))
     parts = route.split("/")
     if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
         item = get_object_or_404(current_items(), pk=parts[2])
@@ -656,11 +689,15 @@ def handle(request, route):
         if request.query_params.get("notice") == "1" and item.kind in publishing.NOTICE_KINDS:
             visible |= Q(announce=True)
         rev = (
-            get_object_or_404(item.revisions.filter(visible), state="published", pk=rev_id)
+            get_object_or_404(
+                item.revisions.filter(Q(visible, state="published") | Q(state="dropped")), pk=rev_id
+            )
             if rev_id
             else publishing.operative(item)
         )
-        if rev and publishing.replaced(rev) and not publishing.reads_old(request.user, item):
+        if rev and rev.state == "dropped":
+            rev = publishing.operative(item)
+        elif rev and publishing.replaced(rev) and not publishing.reads_old(request.user, item):
             rev = publishing.operative(item)  # an old link still leads to the post
         if not rev:
             return Response({"detail": "No published revision."}, status=404)
@@ -694,13 +731,23 @@ def handle(request, route):
     if route == "password" and method == "POST":
         parsed = academic_api.PasswordInput(data=data)
         parsed.is_valid(raise_exception=True)
-        # Counted before the password is checked, like a sign-in, and taken back when it was right.
-        if not account_recovery.allowed("password-change", str(request.user.pk), 10, 900):
+        # Counted before the password is checked, like a sign-in, and taken back unless it was wrong.
+        attempts = ("password-change", str(request.user.pk))
+        if not account_recovery.allowed(*attempts, 10, 900):
             raise ValidationError("Too many attempts. Try again in 15 minutes.")
-        user = academic.change_password(
-            request.user, parsed.validated_data["current_password"], parsed.validated_data["new_password"]
-        )
-        account_recovery.forgive("password-change", str(request.user.pk))
+        try:
+            user = academic.change_password(
+                request.user,
+                parsed.validated_data["current_password"],
+                parsed.validated_data["new_password"],
+                parsed.validated_data["phone"],
+            )
+        except academic.WrongPassword:
+            raise
+        except ValidationError:
+            account_recovery.forgive(*attempts)  # only the new password was refused
+            raise
+        account_recovery.forgive(*attempts)
         update_session_auth_hash(request, user)
         return Response({"ok": True})
     if route == "account-domains" and method in {"GET", "POST"}:
@@ -780,8 +827,8 @@ def handle(request, route):
         resolver = access.Resolver(request.user)
         drafts = [
             r
-            for r in Revision.objects.select_related(*REVISION_FIELDS)
-            .exclude(state="published")
+            for r in Revision.objects.filter(state__in=publishing.UNPUBLISHED)
+            .select_related(*REVISION_FIELDS)
             .order_by("pk")
             if any(
                 resolver.content_allowed(action, r.item.area, r.item.kind)
@@ -795,26 +842,20 @@ def handle(request, route):
             ).order_by("pk")
             if resolver.allows("form.manage", v.form.area)
         ]
-        # Each post as students see it now, then every version that starts later, then what was taken
-        # down. Workspace lists the timetables themselves.
+        # Each post as students see it now, or saw it until it was taken down, then every version that
+        # starts later. Workspace lists the timetables themselves.
         posts = ContentItem.objects.exclude(kind="timetable")
         upcoming = Revision.objects.filter(
-            item__in=posts.filter(withdrawn=False), state="published", effective_at__gt=timezone.now()
+            item__in=posts, state="published", effective_at__gt=timezone.now()
         ).select_related(*REVISION_FIELDS)
         published = [
-            *publishing.operative_revisions(posts.filter(withdrawn=False)).values(),
+            *publishing.operative_revisions(posts).values(),
             *upcoming.order_by("pk"),
         ]
         published.sort(key=lambda r: r.item_id)
-        taken_down = (
-            Revision.objects.filter(item__in=posts.filter(withdrawn=True), state="published")
-            .select_related(*REVISION_FIELDS)
-            .order_by("item_id", "-effective_at", "-number")
-            .distinct("item_id")
-        )
         published = [
             r
-            for r in [*published, *taken_down]
+            for r in published
             if any(resolver.content_allowed(a, r.item.area, r.item.kind) for a in ("write", "publish"))
         ]
         return Response(
@@ -858,12 +899,18 @@ def handle(request, route):
             raise ValidationError(f"{cat.name} is always sent to your inbox and email.")
         if data["email"] and not data["inbox"]:
             raise ValidationError("Choose the inbox and email, the inbox only, or neither.")
-        Preference.objects.update_or_create(
-            user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
-        )
+        with transaction.atomic():
+            access.lock_portal()
+            Preference.objects.update_or_create(
+                user=request.user, category=cat, defaults={"inbox": data["inbox"], "email": data["email"]}
+            )
+            publishing.follow_choices(request.user)
         return Response({"ok": True})
     if route == "phones" and method == "POST":
-        phones.register(request.user, data)
+        with transaction.atomic():
+            access.lock_portal()
+            phones.register(request.user, data)
+            publishing.follow_choices(request.user)
         return Response({"ok": True})
     if route == "phones/check" and method == "POST":
         return Response({"on": phones.check(request.user, data)})
@@ -908,7 +955,7 @@ def handle(request, route):
             "title": text(data, "title"),
             "body": text(data, "body", 50000),
             "summary": text(data, "summary", 500),
-            "effective_at": moment(data.get("effective_at"), timezone.now()),
+            "effective_at": moment(data.get("effective_at")),
             "deadline": moment(data.get("deadline")),
             "reminder_of": get_object_or_404(
                 current_items().filter(kind="general"), pk=number(data["reminder_of"])
@@ -926,7 +973,7 @@ def handle(request, route):
         if data.get("revision_id"):
             draft = get_object_or_404(Revision, pk=number(data["revision_id"]))
             values["audience"] = data.get("audience")
-            rev = publishing.edit_draft(request.user, draft, values, removed)
+            rev = publishing.edit_draft(request.user, draft, values, removed, seen=seen_version(data))
             return Response({"id": rev.item_id, "revision_id": rev.pk})
         item = get_object_or_404(ContentItem, pk=number(data["item_id"])) if data.get("item_id") else None
         if item and item.kind == "timetable":
@@ -936,7 +983,9 @@ def handle(request, route):
         if item:
             # The version on the screen, when another one that starts later is published as well.
             base = (
-                get_object_or_404(item.revisions, pk=number(data["base_revision"]), state="published")
+                get_object_or_404(
+                    item.revisions.exclude(state__in=publishing.UNPUBLISHED), pk=number(data["base_revision"])
+                )
                 if data.get("base_revision")
                 else None
             )
@@ -962,13 +1011,21 @@ def handle(request, route):
             if not access.can_read_class_card(request.user, rev.item.area):
                 raise Http404
         if action in {"review", "approve", "publish"}:
-            tell = data.get("tell", True)
-            if type(tell) is not bool:
+            tell, overwrite = data.get("tell", True), data.get("overwrite", False)
+            if type(tell) is not bool or type(overwrite) is not bool:
                 raise ValidationError("Choose whether to tell students again.")
-            seen = data.get("version")
-            if seen is not None and not isinstance(seen, str):
-                raise ValidationError("Load the page again.")
-            publishing.transition(request.user, rev, action, tell=tell, seen=seen)
+            waiting = data.get("waiting")
+            if waiting not in (None, "drop", "keep"):
+                raise ValidationError("Choose what happens to the version that is planned.")
+            publishing.transition(
+                request.user,
+                rev,
+                action,
+                tell=tell,
+                seen=seen_version(data),
+                waiting=waiting,
+                overwrite=overwrite,
+            )
         elif action == "delete":
             publishing.delete_draft(request.user, rev)
         elif action in {"confirm", "open-link", "open-file"}:
@@ -988,7 +1045,7 @@ def handle(request, route):
             return Response({"id": str(upload.pk), "scan": upload.scan})
         else:
             raise ValidationError("Unknown revision action.")
-        return Response({"ok": True})
+        return Response({"ok": True, "unreached": action == "publish" and publishing.unreached(rev)})
     if route == "my-schedule/open" and method == "POST":
         reports.open_class_card(request.user, data.get("week"))
         return Response({"ok": True})
@@ -996,7 +1053,9 @@ def handle(request, route):
         return Response(form_rows(allowed_forms(request), request.user))
     if route == "forms" and method == "POST":
         schema = forms.validate_schema(data.get("schema"))
-        about = text(data, "description", 500) if data.get("description") else ""
+        about = data.get("description") or ""
+        if not isinstance(about, str) or len(about.strip()) > 500:
+            raise ValidationError("Say what the form is for in 500 characters at most.")
         icon = data.get("icon") or Revision.Icon.FORM
         if icon not in Revision.Icon.values:
             raise ValidationError({"icon": "Choose an icon from the list."})
@@ -1022,7 +1081,7 @@ def handle(request, route):
             version = FormVersion.objects.create(
                 form=form,
                 title=text(data, "title"),
-                description=about,
+                description=about.strip(),
                 icon=icon,
                 number=previous.number + 1 if previous else 1,
                 schema=schema,
@@ -1056,10 +1115,10 @@ def handle(request, route):
     if route == "polls" and method == "GET":
         return Response(poll_rows(request.user))
     if route == "polls" and method == "POST":
-        chosen = audiences.plan(request.user, "poll", data.get("audience"))
         words = polls.clean(text(data, "title"), data.get("options"), data.get("mode"))
         deadline = polls.clean_deadline(moment(data.get("deadline")))
-        poll = polls.create(request.user, words, deadline, chosen, uuid.UUID(str(data.get("operation"))))
+        operation = uuid.UUID(str(data.get("operation")))
+        poll = polls.create(request.user, words, deadline, data.get("audience"), operation)
         return Response({"id": poll.pk}, status=201)
     if len(parts) == 3 and parts[0] == "polls":
         poll = get_object_or_404(Poll, pk=parts[1])
@@ -1111,14 +1170,16 @@ def handle(request, route):
         )
         return Response({"ok": True})
     if route == "notification-retry" and method == "POST":
-        reason = text(data, "reason", 500)
-        management_views.retry(
-            request.user, get_object_or_404(Outbox, pk=number(data.get("outbox_id"))), reason
-        )
-        return Response({"ok": True})
+        reason, everything = text(data, "reason", 500), data.get("all", False)
+        if type(everything) is not bool:
+            raise ValidationError("Choose one message or all of them.")
+        row = None if everything else get_object_or_404(Outbox, pk=number(data.get("outbox_id")))
+        return Response({"count": management_views.retry(request.user, reason, row)})
     if route == "roles" and method == "GET":
         return Response(management_views.role_overview(request.user))
     if route == "roles" and method == "POST":
+        if data.get("id") and not data.get("version"):
+            raise ValidationError("Load this role again before you change it.")
         role = access.save_role(request.user, data, data.get("id"))
         return Response({"id": role.pk})
     if len(parts) == 3 and parts[0] == "roles" and parts[1].isdecimal() and method == "POST":
@@ -1155,7 +1216,7 @@ def handle(request, route):
             area,
             {**data, "reason": text(data, "reason", 500), "expires": moment(data.get("expires"))},
         )
-        return Response({"id": result.pk})
+        return Response({"id": result})
     if route == "roster/batches" and method == "GET":
         return Response(roster.batch_directory(request.user))
     if route == "roster/students" and method == "GET":
@@ -1168,6 +1229,7 @@ def handle(request, route):
                 batch_id=int(batch) if batch else None,
                 term=request.query_params.get("q", "")[:100],
                 unplaced=request.query_params.get("unplaced") == "1",
+                next_year=request.query_params.get("next", ""),
             )
         )
     if route == "roster/moves" and method == "GET":

@@ -1,23 +1,33 @@
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from unittest.mock import patch
+import threading
+import time
+from threading import Event
+from time import sleep
 import uuid
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import close_old_connections
-from django.test import TransactionTestCase, override_settings
-from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area
+from django.db import close_old_connections, connection, transaction
+from django.test import Client, TransactionTestCase, override_settings
+from portal.models import Poll, Participation, AnonymousAnswer, Revision, Recipient, Outbox, Area, ContentItem
 from portal import (
+    access,
+    academic,
     batches,
     documents,
     polls,
+    post_requests,
     publishing,
     roster,
     student_groups,
     account_recovery,
     year_change,
 )
-from portal.models import Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
+from portal.models import Assignment, Audit, Membership, Batch, AccountMail, AuthRateLimit, DocumentImport
+from portal.models import Overwrite, Role, Student, Subject
 
 
 def audience(area_id):
@@ -163,14 +173,17 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         def fix(draft):
             try:
                 publishing.transition(publisher, draft, "publish", tell=False)
+                return draft
             except ValidationError:
-                pass
+                return None
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(self.worker, [lambda: fix(drafts[0]), lambda: fix(drafts[1])]))
+            done = list(pool.map(self.worker, [lambda: fix(drafts[0]), lambda: fix(drafts[1])]))
+        # Whoever comes second is told about the first one, and undoes nothing without looking.
+        [first] = [draft for draft in done if draft]
         self.assertEqual(Recipient.objects.filter(revision__item=post.item).count(), 2)
-        self.assertEqual(drafts[1].recipients.count(), 2)
-        self.assertEqual(publishing.operative(post.item), drafts[1])
+        self.assertEqual(first.recipients.count(), 2)
+        self.assertEqual(publishing.operative(post.item), first)
 
     def test_simultaneous_year_confirmation_moves_everyone_once(self):
         draft = year_change.start(User.objects.get(username="owner"))
@@ -228,6 +241,43 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             results = list(pool.map(self.worker, [save, save]))
         self.assertCountEqual(results, ["saved", "refused"])
         self.assertEqual(batch.lab_groups.count(), 2)
+
+    def test_nobody_lands_in_a_batch_that_is_removed_at_that_moment(self):
+        """The move waits for the removal, then sees that the batch is gone."""
+        owner, student = User.objects.get(username="owner"), Student.objects.get(user__username="student")
+        old = roster.current_membership(student, timezone.now())
+        spare = batches.add(
+            owner,
+            {"period": old.batch.period, "year": 2, "name": "Spare", "capacity": None, "labs": ["Kept"]},
+        )
+        subject = Subject.objects.create(code="SPARE", name="Spare")
+        academic.create_offering(
+            owner, {"subject": subject, "period": old.batch.period, "batches": [spare]}
+        )  # In use, so it is archived and not deleted.
+        removed = Event()
+
+        def remove():
+            with transaction.atomic():
+                batches.remove(owner, spare, "Synthetic")
+                removed.set()
+                sleep(0.5)
+
+        def move():
+            removed.wait(20)
+            data = {"students": [student.pk], "status": "active", "batch": spare.pk, "acknowledged": True}
+            client = Client()
+            client.force_login(owner)
+            return client.post(
+                "/api/roster/move",
+                {**data, "operation_id": str(uuid.uuid4()), "reason": "Synthetic"},
+                content_type="application/json",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            gone, moved = pool.submit(self.worker, remove), pool.submit(self.worker, move)
+            gone.result()
+            self.assertIn("Somebody removed this batch", moved.result().content.decode())
+        self.assertEqual(roster.current_membership(student, timezone.now()), old)
 
     def test_simultaneous_undo_restores_a_student_once(self):
         owner = User.objects.get(username="owner")
@@ -321,6 +371,28 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertCountEqual(results, [True, False])
         self.assertEqual(AuthRateLimit.objects.get().count, 1)
 
+    def test_wrong_passwords_have_a_limit_among_right_ones_at_the_same_moment(self):
+        user = User.objects.get(username="publisher")
+        user.set_password("Synthetic-Now#4417")
+        user.save()
+
+        def change(old):
+            client = Client()
+            client.force_login(user)
+            sent = {"current_password": old, "new_password": "password1234"}
+            return client.post("/api/password", sent, content_type="application/json").json()["detail"][0]
+
+        tries = [partial(change, old) for old in ("wrong", "Synthetic-Now#4417") * 16]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            answers = list(pool.map(self.worker, tries))
+        wrong = sum("incorrect" in answer for answer in answers)
+        # A right one counts while it is looked at, so a wrong one beside it may be refused early, never late.
+        self.assertTrue(10 - 5 <= wrong <= 10, wrong)
+        self.assertEqual(AuthRateLimit.objects.get().count, wrong)
+        for _ in range(10 - wrong):
+            self.assertIn("incorrect", change("wrong"))
+        self.assertIn("Too many attempts", change("Synthetic-Now#4417"))
+
     def test_simultaneous_guest_events_do_not_lose_increments(self):
         from django.contrib.auth.models import AnonymousUser
         from django.test import RequestFactory
@@ -393,11 +465,7 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
 
     def test_nobody_waits_while_a_file_is_stored_or_read(self):
         """While a file is on its way, another connection can still take the lock of the portal."""
-        from unittest.mock import patch
-
         from django.core.files.uploadedfile import SimpleUploadedFile
-        from django.db import transaction
-        from django.utils import timezone
 
         from portal import files, forms, upload_storage
         from portal.models import FormVersion, PortalState, Upload
@@ -449,3 +517,96 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             used.clear()
             documents.create(User.objects.get(username="owner"), "seating", "Plan", [pdf()])
             self.assertEqual(used, ["put"])
+
+    def while_waiting(self, change, *requests):
+        """What requests answer that arrive while somebody else makes a change."""
+
+        def send(request):
+            client = Client(raise_request_exception=False)
+            client.force_login(User.objects.get(username="owner"))
+            return client.post("/api/" + request[0], request[1], content_type="application/json").status_code
+
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            with transaction.atomic():
+                access.lock_portal()
+                answers = [pool.submit(self.worker, lambda r=r: send(r)) for r in requests]
+                time.sleep(2)
+                change()
+            return [answer.result() for answer in answers]
+
+    def test_roles_and_overrides_that_change_while_somebody_waits(self):
+        owner, area = User.objects.get(username="owner"), Area.objects.get(name="General", scope_id=1)
+        role = Role.objects.create(name="Held", rank=1)
+        held = Assignment.objects.create(user=owner, role=role, scope_id=1, assigned_by=owner, reason="x")
+        revoke = ("assignments/revoke", {"id": held.pk, "reason": "x"})
+        self.assertEqual(self.while_waiting(lambda: None, revoke, revoke), [200, 200])
+        self.assertEqual(Audit.objects.filter(action="role.revoke", target=str(held.pk)).count(), 1)
+        move = (f"roles/{role.pk}/move", {"direction": "up", "reason": "x"})
+        self.assertEqual(self.while_waiting(lambda: access.delete_role(owner, role, "x"), move), [400])
+        # An override for a section that just became independent stays in that section.
+        denies = ["content.general.write"]
+        save = ("overwrites", {"area_id": area.pk, "allows": [], "denies": denies, "reason": "x"})
+        self.assertEqual(
+            self.while_waiting(lambda: access.set_area_sync(owner, area, False, "x"), save), [200]
+        )
+        saved = Overwrite.objects.get(role=None, member=None, denies=denies)
+        self.assertEqual((saved.area, saved.category), (area, None))
+
+    def asking(self, title):
+        actor = User.objects.get(username="publisher")
+        fields = {"kind": "general", "audience": ["college"], "body": "B", "summary": "S"}
+        revision = publishing.write_revision(
+            actor, {**fields, "title": title, "acknowledgement": True, "effective_at": timezone.now()}
+        )
+        return publishing.transition(actor, revision, "publish")
+
+    def test_nobody_waits_for_a_slow_mail_service(self):
+        """While an email is on its way, students confirm that post and others, and other emails go out."""
+        first, second = (self.asking(title) for title in ("First", "Second"))
+        Outbox.objects.all().delete()
+        rows = [Outbox.objects.create(recipient=r) for r in first.recipients.order_by("pk")[:2]]
+        self.assertEqual(len(rows), 2)
+        sending, answer = threading.Event(), threading.Event()
+
+        def slow(message, *args, **kwargs):
+            sending.set()
+            self.assertTrue(answer.wait(20))
+            return 1
+
+        def confirm(revision):
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '3s'")
+            recipient = revision.recipients.order_by("pk").first()
+            return post_requests.stamp(recipient.user, revision, "confirm").acknowledged_at
+
+        def deliver():
+            call_command("deliver_notifications", verbosity=0)
+
+        with patch("django.core.mail.EmailMessage.send", slow), ThreadPoolExecutor(max_workers=3) as pool:
+            try:
+                worker = pool.submit(self.worker, deliver)
+                self.assertTrue(sending.wait(20))
+                for revision in (first, second):
+                    self.assertTrue(pool.submit(self.worker, lambda r=revision: confirm(r)).result(10))
+                sending.clear()
+                another = pool.submit(self.worker, deliver)
+                # It takes the next email, not the one that is already on its way.
+                self.assertTrue(sending.wait(10))
+            finally:
+                answer.set()
+            worker.result(20)
+            another.result(20)
+        found = Outbox.objects.filter(pk__in=[row.pk for row in rows]).values_list("status", "attempts")
+        self.assertEqual(list(found), [("sent", 1)] * 2)
+
+    def test_mail_goes_out_while_a_student_answers(self):
+        """The post is locked by an answer for a moment. That is no reason to end the round."""
+        revision = self.asking("Answered")
+        Outbox.objects.all().delete()
+        Outbox.objects.create(recipient=revision.recipients.first())
+        with transaction.atomic():
+            ContentItem.objects.select_for_update().get(pk=revision.item_id)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = lambda: call_command("deliver_notifications", verbosity=0)  # noqa: E731
+                pool.submit(self.worker, work).result(20)
+        self.assertEqual(Outbox.objects.get().status, "sent")

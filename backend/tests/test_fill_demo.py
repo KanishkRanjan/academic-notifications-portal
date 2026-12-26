@@ -1,14 +1,20 @@
 """The larger demo: one student who signs in finds something on every page, and nobody gets email."""
 
+from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from portal import overview
 from portal.management.commands import seed_demo
-from portal.models import Form, Meeting, Membership, Outbox, Poll, Revision, Seat
+from portal.models import AcademicPeriod, Form, Meeting, Membership, Outbox, Poll, Revision, Seat, Submission
 
 
 @override_settings(DEBUG=True)
@@ -45,3 +51,23 @@ class FillDemoTests(TestCase):
         late = Revision.objects.get(title="Confirm your exam registration details")
         self.assertLess(late.deadline, timezone.now())
         self.assertGreater(late.deadline, late.published_at)
+
+    def test_the_demo_can_be_built_on_any_day(self):
+        zone = timezone.get_default_timezone()
+        for day in ((2027, 5, 31), (2027, 6, 1), (2027, 6, 28), (2027, 7, 2), (2028, 2, 29)):
+            with self.subTest(day), transaction.atomic():
+                now = datetime(*day, 12, tzinfo=zone)
+                with patch("django.utils.timezone.now", return_value=now):
+                    call_command("seed_demo", no_credentials=True, verbosity=0)
+                    call_command("fill_demo", verbosity=0)
+                year = AcademicPeriod.objects.get()
+                self.assertTrue(year.starts <= now.date() <= year.ends)
+                transaction.set_rollback(True)
+
+    def test_the_demo_is_full_right_after_midnight_of_the_first_day(self):
+        now = datetime(2027, 7, 1, 0, 5, tzinfo=ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+        with patch("django.utils.timezone.now", return_value=now):
+            call_command("seed_demo", no_credentials=True, verbosity=0)
+            call_command("fill_demo", verbosity=0)
+        self.assertFalse(Membership.objects.filter(starts__gt=now).exists())
+        self.assertTrue(Submission.objects.filter(user__username__startswith="student-").exists())

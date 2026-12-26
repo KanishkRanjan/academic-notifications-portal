@@ -22,6 +22,17 @@ export const audienceNodeSchema: z.ZodType<AudienceNode> = z.lazy(() =>
   }),
 );
 
+/** The chosen keys this tree still offers: a saved draft can name a batch of an earlier year. */
+export function offered(nodes: AudienceNode[], chosen: string[]): string[] {
+  const keys = new Set<string | null>();
+  const visit = (node: AudienceNode) => {
+    keys.add(node.key);
+    node.children.forEach(visit);
+  };
+  nodes.forEach(visit);
+  return chosen.filter((key) => keys.has(key));
+}
+
 /** The public tree readers filter by: every current audience, without counts. */
 export type ReadingNode = {
   key: string | null;

@@ -8,16 +8,17 @@ from django.utils import timezone
 from portal.account_recovery import link
 from portal import access, account_domains, emails, student_signin
 from portal.onboarding import stamp
-from portal.ses_mail import Postponed
+from portal.ses_mail import NO_ANSWER, NOT_SENT
 from portal.models import AccountMail, AccountSecurity
 
 
 class Command(BaseCommand):
     help = "Deliver queued invitations and recovery links through the configured mail transport."
+    stealth_options = ("go_on",)  # `run_jobs` says with it when to stop.
 
-    def handle(self, *args, **kwargs):
-        sent = 0
-        while True:
+    def handle(self, *args, go_on=lambda: True, **kwargs):
+        sent, answers = 0, True
+        while answers and go_on():
             with transaction.atomic():
                 row = (
                     AccountMail.objects.select_for_update(skip_locked=True, of=("self",))
@@ -70,9 +71,11 @@ class Command(BaseCommand):
                     row.status = "sent"
                     row.error = ""
                     sent += 1
-                except Postponed:
+                except NOT_SENT:
                     break
-                except Exception:
+                except Exception as error:
+                    # The others wait for a later run, so that they do not use up their tries.
+                    answers = not isinstance(error, NO_ANSWER)
                     row.status = "failed" if row.attempts >= 5 else "retry"
                     row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
                     row.error = (

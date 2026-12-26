@@ -9,6 +9,7 @@ import { LoadError, SectionTabs, usePage } from "./interaction";
 import { groupedOptions, Picker, singleValue } from "./picker";
 import { StudentGroupSetup } from "./student-groups";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 const tabSchema = z.enum(["groups", "staff", "invitations"]);
 export function AccountOnboarding({
   data,
@@ -146,6 +147,10 @@ function AllowedDomains() {
       ) : null}
       {ready && (
         <>
+          <p>
+            Removing a domain signs out everyone with an address on it. They
+            cannot sign in again until it is back.
+          </p>
           <label className="field">
             Student domains, one per line
             <textarea
@@ -343,7 +348,7 @@ function StaffAccounts({
               last_name: last,
               reason,
             });
-            await changed();
+            await reread(changed);
             setMessage(
               "Staff account created. Invitation queued. Assign responsibilities separately in Permissions.",
             );
@@ -496,7 +501,7 @@ function StaffAccounts({
                 active: status.active,
                 reason: statusReason,
               });
-              await changed();
+              await reread(changed);
               setStatus(null);
               setMessage(
                 "Account status updated. Permission assignments and history are retained.",
@@ -645,7 +650,7 @@ function Invitations({
                 reason,
               });
               setTarget(null);
-              await changed();
+              await reread(changed);
               setMessage("New invitation queued. Delivery limits apply.");
             } catch (e) {
               setMessage(errorMessage(e));

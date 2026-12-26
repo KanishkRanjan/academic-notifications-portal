@@ -17,6 +17,7 @@ import {
   type RequestFields,
 } from "../lib/api";
 import { dueLabel, moment, plural } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { Due } from "./announcements";
 import { Picker } from "./picker";
 
@@ -410,6 +411,13 @@ export function Checklist({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // What was saved from here counts, also when the page could not read it back yet.
+  const [sent, setSent] = useState<string[]>([]);
+  const requests = post.requests.map((request) =>
+    sent.includes(`${post.revision_id}:${request.kind}`)
+      ? { ...request, done: true }
+      : request,
+  );
   const section = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const inView = useInView(section);
@@ -423,8 +431,8 @@ export function Checklist({
     (a) =>
       a.scan === "clean" || (post.kind === "general" && a.scan === "bypassed"),
   );
-  const open = post.requests.filter((r) => !r.done && !r.closed);
-  const done = post.requests.filter((r) => r.done).length;
+  const open = requests.filter((r) => !r.done && !r.closed);
+  const done = requests.filter((r) => r.done).length;
   const due = open.map((r) => r.due).sort(soonest)[0] ?? null;
 
   /** Whether it was saved. */
@@ -434,7 +442,8 @@ export function Checklist({
     setMessage("");
     try {
       await api(`revisions/${post.revision_id}/${action}`, okSchema, body);
-      await changed();
+      setSent((now) => [...now, `${post.revision_id}:${action}`]);
+      await reread(changed);
       setMessage(saved);
       return true;
     } catch (e) {
@@ -451,8 +460,8 @@ export function Checklist({
     </p>
   );
 
-  const [first] = post.requests;
-  if (active && post.requests.length === 1 && first.kind === "confirm") {
+  const [first] = requests;
+  if (active && requests.length === 1 && first.kind === "confirm") {
     const waiting = !first.done;
     return (
       <>
@@ -570,7 +579,7 @@ export function Checklist({
     return null;
   }
 
-  const several = post.requests.length > 1;
+  const several = requests.length > 1;
   // Blue is only for what this reader still has to do.
   const needed = active && open.length > 0;
   return (
@@ -599,14 +608,14 @@ export function Checklist({
             {post.excused
               ? "Staff excused you from this."
               : active
-                ? `${done} of ${post.requests.length} done`
+                ? `${done} of ${requests.length} done`
                 : signedIn
                   ? "Only the students who received this can respond. It was not sent to you."
                   : "Only the students who received this can respond."}
           </p>
         )}
         <ul className={several ? "is-numbered" : undefined}>
-          {post.requests.map((r, index) => {
+          {requests.map((r, index) => {
             const detail = post.excused ? "" : status(r, due);
             return (
               <li key={r.kind} className={r.done ? "is-done" : ""}>

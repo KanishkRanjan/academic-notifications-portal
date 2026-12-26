@@ -40,11 +40,11 @@ Staff with **Create meetings** enter a title, who it is for, a start and who can
 
 Campus asks Google for the link while the person waits, for up to four seconds. If Google does not answer, the minute job goes on with it: up to five attempts, each after a longer pause. A meeting without a link then says **No link yet** and offers **Try again** to whoever may change it, who can also enter a link of their own.
 
-Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others. When Google refuses because of the account itself, no address counts as refused: the job stops with that reason, and **Try again** goes on. The list goes on when whoever made the meeting has left.
+Google allows an account 10 new links and 100 other changes a minute. Campus uses 8 and 80, which leaves room for people who join. A list of 300 students takes about four minutes, and 1,000 about thirteen. The meeting's page shows staff how far it is and how many addresses Google refused. One refused address does not stop the others. When Google refuses because of the account itself, no address counts as refused: the job stops with that reason, and **Try again** goes on. The list goes on when whoever made the meeting has left. It stops when the meeting is cancelled or opened to everybody.
 
 **Change meeting** can switch who can join. Until Google has done it, the page says who still gets in. If Google refuses, it offers **Try again**, and saving the same choice again also asks once more.
 
-A student who gets a new college address through account recovery is put on the guest lists of today's and later calls again. Google keeps the old address on the list, because Campus only adds addresses. A deactivated student is not added, and is once the account is active again; somebody already on the list stays on it.
+A student who gets a new college address through account recovery is put on the guest lists of today's and later calls again. For a call that is open to everybody, this happens when staff limit it to invited students again. Google keeps the old address on the list, because Campus only adds addresses. A deactivated student is not added, and is once the account is active again; somebody already on the list stays on it.
 
 ## Large meetings
 
@@ -58,9 +58,9 @@ A meeting with more students than one call takes is divided. Staff see the calls
 
 A batch is never cut in half. One that is above the limit alone is divided into its lab groups, and its students without a lab group go into the smallest call. If a call is still too large, the page marks it. A call may invite as many students as the limit, on the assumption that not everybody comes; staff in the call count too.
 
-The calls follow one another, so that one person can be in each, or start at the same time. Staff can move each one, and one that starts before another is over is marked. All of them have to end on the same day. The server works the calls out again when the meeting is created, and saves all of them or none.
+The calls follow one another, so that one person can be in each, or start at the same time. Staff can move each one, and one that starts before another is over is marked. All of them have to end on the same day, at midnight at the latest. The server works the calls out again when the meeting is created, and saves all of them or none.
 
-Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant.
+Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant. All means every call that is not over yet and that this person may change. A call with a length is over at its end. All calls move by the same time, and the calls of one day have to stay on one day. Saving sends only what was changed in the window, so calls with different titles keep them when all calls move, and two people who correct the same meeting do not undo each other's work.
 
 ## Who can join
 
@@ -76,14 +76,14 @@ Only for links that Campus made.
 
 The minute job does the work and the page updates by itself. An import reads every page from Google and checks that the call belongs to the link and has ended, then replaces the earlier import in one transaction. A failure leaves the earlier one as it was, and importing twice does not double anything.
 
-Attendance finds a person by the Google account they connected under **Meetings → Get your attendance counted**, never by a display name. A Google account that a student used before account recovery still counts for them. Guests, phones and accounts that nobody connected stay unmatched. Time on several devices is merged. A student who is missing from the report was not always absent, and being connected does not prove attention. A missing import is not an attendance of zero.
+Attendance finds a person by the Google account they connected under **Meetings → Get your attendance counted**, never by a display name. A Google account that a student used before account recovery still counts for them. The report shows the roll number beside the name. Guests, phones and accounts that nobody connected stay unmatched. Time on several devices is merged. A student who is missing from the report was not always absent, and being connected does not prove attention. A missing import is not an attendance of zero.
 
 [Google keeps its records for 30 days after the call](https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords). Decide how long the college keeps what was imported.
 
 ## Operate
 
 - `scripts/dev` does not run the minute job. Run `./scripts/manage process_meet_jobs` there. In production the `jobs` service does it every minute.
-- When Google ends the permission, the account line on Meetings opens by itself and offers **Connect again**. Until then staff can paste links.
+- Campus notices that Google ended the permission at the next request to Google. Then the account line on Meetings opens by itself and offers **Connect again**. Until then staff can paste links.
 - To replace the key, put the new one first in the comma-separated `MEET_TOKEN_KEY` and keep the old one until the account was connected again or its token was renewed.
 - Remove the query string of the callback from the logs of proxies and monitoring. Django does this for its own log, and the supplied gateway writes no access log. Do not log request bodies or `Authorization` headers.
 - Record the college's consent, retention and access rules before using attendance of real students.

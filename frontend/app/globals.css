@@ -213,10 +213,12 @@ p {
   bottom: 0;
   background: var(--neutral-0);
   border-right: 1px solid var(--line);
-  padding: 24px 16px 0;
+  padding: 24px 12px 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  /* The longest names still fit where a scroll bar takes up room. */
+  scrollbar-width: thin;
   z-index: 30;
 }
 .brand {
@@ -765,7 +767,7 @@ main {
   align-items: center;
   gap: 12px;
 }
-.empty h3 {
+.empty :is(h2, h3) {
   font-size: var(--text-16);
   color: var(--muted);
 }
@@ -1463,6 +1465,12 @@ main {
   margin: 16px 0;
   overflow-wrap: anywhere;
 }
+/* Whoever pressed something far down a long page sees it too. */
+.missed-notice {
+  position: sticky;
+  top: 8px;
+  z-index: 6;
+}
 .scan-again {
   margin-top: 12px;
 }
@@ -1665,8 +1673,8 @@ main {
   padding: 16px;
   height: fit-content;
 }
-.toolbox h3,
-.properties h3 {
+.toolbox h2,
+.properties h2 {
   font-size: var(--text-14);
   margin-bottom: 16px;
 }
@@ -2360,6 +2368,9 @@ pre {
     top: 0;
     z-index: 40;
   }
+  .main-shell .missed-notice {
+    top: 72px;
+  }
   .mobile-menu {
     display: inline-grid;
     place-items: center;
@@ -2622,7 +2633,7 @@ pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
-  .toolbox h3,
+  .toolbox h2,
   .toolbox p {
     grid-column: 1 / -1;
     margin: 0;
@@ -4525,9 +4536,6 @@ pre {
 .inbox-row.unread > i {
   background: var(--brand-500);
 }
-.inbox-older {
-  margin-top: 24px;
-}
 @container (min-width: 840px) {
   .inbox > section {
     display: grid;
@@ -5888,8 +5896,8 @@ input.switch:focus-visible {
   display: block;
   overflow-wrap: anywhere;
 }
-.timetable-day li.row-excluded > :not(.document-row-actions) {
-  opacity: 0.6;
+.timetable-day li.row-excluded :is(.my-time, strong, .timetable-where) {
+  color: var(--muted);
   text-decoration: line-through;
 }
 .timetable-when {
@@ -6398,7 +6406,6 @@ dialog .document-editor-grid + .field {
 .document-issues li.resolved {
   background: transparent;
   border-color: var(--border);
-  opacity: 0.75;
 }
 .issue-badge-blocking {
   background: var(--error-700);
@@ -6460,13 +6467,9 @@ dialog .document-editor-grid + .field {
 .document-rows tr.row-flagged td {
   background: var(--warning-0);
 }
-.document-rows tr.row-excluded td {
-  opacity: 0.55;
+.document-rows tr.row-excluded td:not(:has(> .document-row-actions)) {
+  color: var(--muted);
   text-decoration: line-through;
-}
-.document-rows tr.row-excluded td.document-row-actions {
-  text-decoration: none;
-  opacity: 1;
 }
 .document-rows tr.row-focused td {
   background: var(--warning-0);
@@ -7080,6 +7083,10 @@ dialog:has(.class-groups) .document-editor-grid {
   }
   .stacked-table td[data-label] > :is(button, .button, .badge, .status-pill) {
     justify-self: end;
+  }
+  .stacked-table td[data-label] > .membership-history {
+    grid-column: 1 / -1;
+    min-width: 0;
   }
   .stacked-table td[data-label] > .text-button {
     margin-block: -8px;

@@ -46,10 +46,15 @@ export const deliveriesSchema = z.object({
       error: z.string(),
       next_attempt: z.string(),
       reason: z.string(),
+      /** Why a failed message cannot be sent again. */
+      blocked: z.string(),
     }),
   ),
   more: z.boolean(),
+  /** How many failed messages this person can send again, on all pages. */
+  failed: z.number(),
 });
+export const retriedSchema = z.object({ count: z.number() });
 export type Delivery = z.infer<typeof deliveriesSchema>["rows"][number];
 export const controlsSchema = z.object({
   id: z.number(),
@@ -72,6 +77,7 @@ export const controlsSchema = z.object({
       scope: z.string(),
       role_id: z.number().nullable(),
       member_id: z.number().nullable(),
+      name: z.string(),
       allows: z.array(z.string()),
       denies: z.array(z.string()),
       expires: z.string().nullable(),
@@ -113,6 +119,7 @@ export const rolesSchema = z.object({
       rank: z.number(),
       capabilities: z.array(z.string()),
       google_required: z.boolean(),
+      version: z.string(),
       members: z.number(),
       can_edit: z.boolean(),
       can_assign: z.boolean(),
@@ -121,12 +128,20 @@ export const rolesSchema = z.object({
   ),
   scope_tree: z.array(scopeNodeSchema),
   users: z.array(
-    z.object({ id: z.number(), name: z.string(), username: z.string() }),
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      username: z.string(),
+      can_assign: z.boolean(),
+    }),
   ),
   assignments: z.array(
     z.object({
       id: z.number(),
       user_id: z.number(),
+      person: z.string(),
+      username: z.string(),
+      active: z.boolean(),
       role_id: z.number(),
       role: z.string(),
       scope_id: z.number(),
@@ -137,6 +152,7 @@ export const rolesSchema = z.object({
       assigned_by: z.string(),
       reason: z.string(),
       revoked_at: z.string().nullable(),
+      can_remove: z.boolean(),
     }),
   ),
 });
@@ -186,7 +202,8 @@ export const auditSchema = z.object({
       id: z.number(),
       actor: z.string(),
       action: z.string(),
-      target: z.string(),
+      /** The post, person or other thing it was done to, when this reader may see its name. */
+      about: z.string(),
       reason: z.string(),
       details: z.record(z.string(), z.unknown()),
       at: z.string(),

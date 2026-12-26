@@ -18,7 +18,7 @@ from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError
 from rest_framework import serializers
 
-from . import access, account_domains, google_meet, meetings, newcomers
+from . import access, account_domains, google_calendar, google_meet, meetings, newcomers
 from .academic_api import StrictInput
 from .models import (
     AccountMail,
@@ -52,7 +52,14 @@ def cancel(actor, data):
     access.require(actor, "accounts.recover", scope=Scope.objects.get(pk=1))
     access.lock_portal()
     StudentRecovery.objects.filter(user_id=data["user_id"], closed_at=None).update(closed_at=timezone.now())
-    access.audit(actor, "student.recovery.cancelled", data["user_id"], data["reason"])
+    student = User.objects.filter(pk=data["user_id"]).first()
+    access.audit(
+        actor,
+        "student.recovery.cancelled",
+        data["user_id"],
+        data["reason"],
+        {"person": student.get_full_name() or student.username} if student else None,
+    )
 
 
 class RedeemInput(StrictInput):
@@ -106,7 +113,13 @@ def issue(actor, data):
     AccountMail.objects.create(
         user=user, requested_by=actor, purpose="recovery", recovery=grant, credential_stamp=""
     )
-    access.audit(actor, "student.recovery.issued", grant.pk, data["reason"])
+    access.audit(
+        actor,
+        "student.recovery.issued",
+        grant.pk,
+        data["reason"],
+        {"person": user.get_full_name() or user.username},
+    )
     return grant
 
 
@@ -258,6 +271,7 @@ def bind(info, recovery_id=None):
     state = access.lock_portal()
     query = User.objects.select_for_update(of=("self",)).filter(is_active=True)
     grant = None
+    # A recovery that was not finished, or is for another address, does not stand in the way.
     if recovery_id:
         grant = (
             StudentRecovery.objects.select_for_update()
@@ -270,7 +284,8 @@ def bind(info, recovery_id=None):
             )
             .first()
         )
-        user = query.filter(pk=grant.user_id, student__isnull=False).first() if grant else None
+    if grant:
+        user = query.filter(pk=grant.user_id, student__isnull=False).first()
     else:
         candidates = list(query.filter(email__iexact=email)[:2])
         user = candidates[0] if len(candidates) == 1 else None
@@ -286,10 +301,11 @@ def bind(info, recovery_id=None):
     if grant:
         if User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
             raise ValidationError("Could not match an active student account.")
-        user.email = email
+        before, user.email = user.email, email
         user.set_unusable_password()
         user.save(update_fields=["email", "password"])
         meetings.address_changed(user)
+        google_calendar.address_changed(user, before)
         # Whoever had the old account may still hold a phone or a browser that is signed in.
         access.sign_out_everywhere(user)
         grant.closed_at = timezone.now()
@@ -299,7 +315,8 @@ def bind(info, recovery_id=None):
         FormerGoogleIdentity.objects.update_or_create(subject=identity.subject, defaults={"user": user})
     FormerGoogleIdentity.objects.filter(subject=subject).delete()
     GoogleIdentity.objects.update_or_create(user=user, defaults={"subject": subject})
-    if category == "student":
+    # Google has said who this is, and there is no first password that somebody else knows.
+    if category == "student" or not user.has_usable_password():
         AccountSecurity.objects.filter(user=user, must_change_password=True).update(
             must_change_password=False
         )

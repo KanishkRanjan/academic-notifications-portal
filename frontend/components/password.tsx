@@ -4,6 +4,7 @@ import { KeyRound, X } from "lucide-react";
 import { api, okSchema } from "../lib/api";
 import { Dialog } from "./interaction";
 import { errorMessage } from "../lib/academic";
+import { phoneAddress } from "../lib/phone";
 export function PasswordDialog({
   required,
   close,
@@ -59,11 +60,16 @@ export function PasswordDialog({
             await api("password", okSchema, {
               current_password: current,
               new_password: password,
+              phone: await phoneAddress(),
             });
             setCurrent("");
             setPassword("");
             setConfirmation("");
-            await changed();
+            await changed().catch(() => {
+              throw new Error(
+                "Your new password is saved. Load the page again to go on.",
+              );
+            });
           } catch (e) {
             setError(errorMessage(e));
           } finally {

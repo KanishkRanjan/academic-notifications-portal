@@ -67,7 +67,7 @@ The adapter passes resource limits and blocks encrypted/over-limit documents thr
 
 Exit 2 and other nonzero errors are distinct from a detection. Errors retry with backoff up to three attempts. A stale running claim becomes a blocked error and requires retry. PostgreSQL row claims prevent two workers scanning the same upload at once. Timeouts and worker interruption terminate the scanner process group. Scan outcomes and user retry/removal actions have audit records; no API accepts a client-supplied clean result.
 
-Upload owners can retry their pending unsubmitted form files and their own draft attachments. Scoped `files.scan` permission allows retrying eligible uploads in that area. A retry cannot override a rejection. Writers can **Remove from draft** while the revision is still a draft. This detaches the attachment and retains the record and S3 object for later operational retention handling. Published attachments cannot be removed through that action. Automatic orphan-file deletion and retention tooling remain follow-up work.
+Upload owners can retry their pending unsubmitted form files and their own draft attachments. Scoped `files.scan` permission allows retrying eligible uploads in that area. A retry cannot override a rejection. Writers can **Remove from draft** while the revision is still a draft. This detaches the attachment and retains the record and S3 object for later operational retention handling. Published attachments cannot be removed through that action. Files that were added to a form and never sent are deleted after 15 days, once the form is closed or replaced or the scan rejected the file. Retention tooling for detached attachments remains follow-up work.
 
 ## Announcement scan override
 
@@ -75,7 +75,7 @@ Grant the scoped role permission `files.scan.skip` only to staff who need to rel
 
 This applies only to new files on announcement drafts. Policies, exam notices, other content and student form uploads still require a clean scan. Existing rejected attachments remain blocked. Email alerts are tracked in [project status](STATUS.md#remaining-work).
 
-Students retain the uploaded file reference while scanning. Use **Refresh scan status** after the worker runs, then submit after a passed result. A pending or rejected file produces an explanatory submission error. Replacing a file clears the old selection, and response submission is disabled while an upload request is in progress.
+Students retain the uploaded file reference while scanning. Use **Refresh scan status** after the worker runs, then submit after a passed result. A pending or rejected file produces an explanatory submission error. A new file takes the place of the old one once it is uploaded, so the old one stays when the new one is refused. A file on an optional question can be removed. Response submission is disabled while an upload request is in progress.
 
 ## File validation and reading
 

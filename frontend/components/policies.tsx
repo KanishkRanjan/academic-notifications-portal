@@ -8,7 +8,8 @@ import {
   updatePortalLocation,
   updatePortalParams,
 } from "../lib/portal-location";
-import { Due, NeedsResponse, nextStep, opening } from "./announcements";
+import { opening } from "../lib/post-text";
+import { Due, NeedsResponse, nextStep } from "./announcements";
 import { PageHeading } from "./interaction";
 import {
   categoryColours,

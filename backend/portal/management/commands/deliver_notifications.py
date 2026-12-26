@@ -2,24 +2,28 @@ from datetime import timedelta
 from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Max
 from django.utils import timezone
-from portal import emails, phones, reminders
-from portal.models import Outbox, DeliveryAttempt, ScanOverrideAlert
-from portal.access import class_card_batch_id, has_global
+from portal import emails, meetings, phones, reminders, reports
+from portal.models import DeliveryAttempt, Outbox, Preference, ScanOverrideAlert, Seat
+from portal.access import class_card_batches, has_global
 from portal.publishing import SCAN_ALERT, scan_alert_message, told_newer
-from portal.ses_mail import Postponed
+from portal.ses_mail import NO_ANSWER, NOT_SENT
 
 
 class Command(BaseCommand):
     help = "Deliver due emails and phone notifications. The default email transport writes local files."
+    stealth_options = ("go_on",)  # `run_jobs` says with it when to stop.
 
-    def handle(self, *args, **kwargs):
+    def handle(self, *args, go_on=lambda: True, **kwargs):
         delivered = 0
         channels = list(Outbox.Channel)
-        while True:
+        self.down = set()  # push services that could not be reached in this run
+        while go_on():
             with transaction.atomic():
                 row = (
-                    Outbox.objects.select_for_update(skip_locked=True)
+                    # Only this row. Whoever answers the post must not wait for a slow mail service.
+                    Outbox.objects.select_for_update(skip_locked=True, of=("self",))
                     .filter(
                         channel__in=channels,
                         status__in=["queued", "retry"],
@@ -32,31 +36,9 @@ class Command(BaseCommand):
                 )
                 if row is None:
                     break
-                revision = row.recipient.revision
-                if not row.recipient.user.is_active:
-                    row.status = "skipped"
-                    row.error = "The account is inactive."
-                    row.save(update_fields=["status", "error"])
-                    DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
-                    continue
-                if revision.item.kind == "timetable":
-                    batch_id = revision.item.area.scope.batch_id
-                    if batch_id is None or batch_id != class_card_batch_id(row.recipient.user):
-                        row.status = "skipped"
-                        row.error = "Class card does not match the recipient’s current batch."
-                        row.save(update_fields=["status", "error"])
-                        DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
-                        continue
                 reminding = row.reason.startswith(reminders.PREFIX)
-                if reminding and not reminders.still_needed(row.recipient, timezone.now()):
-                    row.status = "skipped"
-                    row.error = "Reminder is no longer required."
-                    row.save(update_fields=["status", "error"])
-                    DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
-                    continue
-                if not reminding and told_newer(row.recipient):
-                    row.status = "skipped"
-                    row.error = "A newer version of this post took its place."
+                if needless := self.needless(row, reminding):
+                    row.status, row.error = "skipped", needless
                     row.save(update_fields=["status", "error"])
                     DeliveryAttempt.objects.create(outbox=row, outcome="skipped", detail=row.error)
                     continue
@@ -75,11 +57,14 @@ class Command(BaseCommand):
                     row.status = "sent"
                     row.error = ""
                     delivered += 1
-                except Postponed:
+                except NOT_SENT:
                     # The emails stay as they are for a later run. Phones do not have to wait.
                     channels.remove(Outbox.Channel.EMAIL)
                     continue
-                except Exception:
+                except Exception as error:
+                    if isinstance(error, NO_ANSWER):
+                        # The others wait for a later run, so that they do not use up their tries.
+                        channels.remove(Outbox.Channel.EMAIL)
                     row.status = "failed" if row.attempts >= 5 else "retry"
                     row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
                     row.error = (
@@ -88,22 +73,62 @@ class Command(BaseCommand):
                 row.save()
                 DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
         if Outbox.Channel.EMAIL in channels:
-            delivered += self.deliver_scan_alerts()
+            delivered += self.deliver_scan_alerts(go_on)
         else:
-            self.stdout.write("The email service asks to wait. The other emails stay queued.")
+            self.stdout.write("The email service cannot send now. The other emails stay queued.")
         self.stdout.write(
             f"{delivered} messages accepted by the configured transport. This does not confirm inbox arrival."
         )
+
+    def needless(self, row, reminding):
+        """Why a waiting message must not go out any more, or nothing when it must."""
+        recipient, revision = row.recipient, row.recipient.revision
+        item, now = revision.item, timezone.now()
+        if not recipient.user.is_active:
+            return "The account is inactive."
+        if item.kind == "timetable":
+            if item.area.scope.batch_id not in class_card_batches(recipient.user):
+                return "Class card does not match the recipient’s current batch."
+        if reminding and not reminders.still_needed(recipient, now):
+            return "Reminder is no longer required."
+        if not reminding and told_newer(recipient):
+            return "A newer version of this post took its place."
+        if self.over(revision, now):
+            return "What this message is about is over."
+        if not reports.mandatory(revision):
+            chosen = Preference.objects.filter(user=recipient.user_id, category=item.area.category_id).first()
+            if chosen and not (chosen.email if row.channel == Outbox.Channel.EMAIL else chosen.inbox):
+                return "The student has turned off these messages."
+        return ""
+
+    def over(self, revision, now):
+        """Whether the meeting or the exam that this message announces has already been."""
+        if revision.item.kind == "meeting":
+            meeting = revision.item.meeting
+            if meeting.cancelled_at:
+                return meetings.over(meeting)
+            return meeting.starts + meetings.LONGEST < now
+        if revision.item.kind == "exam":
+            seats = Seat.objects.filter(document__revisions=revision)
+            last = seats.aggregate(last=Max("ends"))["last"]
+            return last is not None and last < now
+        return False
 
     def notify(self, row, reminding):
         """Send a phone notification. Returns 1 when a push service accepted it."""
         try:
             if not phones.enabled():
                 row.status, row.error = "skipped", "Phone notifications are not set up on this portal."
-            elif phones.send(row, reminding):
+            elif phones.send(row, reminding, self.down):
                 row.status, row.error = "sent", ""
             else:
                 row.status, row.error = "skipped", "No phone is turned on any more."
+        except phones.Unreachable:
+            # Nothing was sent, so it is not a try. The rows after this one get their turn first.
+            row.attempts -= 1
+            row.next_attempt = timezone.now() + timedelta(minutes=2)
+            row.save(update_fields=["next_attempt"])
+            return 0
         except Exception:
             row.status = "failed" if row.attempts >= 5 else "retry"
             row.next_attempt = timezone.now() + timedelta(minutes=2**row.attempts)
@@ -112,19 +137,19 @@ class Command(BaseCommand):
         DeliveryAttempt.objects.create(outbox=row, outcome=row.status, detail=row.error)
         return int(row.status == "sent")
 
-    def deliver_scan_alerts(self):
+    def deliver_scan_alerts(self, go_on):
         """Staff alerts for announcements published with an overridden attachment scan."""
-        delivered = 0
-        while True:
+        delivered, answers = 0, True
+        while answers and go_on():
             with transaction.atomic():
                 alert = (
-                    ScanOverrideAlert.objects.select_for_update(skip_locked=True)
+                    ScanOverrideAlert.objects.select_for_update(skip_locked=True, of=("self",))
                     .filter(status__in=["queued", "retry"], next_attempt__lte=timezone.now())
                     .select_related("user", "published_by", "revision__item__area__scope")
                     .first()
                 )
                 if alert is None:
-                    return delivered
+                    break
                 user = alert.user
                 skip = (
                     "The account is inactive."
@@ -145,12 +170,14 @@ class Command(BaseCommand):
                     send_mail(subject, body, None, [user.email], fail_silently=False)
                     alert.status, alert.error, alert.sent_at = "sent", "", timezone.now()
                     delivered += 1
-                except Postponed:
+                except NOT_SENT:
                     return delivered
-                except Exception:
+                except Exception as error:
+                    answers = not isinstance(error, NO_ANSWER)
                     alert.status = "failed" if alert.attempts >= 5 else "retry"
                     alert.next_attempt = timezone.now() + timedelta(minutes=2**alert.attempts)
                     alert.error = (
                         "Email transport failed. Check provider logs without logging message contents."
                     )
                 alert.save()
+        return delivered

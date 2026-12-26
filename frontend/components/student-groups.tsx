@@ -4,10 +4,11 @@ import { groupedOptions, Picker, type PickerNode } from "./picker";
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
-import { api } from "../lib/api";
+import { api, dateLabel } from "../lib/api";
 import { errorMessage, type AcademicData } from "../lib/academic";
 import { Dialog, FileField } from "./interaction";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 
 const personSchema = z.object({
   id: z.number(),
@@ -15,12 +16,15 @@ const personSchema = z.object({
   registration: z.string(),
   cohort: z.number(),
   year: z.number().nullable(),
+  period: z.number().nullable(),
   batch: z.string().nullable(),
   lab: z.string().nullable(),
   minor_id: z.number().nullable(),
   minor_group_id: z.number().nullable(),
   minor: z.string().nullable(),
   minor_group: z.string().nullable(),
+  /** A minor that starts later. */
+  minor_planned: z.object({ name: z.string(), starts: z.string() }).nullable(),
   minor_group_pending: z.boolean(),
 });
 const groupsSchema = z.object({
@@ -50,7 +54,8 @@ const groupsSchema = z.object({
 });
 const previewSchema = z.object({
   id: z.string().nullable(),
-  at: z.string(),
+  /** The day that staff chose, or null when placements start with the confirmation. */
+  at: z.string().nullable(),
   errors: z.array(
     z.object({ line: z.number().nullable(), message: z.string() }),
   ),
@@ -58,6 +63,9 @@ const previewSchema = z.object({
     z.object({
       key: z.string(),
       name: z.string(),
+      id: z.number().nullable(),
+      capacity: z.number().nullable(),
+      previous_capacity: z.number().nullable(),
       count: z.number().optional(),
       labs: z.array(
         z.object({
@@ -71,6 +79,7 @@ const previewSchema = z.object({
   rows: z.array(
     z.object({
       name: z.string(),
+      file_name: z.string().nullable(),
       registration: z.string(),
       batch: z.string().optional(),
       lab: z.string().nullable().optional(),
@@ -90,21 +99,19 @@ type BatchDraft = {
   name: string;
   labs: string;
   capacity: string;
+  /** An existing batch, whose size is taken away when the field is emptied. */
+  reused: boolean;
 };
 
 function useStudentGroups() {
   const [directory, setDirectory] = useState<Directory | null>(null);
   const [error, setError] = useState("");
   async function refresh() {
-    try {
-      setDirectory(await api("student-groups", groupsSchema));
-      setError("");
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
+    setDirectory(await api("student-groups", groupsSchema));
+    setError("");
   }
   useEffect(() => {
-    void refresh();
+    refresh().catch((failure) => setError(errorMessage(failure)));
   }, []);
   return { directory, error, refresh };
 }
@@ -208,6 +215,8 @@ function StudentPicker({
                         person.minor_group_pending
                           ? "Minor group pending"
                           : null,
+                        person.minor_planned &&
+                          `${person.minor_planned.name} from ${dateLabel(person.minor_planned.starts)}`,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -342,7 +351,8 @@ export function StudentGroupSetup({
     directory?.students.filter(
       (student) =>
         student.cohort === cohort &&
-        (student.year === year || student.year === null),
+        (student.year === null ||
+          (student.year === year && student.period === period)),
     ) ?? [];
 
   function appendBatch(batch?: Directory["batches"][number]) {
@@ -354,6 +364,7 @@ export function StudentGroupSetup({
         name: batch?.name ?? "",
         labs: batch?.labs.join(", ") ?? "",
         capacity: batch?.capacity?.toString() ?? "",
+        reused: !!batch,
       },
     ]);
   }
@@ -381,7 +392,11 @@ export function StudentGroupSetup({
               .split(",")
               .map((lab) => lab.trim())
               .filter(Boolean),
-            capacity: draft.capacity ? Number(draft.capacity) : null,
+            ...(draft.capacity
+              ? { capacity: Number(draft.capacity) }
+              : draft.reused
+                ? { capacity: null }
+                : {}),
           })),
           file_type: excel ? "xlsx" : "csv",
           file: file
@@ -416,8 +431,7 @@ export function StudentGroupSetup({
           ? `Group setup applied for ${result.count} ${result.count === 1 ? "student" : "students"}.`
           : "Group setup saved.",
       );
-      await refresh();
-      await changed();
+      await reread(refresh, changed);
     } catch (err) {
       setFailure(errorMessage(err));
     } finally {
@@ -633,6 +647,7 @@ export function StudentGroupSetup({
                       <label className="field" key={field}>
                         {label}
                         <input
+                          disabled={!directory.can_setup}
                           {...(type === "number"
                             ? { type, min: 1, max: 2000 }
                             : field === "name"
@@ -657,8 +672,13 @@ export function StudentGroupSetup({
                 </fieldset>
               ))}
             </div>
+            {!directory.can_setup && drafts.length > 0 && (
+              <p className="muted small">
+                You need Manage academic setup to change a batch.
+              </p>
+            )}
           </section>
-          {!!cohort && (
+          {!!cohort && directory.can_move && (
             <StudentPicker
               students={students}
               selected={selected}
@@ -782,9 +802,9 @@ export function StudentGroupSetup({
           </button>
         </fieldset>
       </form>
-      {failure && (
+      {(failure || error) && (
         <p role="alert" className="error">
-          {failure}
+          {failure || error}
         </p>
       )}
       {message && (
@@ -814,7 +834,9 @@ export function StudentGroupSetup({
           ) : (
             <>
               <p>
-                Placements take effect {moment(preview.at, data.time_zone)}.
+                {preview.at
+                  ? `Placements take effect ${moment(preview.at, data.time_zone)}.`
+                  : "Placements take effect when you confirm."}
               </p>
               <ul>
                 {preview.batches.map((batch) => (
@@ -823,6 +845,11 @@ export function StudentGroupSetup({
                       batch.name,
                       `${batch.count} ${batch.count === 1 ? "student" : "students"}`,
                       ...batch.labs.map((lab) => `${lab.name}: ${lab.count}`),
+                      ...(batch.id && batch.capacity !== batch.previous_capacity
+                        ? [
+                            `${batch.capacity ? `New capacity ${batch.capacity}` : "No capacity"}${batch.previous_capacity ? `, was ${batch.previous_capacity}` : ""}`,
+                          ]
+                        : []),
                     ].join(" · ")}
                   </li>
                 ))}
@@ -848,6 +875,12 @@ export function StudentGroupSetup({
                         <tr key={row.registration}>
                           <td>
                             {row.name} · {row.registration}
+                            {row.file_name && (
+                              <small>
+                                The file says {row.file_name}. The name stays as
+                                it is.
+                              </small>
+                            )}
                           </td>
                           <td data-label="Previous placement">
                             {[row.before_batch, row.before_lab]
@@ -1070,7 +1103,7 @@ export function MinorAllocations() {
         (filter === "all" ||
           (pendingOnly
             ? student.minor_group_pending && student.minor_id === minorId
-            : student.minor_id === null)),
+            : student.minor_id === null && !student.minor_planned)),
     ) ?? [];
   const chosenStudents = eligible.filter((student) =>
     selected.includes(student.id),
@@ -1116,7 +1149,7 @@ export function MinorAllocations() {
     setMessage("");
     try {
       await action();
-      await refresh();
+      await reread(refresh);
     } catch (err) {
       setFailure(errorMessage(err));
     } finally {
@@ -1199,7 +1232,7 @@ export function MinorAllocations() {
           minor={directory.minors.find((minor) => minor.id === editing)}
           onClose={() => setEditing(null)}
           saved={async (id, text) => {
-            await refresh();
+            await reread(refresh);
             if (editing === "new") {
               setFilter("minor");
               setSelected([]);
@@ -1333,9 +1366,9 @@ export function MinorAllocations() {
           Save allocation
         </button>
       </form>
-      {failure && (
+      {(failure || error) && (
         <p role="alert" className="error">
-          {failure}
+          {failure || error}
         </p>
       )}
       {message && (

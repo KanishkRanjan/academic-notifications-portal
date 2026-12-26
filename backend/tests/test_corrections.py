@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from unittest import mock
 
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -9,15 +10,18 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from portal import files, publishing, reminders
+from portal import documents, files, publishing, reminders
 from portal.models import (
+    AcademicPeriod,
     Audit,
     ContentItem,
+    DocumentImport,
     GuestViewDaily,
     Outbox,
     Recipient,
     Reminder,
     Revision,
+    Seat,
     Upload,
 )
 
@@ -227,7 +231,7 @@ class CorrectionTests(ReportData, TestCase):
         post.refresh_from_db()
         self.assertEqual(post.title, "Notice")
 
-    def test_a_form_somebody_else_works_with_stays_on_the_draft(self):
+    def college_form(self):
         from portal.models import Area, Form, FormVersion, Scope
 
         form = Form.objects.create(
@@ -243,6 +247,10 @@ class CorrectionTests(ReportData, TestCase):
             published=True,
             deadline=self.now + timedelta(days=2),
         )
+        return form
+
+    def test_a_form_somebody_else_works_with_stays_on_the_draft(self):
+        form = self.college_form()
         draft = self.draft(form_id=form.pk)
         writer = self.staff("no.forms", ["content.general.write"])
         self.send(writer, "posts", self.values(revision_id=draft.pk, title="Typo", form_id=form.pk))
@@ -269,7 +277,10 @@ class CorrectionTests(ReportData, TestCase):
         waiting = Outbox.objects.filter(status="queued").count()
 
         fixed = self.correct(post, title="Library hours")
-        self.assertEqual(self.row(self.publisher, fixed)["correction"], {"students": 10, "problem": ""})
+        self.assertEqual(
+            self.row(self.publisher, fixed)["correction"],
+            {"students": 10, "begun": True, "problem": "", "waiting": [], "newer": None},
+        )
         self.send(self.publisher, f"revisions/{fixed.pk}/publish", {"tell": False})
 
         self.assertEqual(Outbox.objects.filter(status="queued").count(), waiting)
@@ -348,7 +359,13 @@ class CorrectionTests(ReportData, TestCase):
         older, newer = (self.correct(post, title=title) for title in ("Older", "Newer"))
         self.send(self.publisher, f"revisions/{newer.pk}/publish")
         told = Outbox.objects.count()
+        self.assertEqual(self.row(self.publisher, older)["correction"]["newer"]["title"], "Newer")
         refused = self.send(self.publisher, f"revisions/{older.pk}/publish", status=400)
+        self.assertIn("may lack its changes", refused["detail"][0])
+        # A start in the past that somebody chose stays, so this one would never be seen.
+        early = {**self.values(title="Older"), "effective_at": (self.now - timedelta(days=1)).isoformat()}
+        self.send(self.publisher, "posts", {**early, "revision_id": older.pk})
+        refused = self.send(self.publisher, f"revisions/{older.pk}/publish", {"overwrite": True}, status=400)
         self.assertIn("another version of this post", refused["detail"][0])
         self.assertEqual(Outbox.objects.count(), told)
         self.assertEqual(publishing.operative(post.item).pk, newer.pk)
@@ -360,7 +377,259 @@ class CorrectionTests(ReportData, TestCase):
             {**self.values(title="Older"), "revision_id": older.pk, "effective_at": later},
             status=200,
         )
-        self.send(self.publisher, f"revisions/{older.pk}/publish")
+        self.send(self.publisher, f"revisions/{older.pk}/publish", {"overwrite": True})
+
+    def planned(self, days=1, **extra):
+        post = self.draft(effective_at=(self.now + timedelta(days=days)).isoformat(), **extra)
+        self.send(self.publisher, f"revisions/{post.pk}/publish")
+        post.refresh_from_db()
+        return post
+
+    def at(self, days):
+        """The portal, that many days later."""
+        return mock.patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(days=days))
+
+    def test_staff_choose_what_happens_to_a_version_that_is_planned_to_start_later(self):
+        for choice, title in (("drop", "Room 5"), ("keep", "Room 4")):
+            with self.subTest(choice=choice):
+                wrong = self.planned(kind="exam", title="Room 4")
+                right = self.correct(wrong, title="Room 5")
+                asked = self.row(self.publisher, right)["correction"]
+                self.assertEqual(
+                    ([v["title"] for v in asked["waiting"]], asked["begun"]), (["Room 4"], False)
+                )
+                path = f"revisions/{right.pk}/publish"
+                self.assertIn("planned", str(self.send(self.publisher, path, status=400)))
+                self.send(self.publisher, path, {"waiting": "maybe"}, status=400)
+                self.assertIsNone(publishing.operative(wrong.item))
+                self.send(self.publisher, path, {"waiting": choice})
+                self.assertEqual(publishing.operative(wrong.item).title, "Room 5")
+                with self.at(days=2):
+                    self.assertEqual(publishing.operative(wrong.item).title, title)
+                    mail.outbox.clear()
+                    call_command("deliver_notifications", verbosity=0)
+                    self.assertEqual({title in m.subject for m in mail.outbox}, {True})
+                    self.assertEqual(
+                        [
+                            r["title"]
+                            for r in self.read(self.people["a1"], "inbox")
+                            if r["id"] == wrong.item_id
+                        ],
+                        [title],
+                    )
+                wrong.refresh_from_db()
+                self.assertEqual(wrong.state, "dropped" if choice == "drop" else "published")
+        # A dropped version is not a draft, and it cannot come back.
+        dropped = Revision.objects.get(state="dropped")
+        self.assertIsNone(self.row(self.publisher, dropped))
+        self.assertIsNone(self.row(self.publisher, dropped, "published"))
+        self.assertNotIn("Room 4", str(self.read(self.owner, "overview")["staff"]))
+        self.send(self.publisher, f"revisions/{dropped.pk}/publish", status=400)
+        self.send(self.publisher, f"revisions/{dropped.pk}/delete", status=400)
+        self.correct(dropped, base_revision=dropped.pk, status=400)
+
+    def test_a_new_seating_plan_drops_the_planned_text_of_its_notice(self):
+        notice = self.publish(kind="exam", title="Seats")
+        planned = self.correct(
+            notice, title="Old plan", effective_at=(self.now + timedelta(days=1)).isoformat()
+        )
+        self.send(self.publisher, f"revisions/{planned.pk}/publish")
+        plan = self.correct(notice, title="New plan", base_revision=notice.pk)
+        publishing.transition(self.publisher, plan, "publish", targets={self.people["a1"].pk: self.a.pk})
+        with self.at(days=2):
+            self.assertEqual(publishing.operative(notice.item).title, "New plan")
+        self.assertEqual(Audit.objects.latest("pk").details, {"dropped": [planned.pk]})
+
+    def test_a_planned_version_leaves_when_its_correction_starts_at_the_same_time(self):
+        for tell in (True, False):
+            with self.subTest(tell=tell):
+                wrong = self.planned(kind="exam", title="Wrong room")
+                right = self.correct(wrong, title="Right room", effective_at=wrong.effective_at.isoformat())
+                self.send(self.publisher, f"revisions/{right.pk}/publish", {"tell": tell})
+                notices = [r for r in self.read(None, "public/announcements") if r["id"] == wrong.item_id]
+                self.assertEqual([r["title"] for r in notices], ["Right room"])
+                listed = [r for r in self.read(self.publisher, "workspace")["published"]]
+                self.assertEqual(
+                    [r["title"] for r in listed if r["id"] == wrong.item_id], ["Right room"], listed
+                )
+                old = f"public/posts/{wrong.item_id}?revision={wrong.pk}&notice=1"
+                self.read(None, old, status=404)
+                with self.at(days=2):
+                    self.assertEqual(self.read(None, old)["title"], "Right room")
+                self.assertFalse(wrong.recipients.exists())
+                self.assertEqual(right.recipients.count(), 10)
+                self.assertEqual(Outbox.objects.filter(recipient__revision__item=wrong.item_id).count(), 10)
+
+    def test_the_inbox_and_opening_follow_the_start_and_not_the_number(self):
+        post = self.publish("One", days=3)
+        planned = self.correct(post, title="Two", effective_at=(self.now + timedelta(days=1)).isoformat())
+        self.send(self.publisher, f"revisions/{planned.pk}/publish")
+        now = self.correct(post, title="Three", base_revision=post.pk)
+        asked = self.row(self.publisher, now)["correction"]
+        self.assertEqual((asked["students"], asked["begun"], len(asked["waiting"])), (10, True, 1))
+        self.send(self.publisher, f"revisions/{now.pk}/publish", {"waiting": "keep"})
+        student = self.people["a1"]
+        rows = lambda: [r for r in self.read(student, "inbox") if r["id"] == post.item_id]  # noqa: E731
+        self.assertEqual([r["title"] for r in rows()], ["Three"])
+        with self.at(days=2):
+            self.assertEqual([(r["title"], r["todo"], r["unread"]) for r in rows()], [("Two", True, True)])
+            self.send(student, f"revisions/{planned.pk}/open")
+            self.assertFalse(rows()[0]["unread"])
+            self.assertFalse(
+                Recipient.objects.filter(
+                    user=student, revision__item=post.item_id, read_at=None, revision__state="published"
+                ).exists()
+            )
+
+    def test_a_new_version_does_not_undo_one_that_was_published_meanwhile(self):
+        post = self.publish("Room 4", days=3)
+        self.correct(post, title="Room 5", base_revision=post.pk)
+        first = Revision.objects.get(title="Room 5")
+        second = self.correct(post, title="Room 4 on Monday", base_revision=post.pk)
+        self.send(self.publisher, f"revisions/{first.pk}/publish", {"tell": False})
+        # The page still shows version 1.
+        self.assertIn("newer version", str(self.correct(post, base_revision=post.pk, status=400)))
+        for tell in (True, False):
+            self.send(self.publisher, f"revisions/{second.pk}/publish", {"tell": tell}, status=400)
+        self.assertEqual(publishing.operative(post.item).title, "Room 5")
+        self.send(self.publisher, f"revisions/{second.pk}/publish", {"tell": False, "overwrite": True})
+        self.assertEqual(publishing.operative(post.item).title, "Room 4 on Monday")
+        # A draft that starts from the version that counts needs no question.
+        third = self.correct(second, title="Room 5 on Monday", base_revision=second.pk)
+        self.assertIsNone(self.row(self.publisher, third)["correction"]["newer"])
+        self.send(self.publisher, f"revisions/{third.pk}/publish", {"tell": False})
+
+    def test_a_draft_does_not_undo_a_planned_version_that_it_was_not_started_from(self):
+        later = lambda days: (self.now + timedelta(days=days)).isoformat()  # noqa: E731
+        for kind, tell in (("exam", True), ("general", False)):
+            post = self.draft(kind=kind, title="Room 4")
+            self.send(self.publisher, f"revisions/{post.pk}/publish")
+            planned = self.correct(post, title="Room 5", effective_at=later(1))
+            self.send(self.publisher, f"revisions/{planned.pk}/publish")
+            now, after = (
+                self.correct(post, title=title, base_revision=post.pk, **start)
+                for title, start in (("Room 4a", {}), ("Room 4b", {"effective_at": later(2)}))
+            )
+            # Before the planned version starts, staff choose what happens to it instead.
+            asked = self.row(self.publisher, now)["correction"]
+            self.assertEqual((len(asked["waiting"]), asked["newer"]), (1, None))
+            self.assertEqual(self.row(self.publisher, after)["correction"]["newer"]["title"], "Room 5")
+            self.send(self.publisher, f"revisions/{after.pk}/publish", status=400)
+            with self.at(days=1.5):
+                self.assertEqual(self.row(self.publisher, now)["correction"]["newer"]["title"], "Room 5")
+                path = f"revisions/{now.pk}/publish"
+                refused = self.send(self.publisher, path, {"tell": tell}, status=400)
+                self.assertIn("may lack its changes", str(refused))
+                self.assertEqual(publishing.operative(post.item).title, "Room 5")
+                self.send(self.publisher, path, {"tell": tell, "overwrite": True})
+                self.assertEqual(publishing.operative(post.item).title, "Room 4a")
+
+    def test_a_planned_post_is_listed_under_the_day_it_starts(self):
+        first = {kind: self.planned(kind=kind, title="Planned") for kind in ("general", "exam")}
+        with self.at(days=0.5):
+            second = {kind: self.publish(kind=kind, title="Between") for kind in first}
+            Revision.objects.filter(pk__in=[r.pk for r in second.values()]).update(
+                published_at=timezone.now(), effective_at=timezone.now()
+            )
+        with self.at(days=2):
+            listed = [r["revision_id"] for r in self.read(None, "public/posts")]
+        for kind, planned_first in (("general", True), ("exam", False)):
+            before = listed.index(first[kind].pk) < listed.index(second[kind].pk)
+            self.assertEqual(before, planned_first, kind)
+
+    def test_two_people_do_not_overwrite_each_others_draft(self):
+        draft = self.draft()
+        seen = self.row(self.publisher, draft)["version"]
+        words = {"revision_id": draft.pk, "version": seen}
+        self.send(self.owner, "posts", self.values(body="A long new text.", **words))
+        refused = self.send(self.publisher, "posts", self.values(body="Old text.", **words), status=400)
+        self.assertIn("Somebody else changed this draft", str(refused))
+        draft.refresh_from_db()
+        self.assertEqual(draft.body, "A long new text.")
+        words["version"] = self.row(self.publisher, draft)["version"]
+        self.send(self.publisher, "posts", self.values(body="Both texts.", **words))
+
+    def test_a_post_starts_when_it_is_published_unless_somebody_chose_a_start(self):
+        chosen = (self.now - timedelta(days=5)).isoformat()
+        draft, dated = self.draft(), self.draft(effective_at=chosen)
+        policy = self.draft(kind="policy")
+        self.assertEqual(
+            [self.row(self.publisher, r)["starts"] for r in (draft, dated)],
+            [None, Revision.objects.get(pk=dated.pk).effective_at.isoformat()],
+        )
+        with self.at(days=6):
+            for user, revision, action in (
+                (self.publisher, policy, "review"),
+                (self.owner, policy, "approve"),
+                (self.owner, policy, "publish"),
+                (self.publisher, draft, "publish"),
+                (self.publisher, dated, "publish"),
+            ):
+                self.send(user, f"revisions/{revision.pk}/{action}")
+            for revision in (draft, dated, policy):
+                revision.refresh_from_db()
+            self.assertEqual(draft.effective_at, draft.published_at)
+            self.assertEqual(policy.effective_at, policy.published_at)
+            self.assertEqual(dated.effective_at.isoformat(), chosen)
+            self.assertEqual(policy.fingerprint, publishing.fingerprint(policy))
+
+    def test_a_correction_may_keep_the_form_of_the_version_it_starts_from(self):
+        form = self.college_form()
+        post = self.draft(form_id=form.pk)
+        self.send(self.publisher, f"revisions/{post.pk}/publish")
+        planned = self.correct(post, title="Two", effective_at=(self.now + timedelta(days=1)).isoformat())
+        self.send(self.publisher, f"revisions/{planned.pk}/publish")
+        writer = self.staff("no.forms", ["content.general.write"])
+        words = self.values(item_id=post.item_id, form_id=form.pk, base_revision=post.pk)
+        saved = self.send(writer, "posts", words, status=201)
+        self.assertEqual(Revision.objects.get(pk=saved["revision_id"]).form_id, form.pk)
+
+    def test_files_keep_the_order_in_which_they_were_added(self):
+        draft = self.draft(open_file=True)
+        names = [f"part-{number}.pdf" for number in (3, 1, 4, 0, 2)]
+        for name in names:
+            self.attach(draft, name)
+        self.send(self.publisher, f"revisions/{draft.pk}/publish")
+        again = self.correct(draft)
+        for post, group in ((draft, "published"), (again, "drafts")):
+            files_ = self.row(self.publisher, post, group)["attachments"]
+            self.assertEqual([file["filename"] for file in files_], names)
+
+    def test_a_reminder_does_not_go_out_about_a_post_that_was_taken_down(self):
+        post = self.publish()
+        reminder = self.draft(reminder_of=post.item_id)
+        self.send(self.publisher, f"posts/{post.item_id}/take-down", {"reason": "Wrong"})
+        refused = self.send(self.publisher, f"revisions/{reminder.pk}/publish", status=400)
+        self.assertIn("taken down", str(refused))
+        self.send(self.publisher, f"posts/{post.item_id}/put-back")
+        self.send(self.publisher, f"revisions/{reminder.pk}/publish")
+
+    def test_a_category_that_is_used_elsewhere_comes_back_to_its_posts(self):
+        topic = publishing.create_announcement_topic(self.owner, "Library")
+        post = self.publish(topics=[topic.slug])
+        for usage, shown in (("policies", 0), ("both", 1)):
+            self.send(self.owner, f"announcement-topics/{topic.slug}", {"label": "Library", "usage": usage})
+            self.assertEqual(len(self.read(None, f"public/posts/{post.item_id}")["topics"]), shown)
+
+    def test_a_mandatory_notification_needs_its_reason_when_it_is_saved(self):
+        values = self.values(audience=["college"], mandatory=True)
+        for reason in ("", "  ", 5):
+            self.send(self.publisher, "posts", {**values, "mandatory_reason": reason}, status=400)
+        self.send(self.publisher, "posts", {**values, "mandatory_reason": "Fire drill"}, status=201)
+
+    def test_somebody_who_left_the_audience_reads_the_text_that_counts_now(self):
+        post = self.publish("Bus at 8")
+        fixed = self.correct(post, title="Bus at 9", body="At 9.")
+        self.send(self.publisher, f"revisions/{fixed.pk}/publish")
+        Outbox.objects.filter(recipient__revision=fixed).delete()
+        fixed.recipients.filter(user=self.people["a1"]).delete()
+        mine = next(r for r in self.read(self.people["a1"], "inbox") if r["id"] == post.item_id)
+        self.assertEqual((mine["title"], mine["body"], mine["todo"]), ("Bus at 9", "At 9.", False))
+        # The row is still theirs, so marking it as read works.
+        self.send(self.people["a1"], "inbox/read", {"revisions": [mine["revision_id"]]})
+        self.assertFalse(
+            next(r for r in self.read(self.people["a1"], "inbox") if r["id"] == post.item_id)["unread"]
+        )
 
     def test_a_correction_keeps_the_files_and_a_changed_file_is_told(self):
         draft = self.draft(open_file=True)
@@ -440,6 +709,18 @@ class CorrectionTests(ReportData, TestCase):
         self.assertNotIn(self.people["b1"].email, [m.to[0] for m in mail.outbox])
         self.send(self.publisher, f"posts/{item}/put-back", status=400)
 
+    def test_a_post_taken_down_is_listed_with_its_planned_version(self):
+        post = self.publish("One")
+        planned = self.correct(post, title="Two", effective_at=(self.now + timedelta(days=1)).isoformat())
+        self.send(self.publisher, f"revisions/{planned.pk}/publish")
+        self.send(self.publisher, f"posts/{post.item_id}/take-down", {"reason": "Wrong"})
+        for days, titles in ((0, ["One", "Two"]), (2, ["Two"])):
+            with self.at(days=days):
+                rows = self.read(self.publisher, "workspace")["published"]
+            rows = [r for r in rows if r["id"] == post.item_id]
+            self.assertEqual([r["title"] for r in rows], titles)
+            self.assertTrue(all(r["taken_down"] for r in rows))
+
     def test_taking_down_needs_the_right_to_publish_there(self):
         post = self.publish()
         writer = self.staff("only.writer", ["content.general.write"])
@@ -466,8 +747,6 @@ class CorrectionTests(ReportData, TestCase):
         self.send(self.publisher, f"posts/{unpublished.item_id}/take-down", {"reason": "No"}, status=400)
 
     def test_the_notice_of_a_seating_plan_stays_with_its_seats(self):
-        from portal.models import DocumentImport
-
         notice = self.publish("Seating plan", kind="exam", ack=False)
         plan = DocumentImport.objects.create(
             kind="seating", title="Plan", author=self.publisher, status="published"
@@ -476,6 +755,49 @@ class CorrectionTests(ReportData, TestCase):
         self.assertTrue(self.row(self.publisher, notice, "published")["seating_plan"])
         answer = self.send(self.publisher, f"posts/{notice.item_id}/take-down", {"reason": "No"}, status=400)
         self.assertIn("Take down the plan", json.dumps(answer))
+
+    def test_a_seating_notice_told_again_reaches_only_those_it_is_about(self):
+        notice = publishing.write_revision(
+            self.owner,
+            {
+                "audience": [f"batch:{self.a.pk}"],
+                "kind": "exam",
+                "title": "Seating plan",
+                "body": "See your seat.",
+                "summary": "Exam seating plan",
+            },
+        )
+        seated, moved, late, gone = (self.people[name] for name in ("a1", "a2", "a3", "a4"))
+        told = {user.pk: self.a.pk for user in (seated, moved, gone)}
+        publishing.transition(self.owner, notice, "publish", targets=told)
+        old, plan = (
+            DocumentImport.objects.create(kind="seating", title="Elective", author=self.owner, status=status)
+            for status in ("superseded", "published")
+        )
+        DocumentImport.objects.filter(pk=plan.pk).update(replaces=old)
+        old.revisions.add(notice)
+        starts = self.now + timedelta(days=3)
+        # The plan that counts seats a1 and a3. a2 had a seat before, and a4 left the college.
+        for document, people in ((old, (seated, moved, gone)), (plan, (seated, late, gone))):
+            for number, user in enumerate(people):
+                Seat.objects.create(
+                    document=document,
+                    student=user.student,
+                    room="101",
+                    position=f"Column 1 · Seat {number + 1}",
+                    starts=starts,
+                    ends=starts + timedelta(hours=2),
+                )
+        type(gone).objects.filter(pk=gone.pk).update(is_active=False)
+        words = self.values(kind="exam", acknowledgement=False, item_id=notice.item_id)
+        saved = self.send(self.owner, "posts", words, status=201)
+        again = Revision.objects.get(pk=saved["revision_id"])
+        self.assertEqual(self.row(self.owner, again)["correction"]["students"], 3)
+        self.send(self.owner, f"revisions/{again.pk}/publish", {"tell": True})
+        self.assertEqual(
+            set(again.recipients.values_list("user", "batch")),
+            {(user.pk, self.a.pk) for user in (seated, moved, late)},
+        )
 
     # What was replaced
 
@@ -543,3 +865,29 @@ class CorrectionTests(ReportData, TestCase):
         notices = [n["revision_id"] for n in self.read(None, "public/announcements")]
         self.assertIn(post.pk, notices)
         self.send(None, f"public/revisions/{post.pk}/view")
+
+
+@override_settings(DEBUG=True)
+class BetweenYearsTests(ReportData, TestCase):
+    send = CorrectionTests.send
+
+    def test_publishing_says_when_no_inbox_gets_the_post(self):
+        def publish():
+            draft = publishing.write_revision(
+                self.owner,
+                {
+                    "audience": ["college"],
+                    "kind": "general",
+                    "title": "Note",
+                    "summary": "S",
+                    "body": "Text.",
+                },
+            )
+            return self.send(self.owner, f"revisions/{draft.pk}/publish")["unreached"]
+
+        self.assertFalse(publish())
+        today = documents.today()
+        AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).update(
+            ends=today - timedelta(days=1)
+        )
+        self.assertTrue(publish())

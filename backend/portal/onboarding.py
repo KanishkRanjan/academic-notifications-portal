@@ -5,6 +5,8 @@ from datetime import timedelta
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import transaction
+from django.db.models import Value
+from django.db.models.functions import Upper
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from rest_framework import serializers
@@ -65,14 +67,13 @@ def queue_invitation(actor, user, operation_id=None):
     )
 
 
-def identity_error(row):
-    if User.objects.filter(username__iexact=row["username"]).exists():
-        return "username", "Username already exists."
-    if User.objects.filter(email__iexact=row["email"]).exists():
-        return "email", "Email address already exists."
-    if row.get("registration") and Student.objects.filter(registration__iexact=row["registration"]).exists():
-        return "registration", "Registration already exists."
-    return None
+def by_text(rows, field, values):
+    """The rows with one of these texts, in capitals or not, by the text in capitals."""
+    found = {}
+    wanted = [Upper(Value(value)) for value in values]
+    for row in rows.annotate(capitals=Upper(field)).filter(capitals__in=wanted).order_by("pk"):
+        found.setdefault(getattr(row, field).upper(), []).append(row)
+    return found
 
 
 def student_username(registration):
@@ -80,19 +81,37 @@ def student_username(registration):
 
 
 def make_user(row, category, state=None):
-    if not account_domains.allowed_email(row["email"], category, state):
-        raise ValidationError("Use an allowed email domain for this account category.")
-    conflict = identity_error(row)
-    if conflict:
-        raise ValidationError(f"{conflict[0]}: {conflict[1]}")
-    user = User(
-        username=row["username"], email=row["email"], first_name=row["first_name"], last_name=row["last_name"]
+    return make_users([row], category, state)[0]
+
+
+def make_users(rows, category, state=None):
+    """New accounts for these different people, in a fixed number of queries."""
+    state = state or PortalState.objects.filter(pk=1).first()
+    taken = [
+        (field, message, by_text(people, field, [row[field] for row in rows if row.get(field)]))
+        for people, field, message in (
+            (User.objects, "username", "Username already exists."),
+            (User.objects, "email", "Email address already exists."),
+            (Student.objects, "registration", "Registration already exists."),
+        )
+    ]
+    users = []
+    for row in rows:
+        if not account_domains.allowed_email(row["email"], category, state):
+            raise ValidationError("Use an allowed email domain for this account category.")
+        for field, message, found in taken:
+            if (row.get(field) or "").upper() in found:
+                raise ValidationError(f"{field}: {message}")
+        user = User(**{key: row[key] for key in ("username", "email", "first_name", "last_name")})
+        user.set_unusable_password()
+        user.full_clean(validate_unique=False)
+        users.append(user)
+    User.objects.bulk_create(users, batch_size=500)
+    AccountSecurity.objects.bulk_create(
+        [AccountSecurity(user=user, must_change_password=category == "management") for user in users],
+        batch_size=500,
     )
-    user.set_unusable_password()
-    user.full_clean()
-    user.save()
-    AccountSecurity.objects.create(user=user, must_change_password=category == "management")
-    return user
+    return users
 
 
 @transaction.atomic
@@ -114,7 +133,7 @@ def create_staff(actor, data):
         return existing.user
     user = make_user(data, "management")
     queue_invitation(actor, user, data["operation_id"])
-    access.audit(actor, "accounts.staff.create", user.pk, data["reason"])
+    access.audit(actor, "accounts.staff.create", user.pk, data["reason"], {"person": user.username})
     return user
 
 
@@ -145,7 +164,7 @@ def invite(actor, data):
         status="skipped", error="Superseded by a newer invitation."
     )
     row = queue_invitation(actor, user, data["operation_id"])
-    access.audit(actor, "accounts.invite", user.pk, data["reason"])
+    access.audit(actor, "accounts.invite", user.pk, data["reason"], {"person": user.username})
     return row
 
 
@@ -163,16 +182,28 @@ def staff_status(actor, data):
         and access.held_assignments(user).exists()
     ):
         raise PermissionDenied("A college-wide administrator must manage an account with responsibilities.")
+    if not access.is_owner(actor) and access.is_administrator(access.held_assignments(user)):
+        raise PermissionDenied("Only the portal owner can change the account of an Administrator.")
     user.is_active = data["active"]
     user.save(update_fields=["is_active"])
     if not data["active"]:
         access.sign_out_everywhere(user)
-    access.audit(actor, "accounts.staff.status", user.pk, data["reason"])
+    access.audit(
+        actor,
+        "accounts.staff.status",
+        user.pk,
+        data["reason"],
+        {"person": user.username, "active": user.is_active},
+    )
 
 
 def overview(actor):
     require(actor)
-    owners = set(PortalState.objects.values_list("owner_id", flat=True))
+    protected = {actor.pk, *PortalState.objects.values_list("owner_id", flat=True)}
+    if not access.resolve(actor, scope=Scope.objects.get(pk=1))["bypass"]:
+        protected |= access.held_by_person().keys()
+    elif not access.is_owner(actor):
+        protected |= access.administrators()
     unfinished = set(
         AccountSecurity.objects.filter(must_change_password=True).values_list("user_id", flat=True)
     )
@@ -184,7 +215,7 @@ def overview(actor):
                 "username": u.username,
                 "email": u.email,
                 "active": u.is_active,
-                "protected": u.pk == actor.pk or u.pk in owners,
+                "protected": u.pk in protected,
             }
             for u in User.objects.filter(student=None).order_by("username")
         ],

@@ -1,17 +1,26 @@
 """Reminders: the right students, once a day, on schedule, and only while they are still needed."""
 
+import threading
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.management import call_command
-from django.db import connection, connections
+from django.db import connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from portal import academic, emails, publishing, reminders, reports
-from portal.models import ContentItem, Outbox, Preference, Recipient, Reminder, Revision
+from portal import academic, access, emails, post_requests, publishing, reminders, reports
+from portal.models import (
+    ContentItem,
+    Membership,
+    Outbox,
+    Preference,
+    Recipient,
+    Reminder,
+    Revision,
+)
 
 from test_reports import ReportData
 
@@ -58,6 +67,43 @@ class ReminderTests(ReportData, TestCase):
         )
         self.assertTrue(Reminder.objects.filter(revision=fine).exists())
         self.assertFalse(Reminder.objects.filter(revision=broken).exists())
+
+    def test_what_changes_while_the_round_waits_for_its_turn_counts(self):
+        post = self.publish(deadline=1)
+        withdrawn, fixed = self.publish("Withdrawn", deadline=1), self.publish("Fixed", deadline=1)
+        lock, waited, clock = access.lock_portal, [], timezone.now
+
+        def changed():
+            """Others had the portal until now."""
+            if not waited:
+                waited.append(True)
+                post_requests.stamp(self.people["a1"], post, "confirm")
+                ContentItem.objects.filter(pk=withdrawn.item_id).update(withdrawn=True)
+                # The clock of the round stands before these posts and roles were saved.
+                with patch.object(timezone, "now", clock):
+                    draft = publishing.write_revision(
+                        self.publisher,
+                        {
+                            "title": "Fixed",
+                            "body": "New.",
+                            "summary": "New.",
+                            "acknowledgement": True,
+                            "deadline": fixed.deadline,
+                        },
+                        fixed.item,
+                    )
+                    publishing.transition(self.publisher, draft, "publish", tell=False)
+            return lock()
+
+        with patch.object(access, "lock_portal", changed):
+            self.run_daily()
+        self.assertTrue(waited)
+        first, second = Reminder.objects.order_by("pk")
+        self.assertEqual((first.revision_id, second.revision.item_id), (post.pk, fixed.item_id))
+        self.assertGreater(second.revision.number, fixed.number)
+        names = set(first.recipients.values_list("user__username", flat=True))
+        self.assertTrue("syn.a2" in names and "syn.a1" not in names)
+        self.assertEqual(self.run_daily(hours=1), 0)
 
     def test_staff_remind_only_students_who_still_miss_it(self):
         post = self.publish()
@@ -129,6 +175,40 @@ class ReminderTests(ReportData, TestCase):
         self.assertEqual(self.run_daily(), 0)
         ContentItem.objects.filter(pk=old.item_id).update(withdrawn=True)
         self.remind(self.owner, new, self.ids(new, "a1"), status=400)
+
+    def test_students_who_are_away_or_gone_hear_nothing_until_they_are_back(self):
+        post = self.publish(days=8)
+        for name, status in (("a1", "withdraw"), ("a2", "graduate"), ("a3", "leave"), ("a4", "repeat")):
+            Membership.objects.filter(student__user=self.people[name]).update(status=status)
+        rows = self.read(self.owner, f"reports/posts/{post.item_id}")["recipients"]
+        blocked = {r["name"]: r["blocked"] for r in rows if not r["can_remind"]}
+        self.assertEqual(set(blocked), {"Syn A1", "Syn A2", "Syn A3"})
+        self.assertEqual(set(blocked.values()), {"Is not studying at the moment"})
+        self.remind(self.owner, post, self.ids(post, "a1", "a2", "a3"), status=400)
+        self.assertEqual(self.run_daily(), 7)
+        # Whoever leaves before a waiting reminder goes out does not get it either.
+        recipient = Recipient.objects.get(revision=post, user=self.people["a5"])
+        with self.at():
+            self.assertTrue(reminders.still_needed(recipient, self.now))
+            Membership.objects.filter(student__user=recipient.user).update(ends=self.now)
+            self.assertFalse(reminders.still_needed(recipient, self.now))
+        Membership.objects.filter(student__user=self.people["a3"]).update(status="active")
+        self.assertEqual(self.run_daily(1), 1)
+
+    def test_turning_a_category_off_stops_its_reminders_except_for_mandatory_posts(self):
+        post = self.publish(days=8)
+        required = self.publish("Required", days=8, mandatory=True, mandatory_reason="Safety")
+        me = self.people["a1"]
+        choice = {"category_id": post.item.area.category_id, "inbox": False, "email": False}
+        self.client_for(me).post("/api/preferences", choice, content_type="application/json")
+        rows = self.read(self.owner, f"reports/posts/{post.item_id}")["recipients"]
+        self.assertEqual(
+            [r["blocked"] for r in rows if r["user_id"] == me.pk], ["Has turned off these notices"]
+        )
+        refused = self.remind(self.owner, post, self.ids(post, "a1"), status=400)
+        self.assertIn("turned off these notices", refused["detail"][0])
+        self.run_daily()
+        self.assertEqual([r.revision for r in Reminder.objects.filter(recipients__user=me)], [required])
 
     def test_deadline_reminders_go_out_the_day_before_and_once_after(self):
         post = self.publish(days=5, deadline=3)
@@ -242,8 +322,6 @@ class ReminderTests(ReportData, TestCase):
 @override_settings(DEBUG=True)
 class ReminderRaceTests(TransactionTestCase):
     def test_two_people_reminding_at_once_send_one_reminder(self):
-        import threading
-
         if connection.vendor != "postgresql":
             self.skipTest("Needs PostgreSQL row locks.")
         call_command("seed_demo", no_credentials=True, verbosity=0)
@@ -266,3 +344,55 @@ class ReminderRaceTests(TransactionTestCase):
         [t.join() for t in threads]
         self.assertEqual(sorted(map(str, results)), [str(len(ids)), "ValidationError"])
         self.assertEqual(Reminder.objects.count(), 1)
+
+    def test_the_daily_round_never_holds_up_the_whole_portal(self):
+        """Others save while the posts are looked through, and two rounds at once send one reminder each."""
+        call_command("seed_demo", no_credentials=True, verbosity=0)
+        publisher, now = User.objects.get(username="publisher"), timezone.now()
+        for title in ("First", "Second"):
+            fields = {"audience": ["college"], "kind": "general", "title": title, "body": "Text."}
+            fields |= {"acknowledgement": True, "deadline": now + timedelta(hours=20)}
+            post = publishing.write_revision(
+                publisher, {**fields, "summary": "Text.", "effective_at": now - timedelta(days=3)}
+            )
+            publishing.transition(publisher, post, "publish")
+            Revision.objects.filter(pk=post.pk).update(published_at=now - timedelta(days=3))
+        look, looked, saved = reminders._due, [], []
+
+        def save():
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '3s'")
+                    access.lock_portal()
+                    saved.append(True)
+            finally:
+                connections.close_all()
+
+        def due(revision, *args):
+            if not connection.in_atomic_block or revision.pk not in looked:
+                looked.append(revision.pk)
+                other = threading.Thread(target=save)
+                other.start()
+                other.join()
+            return look(revision, *args)
+
+        with patch.object(reminders, "_due", due):
+            reminders.queue_automatic()
+        self.assertEqual((len(saved), len(set(looked))), (len(looked), len(looked)))
+        sent = Reminder.objects.filter(revision__title__in=["First", "Second"])
+        self.assertEqual(sent.count(), 2)
+        Reminder.objects.all().delete()
+        gate = threading.Barrier(2)
+
+        def round():
+            try:
+                gate.wait()
+                reminders.queue_automatic()
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=round) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sent.count(), 2)

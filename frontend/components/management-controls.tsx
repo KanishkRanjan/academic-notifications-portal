@@ -8,6 +8,7 @@ import { controlsSchema, ruleSchema, type Management } from "../lib/management";
 import { ScopeSection, type Place } from "./audience-picker";
 import { Picker } from "./picker";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 const ruleLabels = {
   inherit: "Inherit from parent",
   forced: "Always mandatory",
@@ -96,7 +97,7 @@ function CategoryRule({
             rule,
             reason,
           });
-          await changed();
+          await reread(changed);
           setReason("");
           setMessage("Rule saved for future publications.");
         } catch (e) {
@@ -248,7 +249,12 @@ function AreaControls({
         ]) ?? [],
       ),
     );
-    setExpires(current?.expires ? collegeClock(current.expires) : "");
+    // An end that has passed cannot be saved again.
+    setExpires(
+      current?.expires && new Date(current.expires) > new Date()
+        ? collegeClock(current.expires)
+        : "",
+    );
   }
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -306,8 +312,7 @@ function AreaControls({
                     });
                     setSync(null);
                     setTargetKey("");
-                    await refresh();
-                    await changed();
+                    await reread(refresh, changed);
                     setMessage("Permission synchronization updated.");
                   });
                 }}
@@ -367,15 +372,7 @@ function AreaControls({
               <tbody>
                 {data.overwrites.map((o) => (
                   <tr key={o.id}>
-                    <td>
-                      {o.role_id
-                        ? (data.roles.find((r) => r.id === o.role_id)?.name ??
-                          "Role")
-                        : o.member_id
-                          ? (data.users.find((u) => u.id === o.member_id)
-                              ?.name ?? "Person")
-                          : "Everyone"}
-                    </td>
+                    <td>{o.name}</td>
                     <td data-label="Scope">{o.scope}</td>
                     <td data-label="Allow">
                       {o.allows.map(labelFor).join(", ") || "None"}
@@ -497,6 +494,10 @@ function AreaControls({
                         .join(", ") || "None"}
                     </p>
                     <p>
+                      Ends:{" "}
+                      {expires ? moment(collegeMoment(expires)) : "No end"}
+                    </p>
+                    <p>
                       All other permissions inherit.{" "}
                       {data.synced
                         ? "Applies through category rules in this scope."
@@ -527,8 +528,7 @@ function AreaControls({
                             },
                           );
                           setReview(false);
-                          await refresh();
-                          await changed();
+                          await reread(refresh, changed);
                           setMessage(
                             "Permission overrides saved. Effective permissions still include other applicable roles and overrides.",
                           );

@@ -19,6 +19,8 @@ export const academicSchema = z.object({
       name: z.string(),
       starts: z.string(),
       ends: z.string(),
+      /** An announcement about it is up. */
+      told: z.boolean(),
     }),
   ),
   /** Whether this person may also send an announcement to the whole college. */
@@ -35,9 +37,9 @@ export const academicSchema = z.object({
       areas: z.array(z.object({ id: z.number(), category__name: z.string() })),
     }),
   ),
-  cohorts: z.array(
+  admission_years: z.array(
     z.object({
-      id: z.number(),
+      year: z.number(),
       name: z.string(),
       study_year: z.number().nullable(),
     }),
@@ -145,7 +147,15 @@ export const batchDirectorySchema = z.object({
   period: periodSchema.nullable(),
   unplaced: z.number(),
   batches: batchesSchema,
-  upcoming: periodSchema.extend({ batches: batchesSchema }).nullable(),
+  upcoming: periodSchema
+    .extend({
+      batches: batchesSchema,
+      /** Who is planned to graduate or withdraw before next year. */
+      leaving: z.number(),
+      /** Who has no place in next year's plan once the year change is confirmed. */
+      missing: z.number(),
+    })
+    .nullable(),
   year_change: z
     .discriminatedUnion("state", [
       z.object({
@@ -168,7 +178,7 @@ export const batchDirectorySchema = z.object({
 export type BatchDirectory = z.infer<typeof batchDirectorySchema>;
 
 const plannedSchema = z
-  .object({ label: z.string(), starts: z.string() })
+  .object({ label: z.string(), starts: z.string(), status: outcomeSchema })
   .nullable();
 export const batchStudentsSchema = z.object({
   total: z.number(),
@@ -177,6 +187,8 @@ export const batchStudentsSchema = z.object({
       id: z.number(),
       name: z.string(),
       registration: z.string(),
+      /** A deactivated student keeps their batch until staff move them or record that they left. */
+      active: z.boolean(),
       batch_id: z.number().nullable(),
       year: z.number().nullable(),
       placement: z.string().nullable(),
@@ -247,6 +259,8 @@ export const labsCheckSchema = z.object({
   ),
   without: z.number(),
   moving: z.number(),
+  /** How many hold a place in each lab that is being removed, away and planned students too. */
+  leaving: z.array(z.object({ id: z.number(), students: z.number() })),
   subjects: z.array(z.string()),
   /** Classes the batch has only through a lab that is being removed. */
   classes: z.array(z.string()),
@@ -257,6 +271,15 @@ export const labsSavedSchema = z.object({ moved: z.number() });
 export const batchSavedSchema = z.object({ id: z.number() });
 export const batchRemovalSchema = z.object({
   students: z.number(),
+  /** Those of them whom the batch's own count leaves out. */
+  overlooked: z.array(
+    z.object({
+      name: z.string(),
+      registration: z.string(),
+      active: z.boolean(),
+      starts: z.string().nullable(),
+    }),
+  ),
   posts: z.number(),
   subjects: z.array(z.string()),
   roles: z.number(),
@@ -271,6 +294,9 @@ export const yearDraftSchema = z.object({
   starts: z.string(),
   ends: z.string(),
   locked: z.boolean(),
+  can_confirm: z.boolean(),
+  /** Batches and lab groups next year already has, though the set-up leaves them out. */
+  kept: z.array(z.string()),
   source: z.string(),
   by: z.string(),
   updated: z.string(),
@@ -290,6 +316,8 @@ export const yearDraftSchema = z.object({
       label: z.string(),
       audience: z.string(),
       copy: z.boolean(),
+      /** Next year already has this subject, which stays as staff set it up. */
+      ready: z.boolean(),
       problem: z.string(),
     }),
   ),

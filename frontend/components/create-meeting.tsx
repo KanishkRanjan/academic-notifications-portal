@@ -3,14 +3,21 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { api } from "../lib/api";
 import { students } from "../lib/audiences";
-import { clockLabel, collegeMoment, collegeToday } from "../lib/documents";
+import {
+  clockLabel,
+  collegeMoment,
+  collegeToday,
+  wholeMoment,
+} from "../lib/documents";
 import {
   meetingPlanSchema,
   shortAudience,
   type GoogleStatus,
   type MeetingPlan,
 } from "../lib/meetings";
+import { useUnsaved } from "../lib/unsaved";
 import { AudiencePicker } from "./audience-picker";
+import { RestoredNote } from "./interaction";
 
 const MINUTE = 60_000;
 type Entry = "open" | "invited";
@@ -153,7 +160,9 @@ export function CreateMeeting({
   const [audience, setAudience] = useState<string[]>([]);
   const [starts, setStarts] = useState("");
   const [entry, setEntry] = useState<Entry>("open");
-  const [own, setOwn] = useState(!automatic);
+  const [ownLink, setOwn] = useState(!automatic);
+  // The Google account can go away while this window is open.
+  const own = ownLink || !automatic;
   const [uri, setUri] = useState("");
   // Without a choice, Campus divides a meeting only when the students do not fit.
   const [divide, setDivide] = useState<MeetingPlan["divide"] | null>(null);
@@ -163,8 +172,41 @@ export function CreateMeeting({
   const [times, setTimes] = useState<string[] | null>(null);
   const [found, setFound] = useState<{ for: string; plan: MeetingPlan }>();
   const [problem, setProblem] = useState("");
-  // The same id for a second try, so that a lost answer never makes two meetings.
+  // Counts up to read the calls once more.
+  const [round, setRound] = useState(0);
+  // The same id for a second try, also after a reload, so that a lost answer never makes two meetings.
   const [operation, setOperation] = useState("");
+  const work = useUnsaved(
+    "meeting:new",
+    {
+      title,
+      audience,
+      starts,
+      entry,
+      own,
+      uri,
+      divide,
+      together,
+      minutes,
+      gap,
+      times,
+      operation,
+    },
+    (kept) => {
+      setTitle(kept.title);
+      setAudience(kept.audience);
+      setStarts(kept.starts);
+      setEntry(kept.entry);
+      setOwn(kept.own);
+      setUri(kept.uri);
+      setDivide(kept.divide);
+      setTogether(kept.together);
+      setMinutes(kept.minutes);
+      setGap(kept.gap);
+      setTimes(kept.times);
+      setOperation(kept.operation);
+    },
+  );
   const change =
     <T,>(set: (value: T) => void, keepTimes = false) =>
     (value: T) => {
@@ -173,7 +215,7 @@ export function CreateMeeting({
       if (!keepTimes) setTimes(null);
     };
 
-  const moment = starts ? collegeMoment(starts) : null;
+  const moment = wholeMoment(starts);
   const asked = JSON.stringify({
     audience,
     // The sizes are shown before a start is chosen. A morning always has room for many calls.
@@ -183,6 +225,7 @@ export function CreateMeeting({
     gap,
     times,
   });
+  const request = `${round} ${asked}`;
   const wanted = !own && audience.length > 0;
   useEffect(() => {
     if (!wanted) return;
@@ -191,8 +234,12 @@ export function CreateMeeting({
       api("meetings/plan", meetingPlanSchema, JSON.parse(asked))
         .then((plan) => {
           if (!current) return;
-          setFound({ for: asked, plan });
+          setFound({ for: request, plan });
           setProblem("");
+          // The batches changed, so the times that staff set belong to other calls.
+          setTimes((set) =>
+            set && set.length !== plan.calls.length ? null : set,
+          );
         })
         .catch((error) => {
           if (current)
@@ -205,7 +252,7 @@ export function CreateMeeting({
       current = false;
       clearTimeout(timer);
     };
-  }, [asked, wanted]);
+  }, [asked, request, wanted]);
 
   // While the next plan is on its way the last one stays, so that the page does not jump.
   const plan = wanted
@@ -217,7 +264,7 @@ export function CreateMeeting({
         })),
       }
     : undefined;
-  const settled = !wanted || found?.for === asked;
+  const settled = !wanted || found?.for === request;
   const many = !!plan && plan.calls.length > 1;
   const over = !!plan && plan.students > plan.limit;
   const asks = !!plan && (over || divide !== null);
@@ -237,7 +284,7 @@ export function CreateMeeting({
             operation: id,
             title,
             audience,
-            starts: moment,
+            starts: collegeMoment(starts),
             ...(own
               ? { mode: "link", join_uri: uri.trim() }
               : {
@@ -248,11 +295,17 @@ export function CreateMeeting({
                   gap,
                   times: many ? plan.calls.map((call) => call.starts) : null,
                 }),
+          }).catch((error) => {
+            // The calls that are shown may be why, for example when a batch was added.
+            setRound((count) => count + 1);
+            throw error;
           });
+          work.saved();
           await created(made.id);
         });
       }}
     >
+      {work.restored && <RestoredNote startAgain={work.startAgain} />}
       <label className="field">
         Title
         <input
@@ -411,7 +464,14 @@ export function CreateMeeting({
       )}
       {wanted && problem && (
         <p className="error" role="alert">
-          {problem}
+          {problem}{" "}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => setRound((count) => count + 1)}
+          >
+            Try again
+          </button>
         </p>
       )}
       <div className="creator-end">

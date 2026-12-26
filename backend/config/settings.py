@@ -103,6 +103,7 @@ EMAIL_HOST = os.environ.get("EMAIL_HOST", "localhost")
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "1025"))
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_TIMEOUT = 15  # seconds, or a mail server that says nothing would hold up every other job
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "0") == "1"
 EMAIL_SES_REGION = os.environ.get("EMAIL_SES_REGION") or UPLOAD_S3_REGION
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Campus <portal@example.invalid>")
@@ -151,9 +152,24 @@ MEET_ALLOWED_DOMAIN = os.environ.get("MEET_ALLOWED_DOMAIN", "")
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "filters": {"google_callback": {"()": "portal.logging.GoogleCallbackFilter"}},
-    "handlers": {"portal_console": {"class": "logging.StreamHandler", "filters": ["google_callback"]}},
-    "loggers": {"django.server": {"handlers": ["portal_console"], "level": "INFO", "propagate": False}},
+    "filters": {
+        "google_callback": {"()": "portal.logging.GoogleCallbackFilter"},
+        "live": {"()": "django.utils.log.RequireDebugFalse"},
+    },
+    "formatters": {"crash": {"()": "portal.logging.CrashFormatter"}},
+    "handlers": {
+        "portal_console": {"class": "logging.StreamHandler", "filters": ["google_callback"]},
+        "crash": {
+            "class": "logging.StreamHandler",
+            "level": "ERROR",
+            "filters": ["live"],
+            "formatter": "crash",
+        },
+    },
+    "loggers": {
+        "django.server": {"handlers": ["portal_console"], "level": "INFO", "propagate": False},
+        "django.request": {"handlers": ["crash"]},
+    },
 }
 
 UPLOAD_SCAN_TIMEOUT = int(os.environ.get("UPLOAD_SCAN_TIMEOUT", "60"))

@@ -172,6 +172,10 @@ export const timetableDetailSchema = timetableSummarySchema.extend({
     })
     .nullable()
     .optional(),
+  /** The timetables that count on these dates now, as pairs of a batch and a document. */
+  covers: z.array(z.tuple([z.number(), z.string()])).default([]),
+  /** Whether students still see the timetable that this draft replaces. */
+  replaces_shown: z.boolean().default(false),
   left_out: z
     .array(z.object({ key: z.string(), label: z.string() }))
     .default([]),
@@ -216,6 +220,8 @@ export const calendarStatusSchema = z.object({
   events: z.record(z.string(), z.number()),
   calendars: z.record(z.string(), z.number()).optional().default({}),
   failures: z.array(z.string()).optional().default([]),
+  /** Batches with classes ahead but no lab group, and so no class calendar. */
+  without_groups: z.array(z.string()).optional().default([]),
 });
 export type CalendarStatus = z.infer<typeof calendarStatusSchema>;
 
@@ -363,11 +369,22 @@ export function clockLabel(value: string) {
 /** The clock at the college at a moment, as a field writes it: "2026-12-30T17:00:00". */
 export const collegeClock = (value: string | number) =>
   new Date(value).toLocaleString("sv-SE", { timeZone: ZONE }).replace(" ", "T");
-/** The moment that a field stands for. It is college time, also on a device that is set to another zone. */
-export function collegeMoment(typed: string) {
+/**
+ * The moment that a field stands for, or null when it holds none. While somebody types a year, a field
+ * already gives "0002". It is college time, also on a device that is set to another zone.
+ */
+export function wholeMoment(typed: string) {
   const time = Date.parse(`${typed}Z`);
+  // Django accepts the same years.
+  if (!/^20\d\d-/.test(typed) || Number.isNaN(time)) return null;
   const ahead = Date.parse(`${collegeClock(time)}Z`) - time;
   return new Date(time - ahead).toISOString();
+}
+/** The same for sending it: what is not a whole date is said, and never sent as no date. */
+export function collegeMoment(typed: string) {
+  const moment = wholeMoment(typed);
+  if (!moment) throw new Error("Choose a year from 2000 to 2099.");
+  return moment;
 }
 /** What a date and time field starts with. */
 export const dateTimeInput = (value: string | null | undefined) =>
@@ -402,6 +419,31 @@ export function classTitle(subject = "", kind = "") {
     ? subject
     : `${subject} ${kind}`.trim();
 }
+/** The days off that count: a date that is still being typed must not remove any of the others. */
+export const daysOffWithin = (values: {
+  starts_on: string;
+  ends_on: string;
+  days_off: string[];
+}) =>
+  values.days_off.filter((d) => values.starts_on <= d && d <= values.ends_on);
+/** Only the fields that are different, so that saving does not undo what somebody else changed. */
+export function changedFields<T extends object>(before: T, after: T) {
+  return Object.fromEntries(
+    Object.entries(after).filter(
+      ([field, value]) =>
+        JSON.stringify(value) !== JSON.stringify(before[field as keyof T]),
+    ),
+  ) as Partial<T>;
+}
+/** The holidays on the days a week shows: Monday to Friday, and a weekend day with something on it. */
+export const holidaysShown = (
+  monday: string,
+  holidays: HolidayDay[],
+  dates: string[],
+) =>
+  holidays.filter(
+    ({ date }) => date < addDays(monday, 5) || dates.includes(date),
+  );
 export function groupLabel(g: Group) {
   return g.group ? `${g.batch} · ${g.group}` : g.batch;
 }

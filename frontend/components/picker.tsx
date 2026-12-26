@@ -92,7 +92,9 @@ export function Picker({
   const aligned = nodes.some((node) => node.children?.length);
 
   function matches(node: PickerNode): boolean {
-    return (node.summary ?? node.label).toLowerCase().includes(search);
+    return [node.label, node.summary].some((name) =>
+      name?.toLowerCase().includes(search),
+    );
   }
 
   function render(
@@ -255,6 +257,8 @@ export function Picker({
         <div
           id={id + "-options"}
           className="picker-panel"
+          // Pressing words in the list moves the focus here, and not out of the picker, which closes it.
+          tabIndex={-1}
           role="group"
           aria-labelledby={id}
         >

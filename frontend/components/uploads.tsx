@@ -5,6 +5,7 @@ import { FileText, RefreshCw } from "lucide-react";
 import { api, okSchema, upload } from "../lib/api";
 import { uploadStatusSchema } from "../lib/uploads";
 import { moment } from "../lib/reports";
+import { reread } from "../lib/reread";
 import { FileField } from "./interaction";
 
 const labels = {
@@ -90,7 +91,7 @@ export function UploadStatus({ id }: { id: string }) {
             onClick={() =>
               void action(async () => {
                 await api(`files/${id}/retry`, okSchema, {});
-                await refresh();
+                await reread(refresh);
               })
             }
           >
@@ -119,6 +120,7 @@ export function ResponseUpload({
   versionId,
   value,
   disabled,
+  optional,
   onChange,
   onBusyChange,
 }: {
@@ -126,6 +128,8 @@ export function ResponseUpload({
   versionId?: number;
   value: unknown;
   disabled: boolean;
+  /** Whether the question can go without a file, so that a file can be taken away again. */
+  optional: boolean;
   onChange: (value: string) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -144,7 +148,6 @@ export function ResponseUpload({
           if (!selected || !versionId) return;
           setBusy(true);
           onBusyChange?.(true);
-          onChange("");
           setError("");
           try {
             const result = await upload(`forms/${versionId}/upload`, selected);
@@ -170,6 +173,20 @@ export function ResponseUpload({
       )}
       {typeof value === "string" && value && (
         <UploadStatus key={value} id={value} />
+      )}
+      {optional && !disabled && !busy && !!value && (
+        <button
+          type="button"
+          className="text-button question-clear"
+          onClick={(e) => {
+            // The button goes away, so the keyboard stays with the question.
+            e.currentTarget.parentElement?.querySelector("input")?.focus();
+            setError("");
+            onChange("");
+          }}
+        >
+          Remove file
+        </button>
       )}
     </div>
   );

@@ -61,6 +61,7 @@ def main(kind, filename):
     except ValidationError as error:
         answer = {"problem": " ".join(error.messages)}
     else:
+        result["issues"] += grid.doubts(cells, result)
         answer = {"result": {**result, "format": cells.format, "pages": cells.pages}}
     json.dump(answer, sys.stdout)
 

@@ -168,12 +168,11 @@ const chapters = {
     await page.fill("Starts", "10:00");
     await page.fill("Ends", "13:00");
     await page.press("Save details");
-    await page.see("2 to settle");
-    await page.press("It’s fine");
-    await page.press("Confirm");
-    await page.see("1 to settle");
-    await page.press("It’s fine");
-    await page.press("Confirm");
+    for (const left of [3, 2, 1]) {
+      await page.see(`${left} to settle`);
+      await page.press("It’s fine");
+      await page.press("Confirm");
+    }
     await page.see("all settled");
     await page.picture("seating-publish", {
       from: "[aria-labelledby=document-publish-heading]",
@@ -227,9 +226,12 @@ const chapters = {
     await page.see("Published.");
 
     await page.open("/workspace/announcements/published");
-    await page.press("Campus closed on Friday, 25 December");
+    // The demo names the Friday that comes next.
+    await page.see("Campus closed on Friday");
+    const [closed] = /Campus closed on Friday, \d+ \w+/.exec(await page.text());
+    await page.press(closed);
     await page.press("New version");
-    await page.fill("Title", "Campus is closed on Friday, 25 December");
+    await page.fill("Title", closed.replace("closed", "is closed"));
     await page.press("Save draft");
     await page.see("Draft saved");
     await page.press("Publish");
@@ -370,8 +372,8 @@ const chapters = {
     });
     await page.press("Retry delivery");
     await page.fill("Reason", "The address was corrected");
-    await page.press("Confirm retry");
-    await page.see("queued for retry");
+    await page.press("Send again");
+    await page.see("waiting to be sent again");
   },
   async moves() {
     await page.open(ADMIN + "batches");
