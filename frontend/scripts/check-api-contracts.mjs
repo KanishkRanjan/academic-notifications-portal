@@ -34,7 +34,8 @@ async function schemas(name) {
   );
   return import(pathToFileURL(file).href);
 }
-// The next one imports these two.
+// The ones below import these.
+await schemas("duration");
 await schemas("saved");
 const documents = await schemas("documents");
 const client = await schemas("api");

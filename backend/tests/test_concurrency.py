@@ -385,8 +385,12 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
         tries = [partial(change, old) for old in ("wrong", "Synthetic-Now#4417") * 16]
         with ThreadPoolExecutor(max_workers=6) as pool:
             answers = list(pool.map(self.worker, tries))
-        self.assertEqual(sum("incorrect" in answer for answer in answers), 10)
-        self.assertEqual(AuthRateLimit.objects.get().count, 10)
+        wrong = sum("incorrect" in answer for answer in answers)
+        # A right one counts while it is looked at, so a wrong one beside it may be refused early, never late.
+        self.assertTrue(10 - 5 <= wrong <= 10, wrong)
+        self.assertEqual(AuthRateLimit.objects.get().count, wrong)
+        for _ in range(10 - wrong):
+            self.assertIn("incorrect", change("wrong"))
         self.assertIn("Too many attempts", change("Synthetic-Now#4417"))
 
     def test_simultaneous_guest_events_do_not_lose_increments(self):
