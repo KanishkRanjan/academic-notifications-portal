@@ -191,7 +191,7 @@ class Command(BaseCommand):
                 "registration": roll,
                 "admission_cohort": cohort,
                 "batch": batch,
-                "starts": max(self.now - timedelta(days=100), self.at(self.period.starts, "09:00")),
+                "starts": max(self.now - timedelta(days=100), self.at(self.period.starts, "00:00")),
             },
         )
         if lab:

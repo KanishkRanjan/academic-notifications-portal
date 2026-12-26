@@ -7,11 +7,13 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.conf import settings
+from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 
-from portal import onboarding
+from portal import google_calendar, onboarding
 from portal.management.commands import run_jobs
-from portal.models import AccountMail, Outbox
+from portal.models import AccountMail, Batch, CalendarEvent, LabGroup, Outbox
 
 from test_reports import ReportData
 
@@ -146,3 +148,47 @@ class LongRunTests(ReportData, TestCase):
 
     def test_a_silent_mail_server_is_given_up(self):
         self.assertLessEqual(settings.EMAIL_TIMEOUT, 30)
+
+
+@override_settings(DEBUG=True)
+class NextJobTests(ReportData, TestCase):
+    """The next message or event is found without a look at all that were done in earlier years."""
+
+    def plans(self, table, work):
+        """How PostgreSQL finds the row that this work takes."""
+        with connection.cursor() as cursor:
+            cursor.execute(f"ANALYZE {table}")
+        with CaptureQueriesContext(connection) as queries:
+            work()
+        sql = next(q["sql"] for q in queries if f'FROM "{table}"' in q["sql"] and "FOR UPDATE" in q["sql"])
+        with connection.cursor() as cursor:
+            cursor.execute("EXPLAIN " + sql)
+            return "\n".join(line for [line] in cursor.fetchall())
+
+    def test_the_next_message(self):
+        recipient = self.publish().recipients.first()
+        for waiting in (3, 3000):
+            with self.subTest(waiting):
+                Outbox.objects.all().delete()
+                for status, count in (("sent", 6000), ("queued", waiting)):
+                    Outbox.objects.bulk_create(
+                        Outbox(recipient=recipient, reason=f"{status} {n}", status=status)
+                        for n in range(count)
+                    )
+                plan = self.plans(
+                    "portal_outbox",
+                    lambda: call_command(
+                        "deliver_notifications", go_on=iter([True, False]).__next__, verbosity=0
+                    ),
+                )
+                self.assertIn("next_delivery", plan)
+                self.assertNotIn("Sort", plan)
+
+    def test_the_next_calendar_event(self):
+        lab = LabGroup.objects.create(batch=Batch.objects.first(), name="Plan")
+        for status, count in (("synced", 6000), ("queued", 50)):
+            CalendarEvent.objects.bulk_create(
+                CalendarEvent(calendar="group", lab_group=lab, status=status) for _ in range(count)
+            )
+        plan = self.plans("portal_calendarevent", lambda: google_calendar._claim(CalendarEvent))
+        self.assertIn("next_event", plan)

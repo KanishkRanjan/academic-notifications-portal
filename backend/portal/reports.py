@@ -211,10 +211,10 @@ class Viewer:
 REPORT_FIELDS = ("item__area__scope__batch", "item__area__scope__offering", "item__area__category", "author")
 
 
-def current_versions(now):
+def current_versions(now, **only):
     """The version students see now, for every post that has not been withdrawn."""
     return list(
-        Revision.objects.filter(state="published", effective_at__lte=now, item__withdrawn=False)
+        Revision.objects.filter(state="published", effective_at__lte=now, item__withdrawn=False, **only)
         .select_related(*REPORT_FIELDS)
         .defer("body")
         .order_by("item_id", "-effective_at", "-number")
