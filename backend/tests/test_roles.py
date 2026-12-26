@@ -10,7 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from portal import access, management_views
+from portal import access, management_views, onboarding
 from portal.models import Area, Assignment, Audit, Overwrite, Role, Scope
 
 
@@ -836,3 +836,107 @@ class RoleTests(TestCase):
         self.assertEqual(protected(self.owner), {"owner"})
         self.assertEqual(turn(self.owner, high), 200)
         self.assertEqual(turn(low, high, active=True), 403)
+
+    def test_people_are_offered_only_where_the_server_accepts_them(self):
+        """What the lists offer and what `require_management_target` answers are the same."""
+        actor, _ = self.person("mid", ["roles.assign", "overwrites.manage", "accounts.provision"], rank=20)
+        admin, _ = self.person("admin", ["administrator"], rank=1)
+        self.person("above", [], rank=50)
+        self.person("below", [], rank=2)
+        self.person("equal.in.batch", [], scope=self.batch_scope, rank=20)
+        later, _ = self.person("later", [], rank=60)
+        Assignment.objects.filter(user=later).update(starts=timezone.now() + timedelta(days=2))
+        past, _ = self.person("past", [], rank=60)
+        Assignment.objects.filter(user=past).update(ends=timezone.now() - timedelta(seconds=1))
+        User.objects.create_user("nobody")
+        low = Role.objects.create(name="Low", rank=1, capabilities=[])
+        for user in User.objects.filter(student=None):
+            Assignment.objects.create(
+                user=user, role=low, scope=self.college, assigned_by=self.owner, reason="Synthetic"
+            )
+        # A higher role in one batch reaches further, but only there.
+        high_there = Role.objects.create(name="High there", rank=55, capabilities=[])
+        reach_in_batch, _ = self.person("mid.high", ["roles.assign", "overwrites.manage"], rank=20)
+        Assignment.objects.create(
+            user=reach_in_batch,
+            role=high_there,
+            scope=self.batch_scope,
+            assigned_by=self.owner,
+            reason="Synthetic",
+        )
+        staff = list(User.objects.filter(student=None))
+        batch_area = Area.objects.select_related("scope").filter(scope=self.batch_scope).first()
+
+        def accepted(who, target, scope):
+            try:
+                access.require_management_target(who, target, scope)
+            except PermissionDenied:
+                return False
+            return target != who or who == self.owner
+
+        for who in (self.owner, admin, actor, reach_in_batch):
+            data = management_views.role_overview(who)
+            offered = {u["id"]: u["can_assign"] for u in data["users"]}
+            for target in staff:
+                with self.subTest(who=who.username, target=target.username):
+                    self.assertEqual(
+                        offered[target.pk],
+                        any(accepted(who, target, scope) for scope in (self.college, self.batch_scope)),
+                    )
+            by_pk = {a.pk: a for a in Assignment.objects.select_related("user", "scope")}
+            for row in data["assignments"]:
+                given = by_pk[row["id"]]
+                self.assertEqual(row["can_remove"], accepted(who, given.user, given.scope))
+            for area in (self.area, batch_area):
+                listed = {u["id"] for u in management_views.area_controls(who, area)["users"]}
+                self.assertEqual(listed, {u.pk for u in staff if accepted(who, u, area.scope)})
+        roles = {r["name"] for r in management_views.area_controls(actor, self.area)["roles"]}
+        self.assertIn("below role", roles)
+        self.assertFalse({"Low", "mid role", "above role", "admin role"} & roles)
+
+    def test_the_lists_cost_the_same_for_any_number_of_staff(self):
+        actor, _ = self.person("mid", ["roles.assign", "overwrites.manage", "accounts.provision"], rank=20)
+
+        def queries():
+            counts = []
+            for read in (
+                lambda: management_views.role_overview(actor),
+                lambda: management_views.area_controls(actor, self.area),
+                lambda: onboarding.overview(actor),
+            ):
+                with CaptureQueriesContext(connection) as found:
+                    read()
+                counts.append(len(found))
+            return counts
+
+        self.person("one", [], rank=2)
+        queries()  # what is kept in memory is read once
+        before = queries()
+        for number in range(8):
+            self.person(f"more{number}", [], rank=2)
+        self.assertEqual(queries(), before)
+
+    def test_staff_with_a_role_are_protected_from_a_clerk(self):
+        clerk, _ = self.person("clerk", ["accounts.provision"])
+        admin, _ = self.person("admin", ["administrator"], rank=10)
+        self.person("teacher", ["content.write"])
+        later, _ = self.person("later", [])
+        Assignment.objects.filter(user=later).update(starts=timezone.now() + timedelta(days=2))
+        past, _ = self.person("past", [])
+        Assignment.objects.filter(user=past).update(revoked_at=timezone.now())
+        for actor in (clerk, admin, self.owner):
+            for row in onboarding.overview(actor)["staff"]:
+                with self.subTest(actor=actor.username, target=row["username"]):
+                    data = {"user_id": row["id"], "active": True, "reason": "Synthetic"}
+                    answer = self.post(actor, "onboarding/staff-status", data).status_code
+                    self.assertEqual(row["protected"], answer == 403)
+
+    def test_the_checker_names_no_student(self):
+        student = User.objects.get(username="student")
+        assigner, _ = self.person("assigner", ["roles.assign"])
+        route = f"/api/permissions?scope=1&section={self.area.category.name}"
+        for actor in (assigner, self.owner):
+            answer = self.client_for(actor).get(f"{route}&user={student.pk}")
+            self.assertContains(answer, "Students have no roles", status_code=400)
+            self.assertNotContains(answer, student.get_full_name() or student.username, status_code=400)
+        self.assertEqual(self.client_for(student).get(route).status_code, 200)

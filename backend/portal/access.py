@@ -392,12 +392,21 @@ def is_administrator(assignments):
     return any(ADMINISTRATOR in a.role.capabilities and global_scope(a.scope) for a in assignments)
 
 
+def held_by_person():
+    """`held_assignments` of everybody who has a role, in one query."""
+    held = {}
+    for assignment in (
+        Assignment.objects.filter(revoked_at=None)
+        .filter(Q(ends__isnull=True) | Q(ends__gt=timezone.now()))
+        .select_related("role", "scope")
+    ):
+        held.setdefault(assignment.user_id, []).append(assignment)
+    return held
+
+
 def administrators():
     """The accounts that are Administrator, or will be."""
-    held = Assignment.objects.filter(revoked_at=None).filter(
-        Q(ends__isnull=True) | Q(ends__gt=timezone.now())
-    )
-    return {a.user_id for a in held.select_related("role", "scope") if is_administrator([a])}
+    return {person for person, held in held_by_person().items() if is_administrator(held)}
 
 
 def _bypass(reason):
@@ -642,9 +651,16 @@ class Delegation:
             self._scope_permissions[scope.pk] = set(self.resolver.resolve(scope=scope)["permissions"])
         return self._scope_permissions[scope.pk]
 
-    def own_rank(self, scope):
-        ranks = [a.role.rank for a in self.resolver.assignments if self.resolver.contains(a.scope, scope)]
-        return max(ranks, default=0)
+    def own_rank(self, scope=None):
+        """The actor's highest rank in a scope, or without one in any."""
+        return max(
+            (
+                a.role.rank
+                for a in self.resolver.assignments
+                if scope is None or self.resolver.contains(a.scope, scope)
+            ),
+            default=0,
+        )
 
     def problem(self, role, scope, permissions=None):
         """Return why the actor may not manage this role in this scope, or None."""
@@ -851,14 +867,35 @@ def role_impact(actor, role, capabilities):
     }
 
 
+def outranks(held, own_rank):
+    """Whether somebody who holds these roles is out of reach for an actor of this rank."""
+    return is_administrator(held) or any(a.role.rank >= own_rank for a in held)
+
+
+class Reach:
+    """Whose roles and overrides an actor may change, for the lists that offer them.
+
+    It answers as `require_management_target` does, for any number of staff in the same few queries.
+    """
+
+    def __init__(self, delegation):
+        self.delegation = delegation
+        self.held = held_by_person()
+        self.out = {delegation.actor.pk, *PortalState.objects.values_list("owner_id", flat=True)}
+
+    def includes(self, person, scope=None):
+        """Without a scope: whether there may be one."""
+        return self.delegation.resolver.owner or not (
+            person in self.out or outranks(self.held.get(person, []), self.delegation.own_rank(scope))
+        )
+
+
 def require_management_target(actor, target, scope):
     if is_student(target):
         raise ValidationError("Management permissions cannot be assigned to a student.")
     if is_owner(actor):
         return
-    own_rank = Delegation(actor).own_rank(scope)
-    theirs = list(held_assignments(target))
-    if is_owner(target) or is_administrator(theirs) or any(a.role.rank >= own_rank for a in theirs):
+    if is_owner(target) or outranks(list(held_assignments(target)), Delegation(actor).own_rank(scope)):
         raise PermissionDenied("Cannot manage an account with higher or equal authority.")
 
 
