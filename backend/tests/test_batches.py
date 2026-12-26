@@ -427,6 +427,8 @@ class BatchMoveTests(TestCase):
         )
         at = timezone.make_aware(timezone.datetime.combine(start, timezone.datetime.min.time()))
         operation = self.move(batch=third, lab=None, starts=at + timedelta(hours=1), acknowledged=True)
+        # The rest of the college has left the old year too.
+        Membership.objects.exclude(student=self.student).update(ends=at)
         with patch("django.utils.timezone.now", return_value=at + timedelta(days=5)):
             with self.assertRaisesMessage(ValidationError, "no Year 2 · Batch A this year"):
                 self.undo(operation)
@@ -434,6 +436,48 @@ class BatchMoveTests(TestCase):
             LabGroup.objects.create(batch=second, name="Enigma")
             self.undo(operation)
             self.assertEqual(self.now(), (second, "Enigma", "repeat"))
+
+    def test_undo_returns_to_the_old_year_while_the_college_is_still_in_it(self):
+        start = self.period.ends + timedelta(days=1)
+        later = academic.create_period(
+            self.owner, {"name": "Next", "starts": start, "ends": start + timedelta(days=364)}
+        )
+        third = academic.create_batch(
+            self.owner, {"name": "A", "year": StudyYear.objects.get(number=3), "period": later}
+        )
+        at = timezone.make_aware(timezone.datetime.combine(start, timezone.datetime.min.time()))
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=5)):
+            operation = self.move(batch=third, lab=None, acknowledged=True)
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=6)):
+            self.undo(operation)
+            self.assertEqual(self.now(), (self.a, "Enigma", "active"))
+
+    def test_a_second_move_for_the_same_moment_is_refused_when_it_is_checked(self):
+        at = timezone.now() + timedelta(days=3)
+        self.move(starts=at)
+        for change in (
+            self.data(batch=self.c, lab=None, starts=at),
+            self.data(batch=None, lab=None, status="withdraw", starts=at),
+        ):
+            for call in (
+                lambda: roster.check_move(self.owner, change),
+                lambda: roster.move(self.owner, uuid.uuid4(), {**change, "acknowledged": True}),
+            ):
+                with self.assertRaisesMessage(ValidationError, "already has a move at this moment. Undo it"):
+                    call()
+
+    def test_a_planned_withdrawal_is_shown_as_one(self):
+        at = timezone.now() + timedelta(days=3)
+        self.move(status="withdraw", batch=None, lab=None, starts=at, acknowledged=True)
+        [row] = roster.student_rows(self.owner, term="mover 0")["students"]
+        self.assertEqual((row["status"], row["planned"]["status"]), ("active", "withdraw"))
+        swap = roster.check_move(self.owner, self.data())["changes"][0]
+        self.assertEqual(swap["planned"]["status"], "withdraw")
+        left = self.data(status="withdraw", batch=None, lab=None)
+        self.assertIn(
+            "The planned withdrawal is cancelled too.",
+            roster.check_move(self.owner, left)["changes"][0]["warnings"],
+        )
 
     def test_past_recipients_stay_unchanged(self):
         def snapshot():

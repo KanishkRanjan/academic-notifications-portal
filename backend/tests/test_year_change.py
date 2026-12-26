@@ -7,7 +7,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -570,14 +570,88 @@ class YearChangeTests(TestCase):
         self.assertTrue(fixed.operation.payload["at"].startswith("2027-08-02"))
         self.assertEqual(Batch.objects.count(), 24)
 
-    def test_undo_after_the_start_returns_students_to_their_study_year(self):
+    def test_undo_after_the_start_returns_everyone_so_the_year_can_be_started_again(self):
         done = self.confirm(self.draft())
         at = timezone.datetime.fromisoformat(done.operation.payload["at"]) + timedelta(days=10)
         with patch("django.utils.timezone.now", return_value=at):
             roster.undo(self.owner, uuid.uuid4(), done.operation_id, "Started too early")
-            self.assertEqual(self.place(self.two, at), ("2027–28", 2, "A", "Lambda", "repeat"))
-            self.assertEqual(self.place(self.four, at), ("2027–28", 4, "B", None, "repeat"))
+            self.assertEqual(self.place(self.two, at), ("2026–27", 2, "A", "Lambda", "active"))
+            self.assertEqual(self.place(self.four, at), ("2026–27", 4, "B", None, "active"))
             self.assertEqual(self.subjects(self.two, at), {"YEAR2", "LAB2"})
+        with patch("django.utils.timezone.now", return_value=at + timedelta(days=1)):
+            again = self.draft()
+            self.assertEqual((again.source, again.target), (self.period, done.target))
+            self.confirm(again)
+        later = at + timedelta(days=2)
+        self.assertEqual(self.place(self.two, later), ("2027–28", 3, "A", "Lambda", "active"))
+        self.assertEqual(self.place(self.four, later)[4], "graduate")
+        self.assertEqual(self.subjects(self.two, later), {"YEAR3"})
+
+    def test_undoing_a_changed_plan_never_brings_an_undone_year_change_back(self):
+        for days in (-10, 5):  # before next year starts, and after
+            with self.subTest(days=days), transaction.atomic():
+                done = self.confirm(self.draft())
+                at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+                batch = Batch.objects.get(period=done.target, year__number=3, name="C")
+                data = {"students": [self.two.pk], "status": "active", "batch": batch, "planned": True}
+                changed = roster.move(self.owner, uuid.uuid4(), {**data, "reason": "Asked"})
+                with patch("django.utils.timezone.now", return_value=at + timedelta(days=days)):
+                    result = roster.undo(self.owner, uuid.uuid4(), done.operation_id, "Not yet")
+                    self.assertEqual([s["name"] for s in result.payload["skipped"]], ["Pupil 2"])
+                    roster.undo(self.owner, uuid.uuid4(), changed.pk, "Not that either")
+                    after = at + timedelta(days=30)
+                    self.assertEqual(self.place(self.two, after), ("2026–27", 2, "A", "Lambda", "active"))
+                    self.assertEqual(self.subjects(self.two, after), {"YEAR2", "LAB2"})
+                transaction.set_rollback(True)
+
+    def test_a_planned_graduation_can_be_changed_to_repeating_the_year(self):
+        done = self.confirm(self.draft())
+        at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+        page = self.client.get("/api/roster/batches").json()["upcoming"]
+        self.assertEqual((page["leaving"], page["missing"]), (1, 0))
+        [row] = self.client.get("/api/roster/students?next=leaving").json()["students"]
+        self.assertEqual((row["id"], row["status"]), (self.four.pk, "graduate"))
+        batch = Batch.objects.get(period=done.target, year__number=4, name="B")
+        data = {"students": [self.four.pk], "status": "active", "batch": batch, "planned": True}
+        self.assertEqual(
+            roster.check_move(self.owner, data)["changes"][0]["warnings"], ["Stays in Year 4 next year."]
+        )
+        data |= {"status": "repeat", "reason": "Failed", "acknowledged": True}
+        changed = roster.move(self.owner, uuid.uuid4(), data)
+        self.assertEqual(self.place(self.four, timezone.now())[:3], ("2026–27", 4, "B"))
+        self.assertEqual(self.place(self.four, at), ("2027–28", 4, "B", None, "repeat"))
+        self.assertEqual(self.client.get("/api/roster/batches").json()["upcoming"]["leaving"], 0)
+        roster.undo(self.owner, uuid.uuid4(), changed.pk, "Passed after all")
+        self.assertEqual(self.place(self.four, at)[4], "graduate")
+
+    def test_a_student_the_year_change_did_not_move_is_listed_and_can_be_placed(self):
+        def missing():
+            count = self.client.get("/api/roster/batches").json()["upcoming"]["missing"]
+            rows = self.client.get("/api/roster/students?next=missing").json()["students"]
+            self.assertEqual(len(rows), count)
+            return [row["id"] for row in rows]
+
+        done = self.confirm(self.draft())
+        self.assertEqual(missing(), [])  # whoever is on leave stays away
+        late = type(self).add(1, "A", "Lambda")
+        self.assertEqual(missing(), [late.pk])
+        at = timezone.datetime.fromisoformat(done.operation.payload["at"])
+        batch = Batch.objects.get(period=done.target, year__number=2, name="A")
+        Batch.objects.filter(pk=batch.pk).update(capacity=1)
+        data = {"students": [late.pk], "status": "active", "batch": batch, "starts": at, "reason": "Joined"}
+        # The size counts those planned into next year's batch.
+        self.assertEqual(roster.check_move(self.owner, data)["notes"], ["Batch A will have 2 of 1 students."])
+        roster.move(self.owner, uuid.uuid4(), {**data, "acknowledged": True})
+        self.assertEqual(missing(), [])
+        self.assertEqual(self.place(late, at), ("2027–28", 2, "A", "Lambda", "active"))
+        with self.assertRaisesMessage(ValidationError, "Change it under Next year"):
+            roster.check_move(self.owner, data)
+
+    def test_the_current_year_can_be_corrected_while_graduations_are_planned(self):
+        self.confirm(self.draft())
+        values = {"name": "2026–2027", "starts": date(2026, 6, 28), "ends": self.period.ends}
+        academic.change_period(self.owner, {"period": self.period, **values})
+        self.assertEqual(AcademicPeriod.objects.filter(**values).count(), 1)
 
     def test_a_move_before_the_start_keeps_the_plan_and_is_undone_with_it(self):
         done = self.confirm(self.draft())

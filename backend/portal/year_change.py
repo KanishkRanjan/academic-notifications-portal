@@ -113,7 +113,7 @@ def current_draft():
     return YearChange.objects.filter(state="draft").select_related("source", "target", "author").first()
 
 
-def _source(day):
+def studied_in(day):
     """The academic year students move out of: the one most of them study in now.
 
     That is usually this year. When staff add the next year by hand and it begins before anyone moved,
@@ -149,7 +149,7 @@ def start(actor):
         raise ValidationError(
             f"{done.name} is already confirmed. To prepare it again, undo that year change on the Batches page."
         )
-    source = _source(day)
+    source = studied_in(day)
     if source is None:
         raise ValidationError("Add the current academic period in College calendar first.")
     target = AcademicPeriod.objects.filter(starts__gt=source.ends).order_by("starts").first()
@@ -556,6 +556,11 @@ def confirmed(now):
         .first()
     )
     return done if done and now <= roster.undo_deadline(done.operation) else None
+
+
+def moved_into(period):
+    """Whether a confirmed year change moves the college into this academic year."""
+    return YearChange.objects.filter(state="confirmed", target=period, operation__undone_by=None).exists()
 
 
 def status(now):
