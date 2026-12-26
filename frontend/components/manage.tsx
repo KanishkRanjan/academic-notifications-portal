@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
-import { Plus, Save, Download, Tags, X } from "lucide-react";
+import { ArrowLeft, Plus, Save, Download, Tags, X } from "lucide-react";
 import {
   api,
   ApiError,
@@ -404,6 +404,26 @@ export function Workspace({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  if (opened && !open && !editorKey && loadError)
+    // What was read before may be older than what was saved, so nothing can be done with it.
+    return (
+      <section>
+        <button
+          type="button"
+          className="text-button back"
+          onClick={() => showWorkspace(category, publication)}
+        >
+          <ArrowLeft size={16} aria-hidden="true" /> Back to workspace
+        </button>
+        <PageHeading title="Workspace" />
+        {message && (
+          <p role="status" className="notice">
+            {message}
+          </p>
+        )}
+        <LoadError message={loadError} retry={() => void refresh()} />
+      </section>
+    );
   if (opened && !open && !editorKey)
     return (
       <OpenedPost

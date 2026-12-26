@@ -579,19 +579,23 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  /**
+   * Sending the same poll again, after a lost reply, must not open a second one. It is kept with what was
+   * typed, because the reply may have been lost before a reload.
+   */
+  const [attempt, setAttempt] = useState({ key: "", id: "" });
   const work = useUnsaved(
     "poll:new",
-    { title, options, mode, audience, deadline },
+    { title, options, mode, audience, deadline, attempt },
     (kept) => {
       setTitle(kept.title);
       setOptions(kept.options);
       setMode(kept.mode);
       setAudience(kept.audience);
       setDeadline(kept.deadline);
+      setAttempt(kept.attempt);
     },
   );
-  /** Sending the same poll again, after a lost reply, must not open a second one. */
-  const attempt = useRef({ key: "", id: "" });
   return (
     <form
       className="panel editor poll-creator"
@@ -609,11 +613,12 @@ function PollCreator({ created }: { created: () => Promise<void> }) {
             deadline: collegeMoment(deadline),
           };
           const key = JSON.stringify(poll);
-          if (attempt.current.key !== key)
-            attempt.current = { key, id: crypto.randomUUID() };
+          const { id } =
+            attempt.key === key ? attempt : { id: crypto.randomUUID() };
+          setAttempt({ key, id });
           await api("polls", z.object({ id: z.number() }), {
             ...poll,
-            operation: attempt.current.id,
+            operation: id,
           });
           work.saved();
           await created();
