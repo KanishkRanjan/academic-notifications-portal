@@ -21,11 +21,14 @@ export function guard(forget: (() => void) | null) {
   return () => void unsaved.delete(forget);
 }
 
-/** Asks, when something is typed but not saved. Whoever leaves gives it up. */
+/** Asks, when something is typed but not saved, and forgets nothing yet. */
+export const agreesToLeave = () =>
+  !unsaved.size ||
+  window.confirm("Leave without saving? Your changes will be lost.");
+
+/** The same right before leaving. Whoever leaves gives up what was typed. */
 export function mayLeave() {
-  if (!unsaved.size) return true;
-  if (!window.confirm("Leave without saving? Your changes will be lost."))
-    return false;
+  if (!agreesToLeave()) return false;
   for (const forget of unsaved) forget();
   unsaved.clear();
   return true;
@@ -49,9 +52,17 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "popstate",
     (event) => {
-      if (mayLeave()) return;
+      if (!unsaved.size) return;
+      // A link to a part of this page, such as "Skip to content", does not leave it.
+      const here = new URL(window.location.href);
+      if (samePage(new URL(editing.href), here) || mayLeave()) return;
       event.stopImmediatePropagation();
-      window.history.pushState(editing.state, "", editing.href);
+      // The list is now another number of steps away, so its link opens its address instead.
+      const state = {
+        ...(editing.state as object),
+        portalBackSteps: undefined,
+      };
+      window.history.pushState(state, "", editing.href);
     },
     true,
   );

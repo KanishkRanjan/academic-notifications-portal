@@ -147,7 +147,7 @@ export function RolesManager() {
           label="Permission tools"
           items={tabs}
           selected={current}
-          onSelect={(next) => mayLeave() && setTab(next)}
+          onSelect={(next) => next !== current && mayLeave() && setTab(next)}
         >
           {current === "roles" && <RolesTab data={data} refresh={refresh} />}
           {current === "people" && <PeopleTab data={data} refresh={refresh} />}
@@ -170,6 +170,8 @@ function RolesTab({
     data.roles[0]?.id ?? null,
   );
   const [message, setMessage] = useState("");
+  const choose = (next: number | "new") =>
+    next !== selected && mayLeave() && setSelected(next);
   const role =
     typeof selected === "number"
       ? data.roles.find((r) => r.id === selected)
@@ -210,7 +212,7 @@ function RolesTab({
               className="icon-button"
               aria-label="Create role"
               title="Create role"
-              onClick={() => mayLeave() && setSelected("new")}
+              onClick={() => choose("new")}
             >
               <Plus size={18} />
             </button>
@@ -225,7 +227,7 @@ function RolesTab({
                   "roles-list-item" + (selected === r.id ? " selected" : "")
                 }
                 aria-current={selected === r.id ? "true" : undefined}
-                onClick={() => mayLeave() && setSelected(r.id)}
+                onClick={() => choose(r.id)}
               >
                 <ShieldCheck size={16} aria-hidden />
                 <span className="roles-list-name">{r.name}</span>
@@ -319,11 +321,13 @@ function RoleEditor({
 }) {
   const [draft, setDraft] = useState(initial);
   // Saved changes come back as new props: adopt them without remounting the editor.
-  const initialKey = JSON.stringify(initial);
-  const [seenInitial, setSeenInitial] = useState(initialKey);
-  if (seenInitial !== initialKey) {
-    setSeenInitial(initialKey);
-    setDraft(initial);
+  const [seen, setSeen] = useState(initial);
+  if (!sameDraft(seen, initial)) {
+    const { rank } = initial;
+    // Moving a role changes only its place, so what is typed stays.
+    const moved = sameDraft({ ...seen, rank }, initial);
+    setSeen(initial);
+    setDraft(moved ? { ...draft, rank } : initial);
   }
   const [section, setSection] = useState<"display" | "permissions" | "members">(
     "display",
@@ -375,7 +379,7 @@ function RoleEditor({
       setMessage("Role saved.");
     } catch (e) {
       // When somebody else changed the role, this shows their version.
-      if (role) await reread(refresh);
+      if (role) await refresh().catch(() => {});
       setMessage(errorText(e));
     } finally {
       setBusy(false);
