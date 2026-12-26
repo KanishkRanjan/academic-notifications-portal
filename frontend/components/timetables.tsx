@@ -1581,6 +1581,7 @@ function reviewed(doc: TimetableDetail) {
     doc.starts_on,
     doc.ends_on,
     doc.context.days_off,
+    doc.covers,
   ]);
 }
 
@@ -1613,7 +1614,7 @@ function Publish({
       const same = reviewed(next) === reviewed(doc);
       if (!same) {
         setProblem(
-          "Someone else changed this timetable while it was open here. Check it again, then publish.",
+          "Someone else changed this timetable, or published another one for the same batches, while it was open here. Check it again, then publish.",
         );
         retry();
       }

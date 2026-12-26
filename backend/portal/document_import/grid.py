@@ -17,6 +17,7 @@ MAX_BYTES = 15_000_000
 MAX_PAGES = 40
 TABLE_SETTINGS = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
 WHITE = "ffffff"
+THIN = 3  # points; a filled rectangle narrower than this is a border
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Cell:
     ink: str | None = None
     ref: str = ""
     unsure: bool = False  # grew over empty neighbours without a border that shows where it ends
+    painted: bool = False  # but its own colour shows it
 
     @property
     def text(self):
@@ -122,7 +124,11 @@ def read_pdf(raw):
             boxes = []
             for table in page.find_tables(TABLE_SETTINGS):
                 boxes.extend(table.cells)
-            fills = [r for r in page.rects if r.get("fill") and colour(r.get("non_stroking_color"))]
+            fills = [
+                r
+                for r in page.rects
+                if r.get("fill") and colour(r.get("non_stroking_color")) and not _is_thin(r)
+            ]
             page_cells = [Cell(number, b[0], b[2], b[1], b[3]) for b in boxes]
             drawn.extend(
                 (number, r["x0"], r["top"], r["x1"], r["bottom"], colour(r["non_stroking_color"]))
@@ -139,10 +145,10 @@ def read_pdf(raw):
                 if inside:  # the last rectangle drawn is the one on top
                     shown = colour(inside[-1].get("non_stroking_color"))
                     cell.fill = None if shown == WHITE else shown
-            lines = _visible_lines(page)
+            borders = _borders(page)
             page_cells = _merge_unbordered(
                 page_cells,
-                lambda vertical, at, a, b: _border_seen(lines, vertical, at, a, b),
+                lambda vertical, at, a, b: _border_seen(borders[vertical], at, a, b),
                 lambda cell: any(_cell_at([cell], char) for char in chars),
             )
             _assign_runs(number, page, chars, page_cells, loose, overflow)
@@ -165,22 +171,46 @@ def read_pdf(raw):
         )
 
 
-def _visible_lines(page):
-    return [
-        line
-        for line in page.lines
-        if line.get("stroke", True) and colour(line.get("stroking_color")) not in (None, WHITE)
-    ]
+def _is_thin(rect):
+    return min(rect["x1"] - rect["x0"], rect["bottom"] - rect["top"]) < THIN
 
 
-def _border_seen(lines, vertical, at, a, b, tol=1.5):
-    """True when stroked lines cover at least half of the edge from a to b at position `at`."""
-    covered = 0.0
-    for line in lines:
-        if vertical and abs(line["x0"] - line["x1"]) < 1 and abs(line["x0"] - at) <= tol:
-            covered += max(0.0, min(b, line["bottom"]) - max(a, line["top"]))
-        elif not vertical and abs(line["top"] - line["bottom"]) < 1 and abs(line["top"] - at) <= tol:
-            covered += max(0.0, min(b, line["x1"]) - max(a, line["x0"]))
+def _borders(page):
+    """The drawn borders as {vertical: [(position, from, to)]}.
+
+    Some programs draw a border as a line, some as the outline of a rectangle and some as a very thin
+    filled rectangle.
+    """
+    found = {True: [], False: []}
+
+    def add(x0, x1, top, bottom):
+        if x1 - x0 < bottom - top:
+            found[True].append(((x0 + x1) / 2, top, bottom))
+        else:
+            found[False].append(((top + bottom) / 2, x0, x1))
+
+    for line in page.lines:
+        if line.get("stroke", True) and colour(line.get("stroking_color")) not in (None, WHITE):
+            if min(abs(line["x1"] - line["x0"]), abs(line["bottom"] - line["top"])) < 1:
+                add(line["x0"], line["x1"], line["top"], line["bottom"])
+    for rect in page.rects:
+        x0, x1, top, bottom = rect["x0"], rect["x1"], rect["top"], rect["bottom"]
+        if rect.get("stroke") and colour(rect.get("stroking_color")) not in (None, WHITE):
+            for x in (x0, x1):
+                add(x, x, top, bottom)
+            for y in (top, bottom):
+                add(x0, x1, y, y)
+        elif rect.get("fill") and colour(rect.get("non_stroking_color")) not in (None, WHITE):
+            if _is_thin(rect):
+                add(x0, x1, top, bottom)
+    return found
+
+
+def _border_seen(borders, at, a, b, tol=1.5):
+    """True when borders cover at least half of the edge from a to b at position `at`."""
+    covered = sum(
+        max(0.0, min(b, end) - max(a, start)) for place, start, end in borders if abs(place - at) <= tol
+    )
     return covered >= (b - a) * 0.5
 
 
@@ -194,6 +224,7 @@ def _merge_unbordered(cells, seen, inked, tol=1.5):
     `seen(vertical, at, a, b)` says whether a border is drawn; `inked(cell)` whether a cell has text.
     """
     left = list(cells)
+    sides = _Sides(left, tol)
     place = {id(cell): n for n, cell in enumerate(left)}
     text = {id(cell): inked(cell) for cell in left}
     edges = _Edges(left, tol)
@@ -236,13 +267,55 @@ def _merge_unbordered(cells, seen, inked, tol=1.5):
         grown.add(id(one))
     cells = [cell for cell in left if cell is not None]
     for cell in cells:
-        cell.unsure = (id(cell) in grown and cell.fill is None) and not (
-            seen(True, cell.x0, cell.top, cell.bottom)
-            and seen(True, cell.x1, cell.top, cell.bottom)
-            and seen(False, cell.top, cell.x0, cell.x1)
-            and seen(False, cell.bottom, cell.x0, cell.x1)
-        )
+        if id(cell) not in grown:
+            continue
+        bare = [
+            side
+            for side, border in (
+                ("x0", (True, cell.x0, cell.top, cell.bottom)),
+                ("x1", (True, cell.x1, cell.top, cell.bottom)),
+                ("top", (False, cell.top, cell.x0, cell.x1)),
+                ("bottom", (False, cell.bottom, cell.x0, cell.x1)),
+            )
+            if not seen(*border)
+        ]
+        cell.unsure = bool(bare)
+        cell.painted = cell.fill is not None and not any(sides.same_colour(cell, side) for side in bare)
     return cells
+
+
+class _Sides:
+    """Tells whether a cell that has no border on one side has the same colour as what is beside it."""
+
+    # The edge that touches each side from outside, and what that side runs along.
+    ACROSS = {
+        "x0": ("x1", "top", "bottom"),
+        "x1": ("x0", "top", "bottom"),
+        "top": ("bottom", "x0", "x1"),
+        "bottom": ("top", "x0", "x1"),
+    }
+
+    def __init__(self, cells, tol):
+        self.size, self.tol, self.found = max(2 * tol, 1), tol, {}
+        for cell in cells:
+            for edge, (_, start, end) in self.ACROSS.items():
+                at = getattr(cell, edge)
+                # Cells grow later, so this keeps the values they have now.
+                kept = (at, getattr(cell, start), getattr(cell, end), cell.fill)
+                self.found.setdefault((cell.page, edge, int(at // self.size)), []).append(kept)
+
+    def same_colour(self, cell, side):
+        edge, start, end = self.ACROSS[side]
+        at, start, end = getattr(cell, side), getattr(cell, start), getattr(cell, end)
+        near = int(at // self.size)
+        return any(
+            abs(place - at) <= self.tol
+            and first < end - self.tol
+            and last > start + self.tol
+            and fill == cell.fill
+            for key in (near - 1, near, near + 1)
+            for place, first, last, fill in self.found.get((cell.page, edge, key), ())
+        )
 
 
 class _Edges:
@@ -534,12 +607,13 @@ def doubts(grid, result):
             f"Hidden parts of the file were not read: {', '.join(grid.hidden)}. If they belong to it, show them "
             "in the sheet and upload it again.",
         )
-    unsure = {}
+    # A class may be painted over several times. A seat is one place, so colour alone does not show it.
+    seats, unsure = "seats" in result, {}
     for cell in grid.cells:
-        if cell.unsure and cell.lines and grid.format == "xlsx":
+        if cell.unsure and cell.lines and (seats or not cell.painted):
             unsure.setdefault(cell.page, []).append(cell)
     hit = []
-    for row in result["seats"] if "seats" in result else result["sessions"]:
+    for row in result["seats"] if seats else result["sessions"]:
         x0, top, _, bottom = row["source"]["box"]
         # The value itself, or a label to the left of it that says which row it is in.
         if any(
@@ -548,7 +622,7 @@ def doubts(grid, result):
         ):
             hit.append(row["source"])
     if hit:
-        what = "seats" if "seats" in result else "classes"
+        what = "seats" if seats else "classes"
         add(
             "blocking",
             "no_borders",

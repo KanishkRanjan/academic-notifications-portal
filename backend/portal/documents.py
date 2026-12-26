@@ -556,10 +556,13 @@ def resolve_labels(document):
         if not key:
             continue
         alias = aliases.get(("subject", key))
-        match = next((s for s in offered if s.pk == chosen.get("subject", {}).get(key)), None)
-        if match is None and alias:
+        picked = chosen.get("subject", {})
+        # Somebody may have said that this one has no link.
+        unlinked = key in picked and picked[key] is None
+        match = next((s for s in offered if s.pk == picked.get(key)), None)
+        if match is None and alias and not unlinked:
             match = next((s for s in offered if s.pk == alias.subject_id), None)
-        if match is None:
+        if match is None and not unlinked:
             same = [s for s in offered if label.strip().casefold() in {s.code.casefold(), s.name.casefold()}]
             match = same[0] if len(same) == 1 else None
         mapping["subject"][key] = {"label": label, "id": match.pk if match else None, "alias": bool(alias)}
@@ -641,6 +644,9 @@ def review(document, rights=None):
             document.status != "review" or (not item["must_fix"] and answer.get("about") == _wording(item))
         )
         item["resolution"] = {k: v for k, v in answer.items() if k != "about"} if stands else None
+    if document.status != "review":
+        # Accounts and names go on changing, but nobody can settle that for a plan that went out.
+        issues = [i for i in issues if i["resolution"] or i["level"] == "note"]
     open_blocking = [i for i in issues if i["level"] == "blocking" and not i["resolution"]]
     open_warnings = [i for i in issues if i["level"] == "warning" and not i["resolution"]]
     state = {
@@ -651,10 +657,10 @@ def review(document, rights=None):
         "open_warnings": len(open_warnings),
     }
     # A timetable that somebody publishes meanwhile would be replaced without a word.
-    covers = []
+    covers = state["covers"] = []
     if document.kind == "timetable" and document.status == "review" and (dates := span(document)):
         shown = Shown(*dates, _covered(document, mapping))
-        covers = [[pk, str(c.document_id)] for pk in sorted(shown.by_batch) for c in shown.all(pk)]
+        covers += [[pk, str(c.document_id)] for pk in sorted(shown.by_batch) for c in shown.all(pk)]
     state["fingerprint"] = hashlib.sha256(
         json.dumps(
             [
@@ -776,8 +782,9 @@ def seating_checks(document, current, active):
             issue(
                 "not_in_portal",
                 "warning",
-                f"{_count(len(unknown), 'roll number is', 'roll numbers are')} not in the portal and will not be "
-                "notified. Add missing students through the roster import, then open this plan again.",
+                f"{_count(len(unknown), 'roll number is', 'roll numbers are')} not in the portal and will get "
+                "no seat and no notice. Add missing students through the roster import before you publish. Whoever "
+                "is added later needs a new version of this plan.",
                 about=_digest(r["roll"].upper() for r in unknown),
             )
         )
@@ -787,7 +794,7 @@ def seating_checks(document, current, active):
                 "inactive",
                 "warning",
                 f"{_count(len(inactive), 'student has a deactivated account', 'students have deactivated accounts')} "
-                "and will not be notified.",
+                "and will not be notified. They see their seat once the account is active again.",
                 about=_digest(r["roll"].upper() for r in inactive),
             )
         )
@@ -1393,11 +1400,14 @@ def current_batches(student_ids, moment):
 
 
 def plan(document, state=None):
-    """Who publication will notify, compared with what they see now."""
+    """Who publication will notify, compared with what they see now. Afterwards, who has a seat."""
     state = state or review(document)
     active = [r for r in state["rows"] if not r["excluded"]]
     if document.kind == "timetable":
         return _timetable_plan(document, active, state["mapping"])
+    if document.status != "review":
+        given = _with_account(document.seats.select_related("student__user"))
+        return {"students": len(given), "not_in_portal": len(active) - document.seats.count()}
     seats = {r["student"]["id"]: r for r in active if r.get("student") and r["student"]["active"]}
     changed, removed = _seat_changes(document, seats, _seats_before(document))
     return {
@@ -1416,6 +1426,10 @@ def _seats_before(document):
     return {s.student_id: s for s in document.replaces.seats.select_related("student__user")}
 
 
+def _with_account(seats):
+    return {s.student_id for s in seats if s.student.user.is_active}
+
+
 def _seat_changes(document, seats, before):
     """The students whose seat, time or exam name is new, and those who lose their seat."""
     times = _exam_times(document)
@@ -1428,7 +1442,7 @@ def _seat_changes(document, seats, before):
         or (old := before.get(sid)) is None
         or (old.room, old.position, old.starts, old.ends) != (r["room"], r["position"], *times)
     }
-    return changed, {pk for pk, s in before.items() if pk not in seats and s.student.user.is_active}
+    return changed, _with_account(before.values()) - set(seats)
 
 
 def _exam_times(document):
@@ -1663,13 +1677,12 @@ def _notice_of(versions):
 
 def _publish_seating(actor, document, active):
     starts, ends = _exam_times(document)
-    seated = {}
-    for row in active:
-        if row.get("student") and row["student"]["active"]:
-            seated[row["student"]["id"]] = row
+    known = {row["student"]["id"]: row for row in active if row.get("student")}
+    # A deactivated student has a seat for when the account is back, but nobody is told or asked about it.
+    seated = {pk: row for pk, row in known.items() if row["student"]["active"]}
     previous = _seats_before(document)
-    for student_id, row in seated.items():
-        Seat.objects.create(
+    Seat.objects.bulk_create(
+        Seat(
             document=document,
             student_id=student_id,
             room=row["room"],
@@ -1677,10 +1690,12 @@ def _publish_seating(actor, document, active):
             starts=starts,
             ends=ends,
         )
+        for student_id, row in known.items()
+    )
     changed, removed = _seat_changes(document, seated, previous)
     notify, now = changed | removed, timezone.now()
     # Whoever had a seat before counts too, also when nobody is told.
-    if people := set(seated) | set(previous):
+    if people := set(seated) | _with_account(previous.values()) or set(previous):
         _exam_audience(actor, people, now)
     _require_unplaced(actor, seated, now)
     if not notify:
@@ -2010,9 +2025,9 @@ def _withdraw_seating(actor, document, reason):
         raise ValidationError("A newer version took the place of this plan. Take that one down.")
     now, seats = timezone.now(), list(document.seats.select_related("student__user"))
     versions = [document.pk, *_earlier(document)]
-    if seats:
+    if people := _with_account(seats) or {s.student_id for s in seats}:
         # Only somebody who may publish exam notices to all these students.
-        _exam_audience(actor, {s.student_id for s in seats}, now)
+        _exam_audience(actor, people, now)
     item = _notice_of(versions)
     told = item if item and not item.withdrawn and any(s.ends > now for s in seats) else None
     if told:

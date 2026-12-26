@@ -6,7 +6,14 @@ from collections import Counter, defaultdict
 from .issues import Issues
 
 DEFAULT_ROLL = r"[A-Z]\d{2}[A-Z]\d{2}[A-Z]?\d{4}"
-ROOM = re.compile(r"\bRoom\s*(?:No\.?\s*)?[:\-]?\s*([A-Z0-9][A-Z0-9\-]*)", re.I)
+# "Room 901", "Room No. LH 101" or "Rooms: 4/12". The name goes on until a sign that cannot be part of it.
+NOT_A_NAME = r"(?:wise|nos?|number|capacity|strength|seats?)\b"
+ROOM = re.compile(
+    rf"\b(?P<word>Rooms?)(?:[ \t]*(?:Nos?|Number)(?![^\W\d_])\.?)?[\s:.#(–—-]*(?!{NOT_A_NAME})"
+    r"(?P<name>[^\W_](?:[\w ./&'’–—-]*[^\W_])?)(?P<rest>[^\n]*)",
+    re.I,
+)
+SIZE = re.compile(r"\(?\s*(?:(?:capacity|strength|seats)\W*)?\d+\s*(?:seats?|students?|benches)?\W*", re.I)
 ROW_LABEL = re.compile(r"^(?:(seat|bench|row)\s*)?(\d{1,3})$", re.I)
 SENTENCE = 60  # a longer text alone in its row is a note, not a heading
 EMPTY = {"", "—", "–", "-", "--", "x", "nil", "empty", "vacant", "n/a"}
@@ -31,6 +38,26 @@ def split_cell(text, pattern):
     return [r for r, _, _ in rolls], re.sub(r"\s+", " ", name).strip(" ,;:-")
 
 
+def read_room(text):
+    """The name of a room in its heading, and whether staff should look at it."""
+    found = ROOM.search(text)
+    if not found:
+        return None
+    name, rest = re.sub(r"\s+", " ", found["name"]), found["rest"]
+    words = name.split()
+    before = text[: found.start()].rpartition("\n")[2]
+    unsure = (
+        # Something of the line was left out, other than how many seats the room has.
+        (re.search(r"[^\W_]", rest) and not SIZE.fullmatch(rest.strip()))
+        # "901 End semester exam" may be a room and the name of the exam.
+        or (name[0].isdigit() and any(re.search(r"[^\W\d_]{3}", w) for w in words))
+        or len(words) > 4
+        # "Do not leave the room before 10:00" is a sentence.
+        or (found["word"].islower() and re.search(r"[^\W_]", before))
+    )
+    return name, bool(unsure)
+
+
 def _label(text):
     text = re.sub(r"\b[A-Z]{3,}\b", lambda m: m.group().title(), re.sub(r"\s+", " ", text).strip())
     return f"Column {text}" if re.fullmatch(r"\d+(\s*\(.*\))?", text) else text
@@ -47,11 +74,19 @@ def parse(grid, pattern=None):
         filled = [c for c in band if c.text]
         if not filled:
             continue
-        header = next((c for c in filled if ROOM.search(c.text) and not find_rolls(c.text, pattern)), None)
+        header = next((c for c in filled if read_room(c.text) and not find_rolls(c.text, pattern)), None)
         if header:
             doubt = None
+            name, unsure = read_room(header.text)
+            if unsure:
+                issues.warn(
+                    "room_name",
+                    f"“{' '.join(header.text.split())}” was read as Room {name}. If the room has another name, "
+                    "correct the heading in the sheet and upload it again.",
+                    header,
+                )
             room = {
-                "name": ROOM.search(header.text).group(1),
+                "name": name,
                 "pages": [header.page],
                 "source": header.source(),
                 "columns": [],
