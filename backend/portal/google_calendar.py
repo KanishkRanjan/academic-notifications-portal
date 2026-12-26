@@ -87,11 +87,15 @@ def status():
 
 def _without_groups():
     """Batches with classes ahead but no lab group, so nobody there gets them in a calendar."""
-    found = Batch.objects.filter(
-        pk__in=TimetableCoverage.objects.filter(
-            document__status="published", ends__gte=documents.today()
-        ).values("batch")
-    ).exclude(pk__in=LabGroup.objects.open().values("batch"))
+    found = (
+        Batch.objects.open()
+        .filter(
+            pk__in=TimetableCoverage.objects.filter(
+                document__status="published", ends__gte=documents.today()
+            ).values("batch")
+        )
+        .exclude(pk__in=LabGroup.objects.open().values("batch"))
+    )
     return [documents.batch_name(b) for b in found.select_related("year", "period").order_by("name")]
 
 
@@ -394,6 +398,9 @@ def in_domain(email):
     return bool(email) and email.lower().endswith("@" + settings.GOOGLE_CALENDAR_DOMAIN.lower())
 
 
+ACCOUNT_OFF = "The student's account is deactivated."
+
+
 def sync_event(event):
     if event.seat_id:
         if event.deleted and not event.address and not event.google_id:
@@ -402,7 +409,7 @@ def sync_event(event):
         subject, calendar = event.address or event.owner.email, "primary"
         if not event.address:
             if not event.owner.is_active:
-                event.status, event.error = "skipped", "The student's account is deactivated."
+                event.status, event.error = "skipped", ACCOUNT_OFF
                 return
             if not in_domain(subject):
                 event.status, event.error = (
@@ -429,6 +436,10 @@ def sync_event(event):
         )
         items = found.get("items") or []
         event.google_id = items[0]["id"] if items else ""
+        if event.seat_id and not (event.google_id or event.deleted or event.owner.is_active):
+            # Turned off since an earlier try, which wrote nothing.
+            event.status, event.error = "skipped", ACCOUNT_OFF
+            return
     if event.deleted:
         if event.google_id:
             try:

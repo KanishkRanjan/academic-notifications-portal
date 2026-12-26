@@ -46,6 +46,7 @@ from portal.models import (
     CalendarEvent,
     CalendarShare,
     Assignment,
+    Audit,
     Batch,
     ClassSession,
     ContentItem,
@@ -1606,6 +1607,42 @@ class CalendarSyncTests(DocumentFlowTests):
         self.assertFalse([key for key in self.google.events if key[0] == fresh.calendar_id])
         self.assertFalse(CalendarEvent.objects.exclude(status="synced").exists())
 
+    def test_lab_groups_that_take_over_a_name_get_their_own_calendar(self):
+        self.published_timetable()
+        self.drain()
+        batch, groups = self.batches["Gauss"]
+        prime, square = groups["Prime"], groups["Square"]
+
+        def save(labs, removed=()):
+            data = {"batch": batch, "labs": labs, "removed": list(removed), "split": "none"}
+            reviewed = batches.check_labs(self.owner, data)["reviewed"]
+            batches.save_labs(self.owner, {**data, "reviewed": reviewed})
+            google_calendar.queue_members()
+            self.drain()
+            return Audit.objects.filter(action="academic.batch.labs").latest("pk").details["renamed"]
+
+        def calendar(lab):
+            key = CalendarShare.objects.get(lab_group=lab).calendar_id
+            readers = [email for shared, email in self.google.acl if shared == key]
+            events = sum(shared == key for shared, _ in self.google.events)
+            return self.google.calendars[key]["summary"], bool(events), len(readers)
+
+        # Two labs swap their names. The student stays in the same lab.
+        renamed = save([{"id": prime.pk, "name": "Square"}, {"id": square.pk, "name": "Prime"}])
+        self.assertEqual(renamed, {"Prime": "Square", "Square": "Prime"})
+        self.assertEqual(calendar(prime), ("Classes · Gauss · Square", True, 1))
+        self.assertEqual(calendar(square), ("Classes · Gauss · Prime", True, 0))
+        # A new lab takes the name and the student of one that goes.
+        labs = [{"id": square.pk, "name": "Prime"}, {"id": None, "name": "Square"}]
+        self.assertEqual(save(labs, [{"id": prime.pk, "to": "Square"}]), {})
+        fresh = batch.lab_groups.open().get(name="Square")
+        self.assertEqual(calendar(fresh), ("Classes · Gauss · Square", True, 1))
+        self.assertEqual(calendar(prime)[1:], (False, 0))
+        # Saving the same again is no change.
+        count = Audit.objects.count()
+        save([{"id": lab.pk, "name": lab.name} for lab in batch.lab_groups.open()])
+        self.assertEqual(Audit.objects.count(), count)
+
     def test_an_unexpected_problem_does_not_stop_the_other_jobs(self):
         self.student("E25B070101", "Prime Student", "Gauss", "Prime")
         document = self.timetable_ready()
@@ -1754,6 +1791,27 @@ class CalendarSyncTests(DocumentFlowTests):
         self.work()
         self.assertEqual(len(self.exams_of(users[0].email)), 1)
 
+    def test_an_account_turned_off_after_a_first_try_gets_only_what_google_has(self):
+        document, _, users = self.seating_ready()
+        self.release(document)
+        for user, answer_lost in zip(users, (False, True)):
+            # The first request looks for the event, and the second one makes it.
+            self.google.fail, self.google.lose_next_create = [] if answer_lost else [503], answer_lost
+            soon = timezone.now() - datetime.timedelta(hours=1)
+            CalendarEvent.objects.filter(owner=user).update(next_attempt=soon)
+            self.assertEqual(self.drain(1), 1)
+            self.assertEqual(CalendarEvent.objects.get(owner=user).status, "queued")
+            self.assertEqual(len(self.exams_of(user.email)), int(answer_lost))
+        for active, expected in ((False, ["skipped", "synced"]), (True, ["synced", "synced"])):
+            for user in users[:2]:
+                change = {"student": user.student, "active": active, "reason": "Left the college"}
+                academic.set_student_active(self.owner, change)
+            self.work()
+            found = [CalendarEvent.objects.get(owner=user).status for user in users[:2]]
+            self.assertEqual(found, expected)
+            written = [len(self.exams_of(user.email)) for user in users[:2]]
+            self.assertEqual(written, [status == "synced" for status in expected])
+
     def test_a_plan_taken_down_while_sync_is_off_leaves_no_events(self):
         document, _, _ = self.seating_ready()
         self.release(document)
@@ -1800,6 +1858,8 @@ class CalendarSyncTests(DocumentFlowTests):
         self.assertNotIn("Year 2 · Batch Gauss", google_calendar.status()["without_groups"])
         LabGroup.objects.filter(batch=self.batches["Gauss"][0]).update(archived_at=timezone.now())
         self.assertIn("Year 2 · Batch Gauss", google_calendar.status()["without_groups"])
+        batches.remove(self.owner, self.batches["Gauss"][0], "Not needed")
+        self.assertNotIn("Year 2 · Batch Gauss", google_calendar.status()["without_groups"])
 
     def test_calendar_sync_reports_itself_off_without_configuration(self):
         with override_settings(GOOGLE_CALENDAR_SERVICE_ACCOUNT_FILE=""):
