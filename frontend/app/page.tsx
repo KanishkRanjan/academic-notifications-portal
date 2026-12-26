@@ -109,12 +109,13 @@ import {
   openedFromList,
   routeId,
   returnToPortalList,
-  mayLeave,
+  agreesToLeave,
+  guard,
   updatePortalLocation,
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
-import { reread, useMissed } from "../lib/reread";
+import { readMissed, reread, useMissed, wasRead } from "../lib/reread";
 import { plural } from "../lib/reports";
 
 const navigation = [
@@ -267,6 +268,7 @@ export default function Portal() {
       setForms([]);
       setPolls([]);
       setPersonal("none");
+      wasRead();
     }
     const signedIn = current.user && !current.user.must_change_password;
     const mine = signedIn
@@ -320,6 +322,7 @@ export default function Portal() {
       setPolls([]);
       setPersonal("none");
     }
+    wasRead(refresh);
   }, []);
   useEffect(() => {
     const onHashChange = () => {
@@ -515,8 +518,8 @@ export default function Portal() {
     const done = (gone: boolean) =>
       active && setLooked({ key: answering, gone });
     if (first) {
-      // The portal read both a moment ago, when it opened.
-      done(true);
+      // The portal read both a moment ago, when it opened, or took the copies on this device.
+      done(!isOffline());
       return;
     }
     (view === "forms"
@@ -577,7 +580,10 @@ export default function Portal() {
       onReturn((own) => {
         setError("");
         setPersonal((state) => (state === "failed" ? "none" : state));
-        void refresh().catch(() => {});
+        void refresh()
+          .then(() => setLooked((last) => ({ ...last, gone: !isOffline() })))
+          .catch(() => {})
+          .then(readMissed);
         if (own) setVisit((count) => count + 1);
         if (postId) void readPost(postId, revisionId, sourceNotice);
       }),
@@ -945,9 +951,10 @@ export default function Portal() {
                 aria-label="Sign out"
                 disabled={offline}
                 onClick={async () => {
-                  if (!mayLeave()) return;
+                  if (!agreesToLeave()) return;
                   try {
                     await signOut();
+                    guard(null);
                     await afterSignOut();
                   } catch {
                     setError(

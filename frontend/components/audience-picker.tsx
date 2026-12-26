@@ -12,6 +12,7 @@ import {
   type AudienceNode,
 } from "../lib/audiences";
 import type { ScopeNode } from "../lib/management";
+import { onReturn } from "../lib/saved";
 import { Picker, singleValue, type PickerNode } from "./picker";
 
 function loadAudiences(kind: AudienceKind) {
@@ -70,6 +71,9 @@ export function AudiencePicker({
   }>();
   // What is left of a selection that named audiences this person cannot choose.
   const [reduced, setReduced] = useState<string>();
+  // Counts up to ask again after the portal could not be reached.
+  const [round, setRound] = useState(0);
+  const again = () => setRound((count) => count + 1);
   const selection = value.join("|");
 
   useEffect(() => {
@@ -88,7 +92,7 @@ export function AudiencePicker({
     return () => {
       current = false;
     };
-  }, [kind, fixed]);
+  }, [kind, fixed, round]);
 
   const nodes = tree?.kind === kind ? pickerNodes(tree.nodes) : [];
   // A key that is not in the tree has no row to untick, so it would block saving for good.
@@ -124,7 +128,9 @@ export function AudiencePicker({
       current = false;
       clearTimeout(timer);
     };
-  }, [kind, selection, fixed]);
+  }, [kind, selection, fixed, round]);
+  const failed = !!loadError || !!reach?.problem;
+  useEffect(() => (failed ? onReturn(again) : undefined), [failed]);
 
   if (fixed !== undefined) {
     return (
@@ -171,7 +177,12 @@ export function AudiencePicker({
       />
       {message ? (
         <p id={noteId} className="field-error" role="alert">
-          {message}
+          {message}{" "}
+          {loadError && !error && (
+            <button type="button" className="text-button" onClick={again}>
+              Try again
+            </button>
+          )}
         </p>
       ) : (
         <p id={noteId} className="field-note" aria-live="polite">
