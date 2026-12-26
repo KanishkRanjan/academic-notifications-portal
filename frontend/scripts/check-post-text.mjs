@@ -1,6 +1,6 @@
 // The marks in a message never reach a list, and an address keeps its own brackets.
 import assert from "node:assert/strict";
-import { linkParts, opening } from "../lib/post-text.ts";
+import { linkParts, opening, postedAt } from "../lib/post-text.ts";
 
 const set = "https://en.wikipedia.org/wiki/Set_(mathematics)";
 assert.deepEqual(
@@ -32,4 +32,15 @@ for (const part of ["[a](", "(", "(a", "[a](https://a.example/("]) {
   const took = performance.now() - started;
   assert.ok(took < 2000, `${part} took ${took} ms`);
 }
+const [early, late] = [
+  "2026-12-20T09:00:00+00:00",
+  "2026-12-24T09:00:00+00:00",
+];
+for (const [kind, published_at, effective_at, shown] of [
+  ["general", early, late, late], // planned
+  ["subject", late, early, late], // a start in the past
+  ["exam", early, late, early], // its notice arrives before it starts
+  ["general", null, early, early],
+])
+  assert.equal(postedAt({ kind, published_at, effective_at }), shown);
 console.log("Messages are read without their marks.");

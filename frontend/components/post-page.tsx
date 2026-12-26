@@ -15,6 +15,7 @@ import {
   type Detail,
   type Session,
 } from "../lib/api";
+import { postedAt } from "../lib/post-text";
 import { portalPaths } from "../lib/content-navigation";
 import { reread } from "../lib/reread";
 import { dayName, Due } from "./announcements";
@@ -171,8 +172,12 @@ export function PostPage({
   const starts = dateLabel(post.effective_at);
   // A draft without a start time of its own starts when it is published.
   const waits = Date.parse(post.effective_at) > Date.now();
-  const when = staff?.saved ? dayName(staff.saved) : starts;
   const since = !draft && (policy || post.upcoming);
+  const when = staff?.saved
+    ? dayName(staff.saved)
+    : since
+      ? starts
+      : dateLabel(postedAt(post));
   const audience =
     post.audience === "All students" ? "all students" : post.audience;
 

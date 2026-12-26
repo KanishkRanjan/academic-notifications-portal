@@ -467,6 +467,10 @@ class Revision(models.Model):
     )
     announce = models.BooleanField(default=False)
     author = models.ForeignKey(USER, related_name="authored", on_delete=models.PROTECT)
+    # The published version whose text this one started from.
+    base = models.ForeignKey(
+        "self", null=True, blank=True, editable=False, related_name="+", on_delete=models.PROTECT
+    )
     summary = models.CharField(max_length=500)
     # Policies only: one line that says what the policy is about, shown under its title in lists.
     description = models.CharField(max_length=140, blank=True)

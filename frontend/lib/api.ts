@@ -503,7 +503,7 @@ const workspacePostSchema = detailSchema.extend({
       waiting: z.array(
         z.object({ title: z.string(), effective_at: z.string() }),
       ),
-      /** Published after this draft was started, so the draft may lack its changes. */
+      /** Newer than the version this draft was started from, so the draft may lack its changes. */
       newer: z
         .object({ title: z.string(), effective_at: z.string() })
         .nullable(),

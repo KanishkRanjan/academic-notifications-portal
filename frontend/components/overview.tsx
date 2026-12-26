@@ -22,6 +22,7 @@ import {
   workspaceTypes,
 } from "../lib/content-navigation";
 import { clockLabel, collegeDate, ZONE } from "../lib/documents";
+import { postedAt } from "../lib/post-text";
 import {
   dueLabel,
   homeSchema,
@@ -588,8 +589,7 @@ function Notices({
                 </a>
                 <span>
                   {POST_KINDS[row.kind as keyof typeof POST_KINDS]} ·{" "}
-                  {dateLabel(row.published_at ?? row.effective_at)} ·{" "}
-                  {row.audience}
+                  {dateLabel(postedAt(row))} · {row.audience}
                 </span>
               </div>
             </li>

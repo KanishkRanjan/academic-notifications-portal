@@ -9,6 +9,7 @@ import {
   type Session,
   type WorkspacePost,
 } from "../lib/api";
+import { postedAt } from "../lib/post-text";
 import { workspacePath } from "../lib/content-navigation";
 import {
   openItem,
@@ -69,7 +70,7 @@ export function WorkspacePosts({
   drafts: boolean;
 }) {
   const posted = (post: WorkspacePost) =>
-    drafts ? post.saved_at : (post.published_at ?? post.effective_at);
+    drafts ? post.saved_at : postedAt(post);
   const row = (post: WorkspacePost) => {
     const files = drafts && fileCount(post);
     const details: ReactNode[] = [
@@ -291,8 +292,8 @@ function PublishDialog({
         {newer && (
           <>
             <p>
-              “{newer.title}” was published after this draft was started. This
-              draft may lack its changes, and would undo them.
+              “{newer.title}” is newer than the version this draft was started
+              from. This draft may lack its changes, and would undo them.
             </p>
             <label className="choice">
               <input

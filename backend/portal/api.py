@@ -675,9 +675,8 @@ def handle(request, route):
                 and (not query or query in (rev.title + " " + rev.body).lower())
             ):
                 results.append(rev)
-        return Response(
-            sorted(revision_rows(results, request), key=lambda r: r["published_at"] or "", reverse=True)
-        )
+        results.sort(key=publishing.posted_at, reverse=True)
+        return Response(revision_rows(results, request))
     parts = route.split("/")
     if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
         item = get_object_or_404(current_items(), pk=parts[2])
@@ -836,26 +835,20 @@ def handle(request, route):
             ).order_by("pk")
             if resolver.allows("form.manage", v.form.area)
         ]
-        # Each post as students see it now, then every version that starts later, then what was taken
-        # down. Workspace lists the timetables themselves.
+        # Each post as students see it now, or saw it until it was taken down, then every version that
+        # starts later. Workspace lists the timetables themselves.
         posts = ContentItem.objects.exclude(kind="timetable")
         upcoming = Revision.objects.filter(
-            item__in=posts.filter(withdrawn=False), state="published", effective_at__gt=timezone.now()
+            item__in=posts, state="published", effective_at__gt=timezone.now()
         ).select_related(*REVISION_FIELDS)
         published = [
-            *publishing.operative_revisions(posts.filter(withdrawn=False)).values(),
+            *publishing.operative_revisions(posts).values(),
             *upcoming.order_by("pk"),
         ]
         published.sort(key=lambda r: r.item_id)
-        taken_down = (
-            Revision.objects.filter(item__in=posts.filter(withdrawn=True), state="published")
-            .select_related(*REVISION_FIELDS)
-            .order_by("item_id", "-effective_at", "-number")
-            .distinct("item_id")
-        )
         published = [
             r
-            for r in [*published, *taken_down]
+            for r in published
             if any(resolver.content_allowed(a, r.item.area, r.item.kind) for a in ("write", "publish"))
         ]
         return Response(

@@ -301,9 +301,13 @@ def _may_change_post(actor):
         )
 
 
+def _may_require(actor, revision):
+    return "notification.mandatory" in access.resolve(actor, revision.item.area)["permissions"]
+
+
 def _correct_post(actor, holiday, old_line, moved):
     """Tell students again after a holiday they were told about got another name or other days."""
-    from . import publishing
+    from . import post_requests, publishing
 
     _may_change_post(actor)
     if holiday.ends < today():
@@ -318,10 +322,14 @@ def _correct_post(actor, holiday, old_line, moved):
             "body": last.body.replace(old_line, line) if old_line in last.body else line,
             "summary": f"The dates changed. {line}" if moved else line,
             "icon": last.icon,
-            "topics": last.topics,
+            "topics": publishing.usable_topics(last.topics, "general"),
             "links": last.links,
             "action_label": last.action_label,
             "action_url": last.action_url,
+            **post_requests.repeated_asks(last, timezone.now()),
+            # Only somebody who may set this can publish it again.
+            "mandatory": last.mandatory and _may_require(actor, last),
+            "mandatory_reason": last.mandatory_reason,
         },
         holiday.post,
         base=last,
