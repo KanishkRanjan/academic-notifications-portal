@@ -7,7 +7,7 @@ import {
   type PostIconName,
 } from "../lib/api";
 import { plainClick, updatePortalParams } from "../lib/portal-location";
-import { opening } from "../lib/post-text";
+import { opening, postedAt } from "../lib/post-text";
 import { portalPaths } from "../lib/content-navigation";
 import { addDays, collegeDate, collegeToday, ZONE } from "../lib/documents";
 import { moment } from "../lib/reports";
@@ -359,7 +359,7 @@ export function AnnouncementRow({
   onExams?: boolean;
   open: () => void;
 }) {
-  const posted = post.published_at ?? post.effective_at;
+  const posted = postedAt(post);
   const mine = post.eligible && !post.excused && post.requests.length > 0;
   const done = mine && post.requests.every((r) => r.done);
   const due = post.todo ? post.due : post.deadline;

@@ -64,6 +64,11 @@ def line(recipient):
     if revision.item.kind == "general":
         return summary if summary and summary != revision.title.strip() else opening(revision.body)
     if _had(recipient, revision.item.revisions):
+        # A quiet fix copies the time of the version that was told, whose email this still is. Its own
+        # summary says only what was fixed.
+        told = revision.item.revisions.filter(published_at=revision.published_at)
+        if told.filter(number__lt=revision.number).exists():
+            return f"This post has changed. It now says: {opening(revision.body) or summary}"
         return f"What changed: {summary}"
     return revision.description.strip() or opening(revision.body)
 

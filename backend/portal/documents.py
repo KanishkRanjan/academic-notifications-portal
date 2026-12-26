@@ -2220,15 +2220,21 @@ def my_sessions(user, week=None, batch=None):
     }
 
 
-def seat_in(revision, user):
-    """This person's seat in the plan that this notice belongs to, as it is now.
+def plan_of(item):
+    """The seating plan that this notice belongs to, as it is now, or None.
 
     A new version may have a notice of its own, or none when nobody's seat changed, so this follows
     the plans themselves.
     """
-    plan = DocumentImport.objects.filter(revisions__item=revision.item, kind="seating").first()
+    plan = DocumentImport.objects.filter(revisions__item=item, kind="seating").first()
     while plan and (newer := plan.replacements.filter(status="published").first()):
         plan = newer
+    return plan
+
+
+def seat_in(revision, user):
+    """This person's seat in the plan that this notice belongs to."""
+    plan = plan_of(revision.item)
     if plan and plan.status == "withdrawn":
         return None
     return Seat.objects.filter(document=plan, student__user=user).first()

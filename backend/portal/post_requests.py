@@ -549,6 +549,21 @@ def for_reader(revisions, records, now):
     return found
 
 
+def repeated_asks(revision, now):
+    """The request fields for a version that corrects this one and is told, without what is over."""
+    from . import files
+
+    values = for_editor([revision], now)[revision.pk]
+    del values["target_title"]
+    values["open_file"] = revision.open_file and bool(files.kept_files(revision))
+    asks = Asks([revision], now)
+    for kind in ("form", "poll"):
+        if values[f"{kind}_id"] and asks.due(revision, kind) <= now:
+            values[f"{kind}_id"] = None
+    ahead = revision.deadline and revision.deadline > now
+    return {**values, "deadline": revision.deadline if ahead else None}
+
+
 def for_editor(revisions, now):
     """The request fields as staff wrote them, to review or to start a new version from."""
     asks = Asks([r for r in revisions if asked(r)], now)

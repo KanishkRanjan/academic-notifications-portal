@@ -18,6 +18,20 @@ export function linkParts(text: string) {
   return [...parts, text.slice(end)].filter((part) => part !== "");
 }
 
+/** The time a post is listed under. The notice about a planned policy or exam arrives before it starts. */
+export function postedAt(post: {
+  kind: string;
+  published_at: string | null;
+  effective_at: string;
+}) {
+  const { kind, published_at: published, effective_at: starts } = post;
+  if (!published) return starts;
+  const notice = kind === "policy" || kind === "exam";
+  return notice || Date.parse(published) > Date.parse(starts)
+    ? published
+    : starts;
+}
+
 /** The start of a message as plain words, without its headings, list marks and links. */
 export const opening = (body: string) =>
   // One or two lines need no more, and a long text of only brackets would take seconds.

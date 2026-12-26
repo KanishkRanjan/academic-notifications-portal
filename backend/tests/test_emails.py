@@ -128,6 +128,21 @@ class EmailTests(RequestData, TestCase):
         self.assertTrue(self.body(newer).startswith("What changed: Typing mistake"))
         self.assertTrue(self.body(newer, "a2").startswith("Bring your ID card."))
 
+    def test_a_quiet_fix_before_the_email_left_does_not_hide_what_changed(self):
+        post = self.publish("Exam", ack=False, kind="exam", body="Room 4.")
+        for number, (body, summary, tell, line) in enumerate(
+            (
+                ("Room 5.", "Another room", True, "What changed: Another room"),
+                ("In room 5.", "Typing mistake", False, "This post has changed. It now says: In room 5."),
+                ("In room 5 now.", "Another", False, "This post has changed. It now says: In room 5 now."),
+                ("Room 6.", "Room 6", True, "What changed: Room 6"),
+            )
+        ):
+            fields = {"title": "Exam", "body": body, "summary": summary, "deadline": None}
+            again = publishing.new_version(self.publisher, fields, post.item)
+            publishing.transition(self.publisher, again, "publish", tell=tell)
+            self.assertEqual(self.body(again).split("\n\n")[0], line, number)
+
     def test_an_excused_student_is_not_told_to_do_anything(self):
         post = self.ask(ack=True, deadline=3)
         self.set(post, "a1", exempt_reason="Ill")

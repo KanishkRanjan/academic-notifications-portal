@@ -60,6 +60,7 @@ import {
 import { isOffline, keepReady, onReturn, useConnection } from "../lib/saved";
 import { onNotification, phoneState, signOut } from "../lib/phone";
 import { addDays, collegeToday, mondayOf } from "../lib/documents";
+import { postedAt } from "../lib/post-text";
 import {
   api,
   contentAllowed,
@@ -183,9 +184,7 @@ export default function Portal() {
     return [
       ...general,
       ...notices.filter((post) => !listed.has(post.revision_id)),
-    ].sort((a, b) =>
-      (b.published_at ?? "").localeCompare(a.published_at ?? ""),
-    );
+    ].sort((a, b) => Date.parse(postedAt(b)) - Date.parse(postedAt(a)));
   }, [posts, notices]);
   const [readingTree, setReadingTree] = useState<ReadingNode[]>([]);
   const [inbox, setInbox] = useState<Post[]>([]);
@@ -1269,7 +1268,7 @@ export default function Portal() {
                     className={subjects ? " subject-list" : ""}
                     items={filtered}
                     byDay={groupByPostedDay}
-                    posted={(post) => post.published_at ?? post.effective_at}
+                    posted={postedAt}
                     nothing="updates"
                     linked={(post) => post.revision_id === focusNotice}
                     row={(post) => (

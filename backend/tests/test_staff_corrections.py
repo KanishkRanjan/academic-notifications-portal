@@ -677,6 +677,80 @@ class HolidayTests(CorrectionData, TestCase):
             self.save(status=400, holiday=pk)
         self.assertEqual(Audit.objects.filter(action="academic.holiday.remove").count(), 1)
 
+    def test_an_announcement_that_no_longer_fits_its_holiday_is_not_put_back(self):
+        day = lambda number: str(MONDAY + number * DAY)  # noqa: E731
+        pk = self.save(name="Break", starts=day(7), ends=day(7), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        # Staff wrote it in their own words, which does not matter.
+        own = {"title": "Rest", "body": "Enjoy the free day.", "summary": "A free day"}
+        extra = publishing.new_version(self.owner, own, item)
+        publishing.transition(self.owner, extra, "publish")
+        down, back = f"posts/{item.pk}/take-down", f"posts/{item.pk}/put-back"
+        self.send(self.owner, down, {"reason": "Wrong"})
+        for name, number in (("Break", 8), ("Spring", 7)):
+            self.save(holiday=pk, name=name, starts=day(number), ends=day(number))
+            self.refused(self.owner, back, {}, "another name or other days")
+        # It fits again, and then follows the next change.
+        self.save(holiday=pk, name="Break", starts=day(7), ends=day(7))
+        self.send(self.owner, back)
+        self.save(holiday=pk, name="Break", starts=day(9), ends=day(9))
+        self.send(self.owner, down, {"reason": "Wrong"})
+        self.send(self.owner, back)
+        self.send(self.owner, "academic/holiday-remove", {"holiday": pk})
+        self.refused(self.owner, back, {}, "was removed")
+        self.assertEqual(self.client_for().get(f"/api/public/posts/{item.pk}").status_code, 404)
+
+    def test_a_changed_holiday_keeps_what_its_announcement_asks(self):
+        day = lambda number: str(MONDAY + number * DAY)  # noqa: E731
+        pk = self.save(name="Break", starts=day(7), ends=day(7), tell=True)["id"]
+        item = Holiday.objects.get(pk=pk).post
+        topic, moved = (publishing.create_announcement_topic(self.owner, name) for name in ("Fun", "Rules"))
+        poll = Poll.objects.create(
+            title="Trip?",
+            options=["Yes", "No"],
+            area=item.area,
+            author=self.owner,
+            deadline=timezone.now() + DAY,
+        )
+        told = publishing.operative(item)
+        asks = {"question": "Do you stay?", "options": ["Yes", "No"], "acknowledgement": True}
+        extra = publishing.new_version(
+            self.owner,
+            {
+                "title": told.title,
+                "body": told.body,
+                "summary": told.summary,
+                "topics": [topic.slug, moved.slug],
+                "deadline": timezone.now() + 2 * DAY,
+                "mandatory": True,
+                "mandatory_reason": "Hostel",
+                **asks,
+            },
+            item,
+        )
+        publishing.transition(self.owner, extra, "publish")
+        # A poll that is open, and a category that moved to policies.
+        Revision.objects.filter(pk=extra.pk).update(poll=poll)
+        self.send(self.owner, f"announcement-topics/{moved.slug}", {"label": "Rules", "usage": "policies"})
+        chief = self.staff(
+            "no.mandatory", ["academic.manage", "content.general.write", "content.general.publish"]
+        )
+        for user, number, later, kept in (
+            (self.owner, 8, 0.01, (True, extra.deadline, poll.pk)),
+            (chief, 9, 1.5, (False, extra.deadline, None)),
+            (self.owner, 10, 3, (False, None, None)),
+        ):
+            with patch("django.utils.timezone.now", return_value=timezone.now() + later * DAY):
+                self.save(user, holiday=pk, name="Break", starts=day(number), ends=day(number))
+                now = publishing.operative(item)
+            self.assertEqual((now.mandatory, now.deadline, now.poll_id), kept)
+            self.assertEqual({name: getattr(now, name) for name in asks}, asks)
+            self.assertEqual(now.topics, [topic.slug])
+        # The category is gone altogether.
+        AnnouncementTopic.objects.filter(slug=topic.slug).delete()
+        self.save(holiday=pk, name="Long break", starts=day(10), ends=day(10))
+        self.assertEqual(publishing.operative(item).topics, [])
+
     def test_a_text_planned_for_later_does_not_bring_the_old_days_back(self):
         first, moved = MONDAY + 7 * DAY, MONDAY + 8 * DAY
         pk = self.save(name="Break", starts=str(first), ends=str(first), tell=True)["id"]

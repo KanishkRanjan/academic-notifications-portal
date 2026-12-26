@@ -15,6 +15,7 @@ from . import access
 from .models import (
     AcademicPeriod,
     AdmissionCohort,
+    ContentItem,
     Holiday,
     YearChange,
     StudyYear,
@@ -291,6 +292,12 @@ def _announce(actor, holiday):
     publishing.transition(actor, revision, "publish")
     holiday.post = revision.item
     holiday.save(update_fields=["post"])
+    _remember(holiday)
+
+
+def _remember(holiday):
+    """Note on the announcement what it says, so that it is not put back once that is wrong."""
+    ContentItem.objects.filter(pk=holiday.post_id).update(holiday=holiday.facts)
 
 
 def _may_change_post(actor):
@@ -301,9 +308,13 @@ def _may_change_post(actor):
         )
 
 
+def _may_require(actor, revision):
+    return "notification.mandatory" in access.resolve(actor, revision.item.area)["permissions"]
+
+
 def _correct_post(actor, holiday, old_line, moved):
     """Tell students again after a holiday they were told about got another name or other days."""
-    from . import publishing
+    from . import post_requests, publishing
 
     _may_change_post(actor)
     if holiday.ends < today():
@@ -318,16 +329,21 @@ def _correct_post(actor, holiday, old_line, moved):
             "body": last.body.replace(old_line, line) if old_line in last.body else line,
             "summary": f"The dates changed. {line}" if moved else line,
             "icon": last.icon,
-            "topics": last.topics,
+            "topics": publishing.usable_topics(last.topics, "general"),
             "links": last.links,
             "action_label": last.action_label,
             "action_url": last.action_url,
+            **post_requests.repeated_asks(last, timezone.now()),
+            # Only somebody who may set this can publish it again.
+            "mandatory": last.mandatory and _may_require(actor, last),
+            "mandatory_reason": last.mandatory_reason,
         },
         holiday.post,
         base=last,
     )
     # A version that is planned for later has the old days. Its text is in this one.
     publishing.transition(actor, revision, "publish", waiting="drop")
+    _remember(holiday)
 
 
 @transaction.atomic
