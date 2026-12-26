@@ -174,7 +174,7 @@ export function CreateMeeting({
   const [problem, setProblem] = useState("");
   // Counts up to read the calls once more.
   const [round, setRound] = useState(0);
-  // The same id for a second try, so that a lost answer never makes two meetings.
+  // The same id for a second try, also after a reload, so that a lost answer never makes two meetings.
   const [operation, setOperation] = useState("");
   const work = useUnsaved(
     "meeting:new",
@@ -190,6 +190,7 @@ export function CreateMeeting({
       minutes,
       gap,
       times,
+      operation,
     },
     (kept) => {
       setTitle(kept.title);
@@ -203,6 +204,7 @@ export function CreateMeeting({
       setMinutes(kept.minutes);
       setGap(kept.gap);
       setTimes(kept.times);
+      setOperation(kept.operation);
     },
   );
   const change =
