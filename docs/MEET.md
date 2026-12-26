@@ -58,9 +58,9 @@ A meeting with more students than one call takes is divided. Staff see the calls
 
 A batch is never cut in half. One that is above the limit alone is divided into its lab groups, and its students without a lab group go into the smallest call. If a call is still too large, the page marks it. A call may invite as many students as the limit, on the assumption that not everybody comes; staff in the call count too.
 
-The calls follow one another, so that one person can be in each, or start at the same time. Staff can move each one, and one that starts before another is over is marked. All of them have to end on the same day. The server works the calls out again when the meeting is created, and saves all of them or none.
+The calls follow one another, so that one person can be in each, or start at the same time. Staff can move each one, and one that starts before another is over is marked. All of them have to end on the same day, at midnight at the latest. The server works the calls out again when the meeting is created, and saves all of them or none.
 
-Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant. All means every call that is not over yet and that this person may change. A call with a length is over at its end. All calls move by the same time, and the calls of one day have to stay on one day. Saving sends only what was changed in the window, so two people who correct the same meeting do not undo each other's work.
+Each call has its own link, students, messages and attendance. A student sees only their own. **Change meeting** and **Cancel meeting** ask whether this call or all are meant. All means every call that is not over yet and that this person may change. A call with a length is over at its end. All calls move by the same time, and the calls of one day have to stay on one day. Saving sends only what was changed in the window, so calls with different titles keep them when all calls move, and two people who correct the same meeting do not undo each other's work.
 
 ## Who can join
 

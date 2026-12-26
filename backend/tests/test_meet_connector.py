@@ -1,5 +1,6 @@
 """Real HTTP against a loopback protocol fixture, not a live Google account."""
 
+import io
 import json
 import threading
 import time
@@ -737,8 +738,8 @@ class MeetConnectorTests(TestCase):
         self.server.fail_create = False
         own = "https://meet.google.com/own-link-abc"
 
-        def typed_meanwhile(job, timeout):
-            result = run_remote(job, timeout)
+        def typed_meanwhile(job, *limits):
+            result = run_remote(job, *limits)
             body = {"title": meeting.title, "starts": meeting.starts.isoformat(), "join_uri": own}
             self.assertEqual(self.post(f"meetings/{meeting.pk}/change", body).status_code, 200)
             return result
@@ -952,9 +953,9 @@ class MeetConnectorTests(TestCase):
         # The first try fails, somebody cancels the meeting while it runs, and there is no second one.
         self.server.fail_create, run = True, meetings.run_remote
 
-        def cancelled(job, timeout):
+        def cancelled(job, *limits):
             self.post(f"meetings/{job.meeting_id}/cancel", {"reason": "The guest is ill"})
-            return run(job, timeout)
+            return run(job, *limits)
 
         with patch.object(meetings, "run_remote", side_effect=cancelled):
             meeting = self.made()
@@ -1101,6 +1102,53 @@ class MeetConnectorTests(TestCase):
         meeting.refresh_from_db()
         with patch("django.utils.timezone.now", return_value=start):
             self.assertFalse(meetings.over(meeting))
+
+    def test_a_long_request_asks_between_its_parts_whether_to_go_on(self):
+        meeting = self.ready()
+        conference = self.discover(meeting)
+        self.many(4)
+        invited = self.made(entry="invited")
+        job = MeetJob.objects.get(kind="guests")
+        kinds = {
+            "guests": lambda: invited.guests.filter(status="added").count(),
+            "import": lambda: AttendanceSession.objects.count(),
+        }
+        for kind, done in kinds.items():
+            if kind == "import":
+                body = {"operation": str(uuid.uuid4()), "kind": kind, "conference_id": conference.pk}
+                self.assertEqual(self.post(f"meetings/{meeting.pk}/jobs", body).status_code, 200)
+                job = MeetJob.objects.get(pk=body["operation"])
+            # The worker is told to stop at the second question of the request, more often than it may fail.
+            for _ in range(meetings.MAX_ATTEMPTS + 1):
+                asked = iter([True, True, False])
+                before = done()
+                call_command("process_meet_jobs", stdout=io.StringIO(), go_on=lambda: next(asked, False))
+                job.refresh_from_db()
+                self.assertEqual((job.status, job.attempts, job.error), ("queued", 0, ""))
+                self.assertEqual(done() - before, 1 if kind == "guests" else 0)
+                if kind == "guests" and done() > 2:
+                    break
+            call_command("process_meet_jobs", stdout=io.StringIO())
+            job.refresh_from_db()
+            self.assertEqual(job.status, "succeeded")
+        self.assertEqual(kinds["guests"](), invited.audience.count())
+        self.assertEqual(kinds["import"](), 4)
+
+    def test_guest_counts_leave_out_accounts_that_are_off(self):
+        self.connect()
+        self.many(4)
+        self.server.members = {"extra0@example.invalid": 400}
+        meeting = self.made(entry="invited")
+        self.later()
+        guests = meeting.guests.order_by("pk")
+        guests.filter(user__username="extra1").update(status="waiting")
+        everyone = meeting.audience.count()
+        for name, expected in (
+            ("extra2", {"added": everyone - 3, "refused": 1, "waiting": 1}),
+            ("extra0", {"added": everyone - 3, "refused": 0, "waiting": 1}),
+        ):
+            User.objects.filter(username=name).update(is_active=False)
+            self.assertEqual(self.client.get("/api/meetings").json()[0]["guests"], expected)
 
     def test_a_busy_google_does_not_lose_or_repeat_a_guest(self):
         self.connect()
