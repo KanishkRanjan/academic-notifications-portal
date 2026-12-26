@@ -306,7 +306,10 @@ class PermissionTests(Misuse):
 
     def test_students_are_not_listed_among_the_people_with_rights(self):
         listed = {person["id"] for person in area_controls(self.manager, self.area)["users"]}
-        self.assertIn(self.manager.pk, listed)
+        self.assertIn(
+            User.objects.create_user("no.roles").pk,
+            {person["id"] for person in area_controls(self.manager, self.area)["users"]},
+        )
         self.assertFalse(listed & set(Student.objects.values_list("user_id", flat=True)))
 
     def test_roll_numbers_need_the_right_to_see_students(self):
@@ -362,6 +365,25 @@ class AccountTests(Misuse):
         self.assertContains(change(PASSWORD), "Too many attempts", status_code=400)
         self.publisher.refresh_from_db()
         self.assertTrue(self.publisher.check_password(PASSWORD))
+
+    def test_only_wrong_passwords_use_up_the_limit(self):
+        self.publisher.set_password(PASSWORD)
+        self.publisher.save()
+        client = self.client_for(self.publisher)
+
+        def change(old, new):
+            sent = {"current_password": old, "new_password": new}
+            return client.post("/api/password", sent, content_type="application/json")
+
+        for turn in range(9):
+            self.assertContains(change("wrong", "Another-One#5932"), "incorrect", status_code=400)
+            self.assertContains(change(PASSWORD, "password1234"), "too common", status_code=400)
+            self.assertContains(change(PASSWORD, PASSWORD), "different password", status_code=400)
+        self.assertContains(change("wrong", "password1234"), "incorrect", status_code=400)
+        # Ten were wrong, so now the right one is refused as well, and does not take anything back.
+        for new in ("password1234", "Another-One#5932"):
+            for old in (PASSWORD, "wrong"):
+                self.assertContains(change(old, new), "Too many attempts", status_code=400)
 
     def test_the_data_inspector_has_no_sign_in_of_its_own(self):
         self.owner.set_password(PASSWORD)

@@ -732,16 +732,23 @@ def handle(request, route):
     if route == "password" and method == "POST":
         parsed = academic_api.PasswordInput(data=data)
         parsed.is_valid(raise_exception=True)
-        # Counted before the password is checked, like a sign-in, and taken back when it was right.
-        if not account_recovery.allowed("password-change", str(request.user.pk), 10, 900):
+        # Counted before the password is checked, like a sign-in, and taken back unless it was wrong.
+        attempts = ("password-change", str(request.user.pk))
+        if not account_recovery.allowed(*attempts, 10, 900):
             raise ValidationError("Too many attempts. Try again in 15 minutes.")
-        user = academic.change_password(
-            request.user,
-            parsed.validated_data["current_password"],
-            parsed.validated_data["new_password"],
-            parsed.validated_data["phone"],
-        )
-        account_recovery.forgive("password-change", str(request.user.pk))
+        try:
+            user = academic.change_password(
+                request.user,
+                parsed.validated_data["current_password"],
+                parsed.validated_data["new_password"],
+                parsed.validated_data["phone"],
+            )
+        except academic.WrongPassword:
+            raise
+        except ValidationError:
+            account_recovery.forgive(*attempts)  # only the new password was refused
+            raise
+        account_recovery.forgive(*attempts)
         update_session_auth_hash(request, user)
         return Response({"ok": True})
     if route == "account-domains" and method in {"GET", "POST"}:
