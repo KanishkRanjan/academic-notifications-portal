@@ -249,7 +249,7 @@ function RolesTab({
                     type="button"
                     className="icon-button"
                     aria-label={`Move ${r.name} down`}
-                    disabled={index === data.roles.length - 1}
+                    disabled={!data.roles[index + 1]?.can_edit}
                     onClick={() => void move(r, "down")}
                   >
                     <ArrowDown size={14} />
@@ -813,6 +813,7 @@ function AssignDialog({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
   const assignable = data.roles.filter((r) => r.can_assign);
+  const people = data.users.filter((u) => u.can_assign);
   const zone = zoneName(data.time_zone);
   return (
     <Dialog heading="assign-role-heading" onDismiss={onClose}>
@@ -846,7 +847,7 @@ function AssignDialog({
         <Picker
           label="Person"
           nodes={groupedOptions(
-            data.users.map((u) => ({
+            people.map((u) => ({
               id: u.id,
               label: `${u.name} (${u.username})`,
             })),
@@ -1062,15 +1063,17 @@ function AssignmentTable({
                   <div className="muted small">{a.reason}</div>
                 </td>
                 <td>
-                  {current && roles.get(a.role_id)?.can_assign && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => setRemoving(a)}
-                    >
-                      Remove
-                    </button>
-                  )}
+                  {current &&
+                    a.can_remove &&
+                    roles.get(a.role_id)?.can_assign && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => setRemoving(a)}
+                      >
+                        Remove
+                      </button>
+                    )}
                 </td>
               </tr>
             );

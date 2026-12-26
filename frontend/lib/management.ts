@@ -128,7 +128,12 @@ export const rolesSchema = z.object({
   ),
   scope_tree: z.array(scopeNodeSchema),
   users: z.array(
-    z.object({ id: z.number(), name: z.string(), username: z.string() }),
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      username: z.string(),
+      can_assign: z.boolean(),
+    }),
   ),
   assignments: z.array(
     z.object({
@@ -147,6 +152,7 @@ export const rolesSchema = z.object({
       assigned_by: z.string(),
       reason: z.string(),
       revoked_at: z.string().nullable(),
+      can_remove: z.boolean(),
     }),
   ),
 });

@@ -634,6 +634,10 @@ def set_student_active(actor, data):
     return student
 
 
+class WrongPassword(ValidationError):
+    """The current password that was typed is not the right one."""
+
+
 @transaction.atomic
 def change_password(user, old_password, new_password, phone=""):
     """Set a new password. Only this device stays signed in, and only this `phone` keeps notifications."""
@@ -648,7 +652,7 @@ def change_password(user, old_password, new_password, phone=""):
             "You sign in with Google and have no password yet. To choose one, sign out and use Forgot password?"
         )
     if not user.check_password(old_password):
-        raise ValidationError("Your current password is incorrect.")
+        raise WrongPassword("Your current password is incorrect.")
     if old_password == new_password:
         raise ValidationError("Choose a different password.")
     validate_password(new_password, user)

@@ -181,7 +181,9 @@ def staff_status(actor, data):
 def overview(actor):
     require(actor)
     protected = {actor.pk, *PortalState.objects.values_list("owner_id", flat=True)}
-    if not access.is_owner(actor):
+    if not access.resolve(actor, scope=Scope.objects.get(pk=1))["bypass"]:
+        protected |= access.held_by_person().keys()
+    elif not access.is_owner(actor):
         protected |= access.administrators()
     unfinished = set(
         AccountSecurity.objects.filter(must_change_password=True).values_list("user_id", flat=True)

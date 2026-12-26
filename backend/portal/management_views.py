@@ -112,6 +112,8 @@ def area_controls(actor, area):
         if area.synced
         else Overwrite.objects.filter(area=area, category=None)
     )
+    delegation = access.Delegation(actor)
+    reach = access.Reach(delegation)
     users = User.objects.filter(is_active=True, student__isnull=True)  # students cannot have overrides
     return {
         "id": area.pk,
@@ -123,9 +125,16 @@ def area_controls(actor, area):
         "can_baseline": "overwrites.baseline" in access.resolve(actor, scope=Scope())["permissions"],
         "capabilities": sorted(access.CAPABILITIES - access.GLOBAL_ONLY),
         "catalogue": [entry for entry in access.CATALOGUE if not entry["global_only"]],
-        "roles": list(Role.objects.filter(archived_at=None).order_by("-rank", "name").values("id", "name")),
+        # Only those this person may change here.
+        "roles": [
+            {"id": role.pk, "name": role.name}
+            for role in Role.objects.filter(archived_at=None).order_by("-rank", "name")
+            if delegation.problem(role, area.scope, ()) is None
+        ],
         "users": [
-            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username} for u in users
+            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
+            for u in users
+            if reach.includes(u.pk, area.scope)
         ],
         "overwrites": [
             {
@@ -228,6 +237,7 @@ def role_overview(actor):
     from .models import Assignment
 
     delegation = access.Delegation(actor)
+    reach = access.Reach(delegation)
     college = access.college_scope()
     now = timezone.now()
     roles = list(Role.objects.filter(archived_at=None).order_by("-rank", "name", "pk"))
@@ -277,7 +287,12 @@ def role_overview(actor):
             }
         ),
         "users": [
-            {"id": u.pk, "name": u.get_full_name() or u.username, "username": u.username}
+            {
+                "id": u.pk,
+                "name": u.get_full_name() or u.username,
+                "username": u.username,
+                "can_assign": can_assign and reach.includes(u.pk),
+            }
             for u in management.filter(is_active=True).order_by("first_name", "last_name", "username")
         ],
         "assignments": [
@@ -297,6 +312,7 @@ def role_overview(actor):
                 "assigned_by": a.assigned_by.get_full_name() or a.assigned_by.username,
                 "reason": a.reason,
                 "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+                "can_remove": can_assign and reach.includes(a.user_id, a.scope),
             }
             for a in assignments
         ],
@@ -319,6 +335,8 @@ def explain(actor, target, area):
         access.has_global(actor, "roles.manage") or access.has_global(actor, "roles.assign")
     ):
         raise PermissionDenied("Inspecting someone else's permissions requires a role permission.")
+    if target.pk != actor.pk and access.is_student(target):
+        raise ValidationError("Students have no roles. Choose somebody from staff.")
     from .models import Assignment
 
     result = access.resolve(target, area)

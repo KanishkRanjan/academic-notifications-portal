@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from unittest.mock import patch
 import threading
 import time
@@ -369,6 +370,24 @@ class PostgreSQLConcurrencyTests(TransactionTestCase):
             results = list(pool.map(self.worker, [attempt, attempt]))
         self.assertCountEqual(results, [True, False])
         self.assertEqual(AuthRateLimit.objects.get().count, 1)
+
+    def test_wrong_passwords_have_a_limit_among_right_ones_at_the_same_moment(self):
+        user = User.objects.get(username="publisher")
+        user.set_password("Synthetic-Now#4417")
+        user.save()
+
+        def change(old):
+            client = Client()
+            client.force_login(user)
+            sent = {"current_password": old, "new_password": "password1234"}
+            return client.post("/api/password", sent, content_type="application/json").json()["detail"][0]
+
+        tries = [partial(change, old) for old in ("wrong", "Synthetic-Now#4417") * 16]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            answers = list(pool.map(self.worker, tries))
+        self.assertEqual(sum("incorrect" in answer for answer in answers), 10)
+        self.assertEqual(AuthRateLimit.objects.get().count, 10)
+        self.assertIn("Too many attempts", change("Synthetic-Now#4417"))
 
     def test_simultaneous_guest_events_do_not_lose_increments(self):
         from django.contrib.auth.models import AnonymousUser
