@@ -12,7 +12,7 @@ from django.test.utils import CaptureQueriesContext
 from test_reports import ReportData
 
 from portal import academic, access, management_views, polls, publishing
-from portal.models import Audit, FormVersion, Outbox, Recipient, Reminder
+from portal.models import Audit, DocumentImport, FormVersion, Meeting, Outbox, Recipient, Reminder, Upload
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -123,6 +123,75 @@ class ActivityLogTests(ReportData, TestCase):
         publishing.take_down(self.publisher, post.item, "Wrong date")
         self.assertEqual(self.about(plain)["post.take_down"], "")
         self.assertEqual(self.about(writer)["post.take_down"], "Public title")
+
+    def reasons(self, user):
+        return {row["reason"] for row in self.log(user)}
+
+    def test_a_reason_is_kept_from_those_who_may_not_see_what_it_is_about(self):
+        def write(summary, item=None, **data):
+            words = {"title": "Secret", "body": "Text", "summary": summary, **data}
+            new = {} if item else {"audience": ["college"], "kind": "general"}
+            return publishing.write_revision(self.publisher, {**words, **new}, item)
+
+        post = self.publish("Public title")
+        change = write("Hostel fees rise", post.item)
+        publishing.edit_draft(
+            self.publisher, change, {"title": "New", "body": "Text", "summary": "Fees changed"}
+        )
+        planned = write(
+            "Exam centre moves", self.publish("Exam").item, effective_at=self.now + timedelta(days=2)
+        )
+        publishing.transition(self.publisher, planned, "publish")
+        publishing.delete_draft(self.publisher, write("Principal resigns"))
+        write("Bus stops running")
+        gone = self.publish("Gone")
+        publishing.take_down(self.publisher, gone.item, "It named a student")
+        got = Recipient.objects.get(revision=post, user=self.people["a1"])
+        management_views.exempt(self.owner, got, "Syn A1 is ill")
+        meeting = Meeting.objects.create(
+            title="Talk", starts=self.now, minutes=30, area=post.item.area, organizer=self.owner
+        )
+        for action, target, reason in (
+            ("student.edit", got.user.student.pk, "Syn A1 married"),
+            ("meeting.cancel", meeting.pk, "The guest fell ill"),
+            ("document.discard", self.document().pk, "Wrong rooms"),
+            ("upload.scan_bypassed", self.file(change).pk, "Fees are due today"),
+            ("upload.scan_bypassed", self.file(None).pk, "Taken out again"),
+        ):
+            access.audit(self.owner, action, target, reason)
+        drafts = {"Hostel fees rise", "Fees changed", "Exam centre moves", "Principal resigns"}
+        drafts |= {"Bus stops running", "It named a student", "Fees are due today", "Taken out again"}
+        students = {"Syn A1 is ill", "Syn A1 married"}
+        others = {"The guest fell ill", "Wrong rooms"}
+        plain = self.staff("plain", ["audit.read"])
+        writer = self.staff("writer", ["audit.read", "content.write"])
+        reporter = self.staff("reporter", ["audit.read", "content.reports"])
+        self.assertLessEqual(drafts | students | others, self.reasons(self.owner))
+        self.assertEqual(self.reasons(plain) & (drafts | students | others), set())
+        self.assertEqual(self.reasons(writer) & (drafts | students | others), drafts)
+        # Reports show a planned version and who was excused, but no draft.
+        self.assertEqual(
+            self.reasons(reporter) & (drafts | students | others), {"Exam centre moves", "Syn A1 is ill"}
+        )
+        self.assertEqual(
+            {
+                row["about"]
+                for row in self.log(reporter)
+                if row["reason"] == "" and row["action"] == "revision.edit"
+            },
+            {"Public title"},
+        )
+        # Once the change is published everybody reads its last words, but never the earlier ones.
+        publishing.transition(self.publisher, change, "publish")
+        self.assertEqual(self.reasons(plain) & drafts, {"Fees changed", "Fees are due today"})
+
+    def document(self):
+        return DocumentImport.objects.create(kind="seating", title="Hall plan", author=self.owner)
+
+    def file(self, revision):
+        return Upload.objects.create(
+            owner=self.owner, filename="a.pdf", size=1, scan="clean", revision=revision
+        )
 
     def test_nobody_learns_from_the_log_who_took_part_in_a_poll(self):
         words = polls.clean("Food", ["Good", "Bad"], "anonymous")

@@ -367,7 +367,7 @@ def audit_log(actor, before=None):
             "actor": names.actor(entry),
             "action": entry.action,
             "about": names.about(entry),
-            "reason": entry.reason,
+            "reason": names.reason(entry),
             "details": names.details(entry),
             "at": entry.at.isoformat(),
         }
