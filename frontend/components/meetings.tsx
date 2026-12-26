@@ -38,7 +38,7 @@ import {
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
-import { reread } from "../lib/reread";
+import { reread, wasRead } from "../lib/reread";
 import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
@@ -1452,7 +1452,10 @@ export function Meetings({
       setSaid({ text: status.connection_error, on: null });
   }, []);
   const load = useCallback(() => {
-    void reload().catch((e) => setFailed(errorText(e)));
+    void reload().then(
+      () => wasRead(reload),
+      (e) => setFailed(errorText(e)),
+    );
   }, [reload]);
   useEffect(() => {
     load();

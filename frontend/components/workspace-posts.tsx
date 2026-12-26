@@ -157,8 +157,10 @@ type Choice = {
   overwrite?: boolean;
 };
 
-const gotIt = (count: number, begun: boolean) => {
+const gotIt = (count: number, begun: boolean, seating: boolean) => {
   const who = `${count || "No"} ${count === 1 ? "student" : "students"}`;
+  if (seating)
+    return `${who} got this notice or ${count === 1 ? "has" : "have"} a seat in the plan.`;
   return begun
     ? `${who} already got this post.`
     : `${who} will get this post when it starts.`;
@@ -211,7 +213,7 @@ function PublishDialog({
       <p className="muted">
         {post.title}
         <br />
-        {gotIt(students, begun)}
+        {gotIt(students, begun, !!post.seating_plan)}
       </p>
       <form
         onSubmit={async (event) => {
