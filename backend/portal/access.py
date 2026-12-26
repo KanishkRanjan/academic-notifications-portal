@@ -568,6 +568,18 @@ def class_card_batches(user):
     return {*current[:1], *planned.values_list("batch_id", flat=True)}
 
 
+def class_card_readers(batch_id):
+    """The accounts of the students who read the timetable notices of one batch, by the same rule."""
+    now = timezone.now()
+    day = timezone.localdate(now, ZoneInfo(settings.ACADEMIC_TIME_ZONE))
+    return (
+        Membership.objects.filter(batch=batch_id, cancelled_at=None, status__in=["active", "repeat"])
+        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
+        .filter(Q(starts__lte=now) | Q(batch__period__starts__gt=day))
+        .values("student__user")
+    )
+
+
 def is_staff(user):
     return user.is_authenticated and user.is_active and not is_student(user)
 

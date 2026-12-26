@@ -182,11 +182,14 @@ function AddYear({ changed }: { changed: Changed }) {
 function HolidayWindow({
   holiday,
   mayTell,
+  placed,
   today,
   changed,
   close,
 }: {
   holiday?: Holiday;
+  /** Whether an academic year covers today, so that students are in a batch. */
+  placed: boolean;
   mayTell: boolean;
   today: string;
   changed: Changed;
@@ -277,6 +280,12 @@ function HolidayWindow({
           />
           Tell students with an announcement
         </label>
+      )}
+      {tell && !holiday && !over && !placed && (
+        <p className="muted" role="status">
+          No academic year covers today, so everyone can read the announcement
+          but no student gets it in the inbox.
+        </p>
       )}
     </FormDialog>
   );
@@ -390,6 +399,10 @@ export function CollegeCalendar({
           <HolidayWindow
             holiday={shown.holiday}
             mayTell={data.can_announce}
+            placed={data.periods.some(
+              ({ starts, ends }) =>
+                starts <= data.calendar_date && data.calendar_date <= ends,
+            )}
             today={data.calendar_date}
             changed={changed}
             close={close}

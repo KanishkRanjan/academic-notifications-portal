@@ -2216,22 +2216,47 @@ def class_row(session):
 
 
 def my_sessions(user, week=None, batch=None):
-    """A student's classes in one week: as they are placed now, or in the `batch` they are planned into."""
-    placements = Membership.objects.filter(
-        student__user=user, cancelled_at=None, status__in=["active", "repeat"]
-    ).filter(Q(ends__isnull=True) | Q(ends__gt=timezone.now()))
-    membership = placements.filter(starts__lte=timezone.now()).order_by("-starts").first()
-    if batch and (membership is None or membership.batch_id != batch):
-        membership = placements.filter(batch=batch).order_by("starts").first()
-    if membership is None:
+    """A student's classes in one week, each day in the batch they are in on that day, or those of the
+    `batch` they are planned into. Days gone by show the batch they are in now."""
+    now = timezone.now()
+    placements = list(
+        Membership.objects.filter(student__user=user, cancelled_at=None, status__in=["active", "repeat"])
+        .filter(Q(ends__isnull=True) | Q(ends__gt=now))
+        .order_by("starts", "pk")
+    )
+    current = next((m for m in reversed(placements) if m.starts <= now), None)
+    if batch and (current is None or current.batch_id != batch):
+        current = next((m for m in placements if m.batch_id == batch), None)
+        placements = [current]
+    if current is None:
         return {"week_start": None, "sessions": [], "covered": False, "note": None, "holidays": []}
     start = week or monday(today())
-    labs = [membership.lab_group_id] if membership.lab_group_id else []
-    shown = Shown(start, start + datetime.timedelta(days=6), [membership.batch_id])
+    last = start + datetime.timedelta(days=6)
+    begin, end = at(start, "00:00"), at(last + datetime.timedelta(days=1), "00:00")
+    placed = [
+        m
+        for m in placements
+        if m == current
+        or (m.starts > current.starts and m.starts < end and (m.ends is None or m.ends > begin))
+    ]
+    if len(placed) > 1 and current.ends and current.ends <= begin:
+        placed.remove(current)
+    shown = Shown(start, last, [m.batch_id for m in placed])
+    sessions, states = [], []
+    for m in placed:
+        labs = [m.lab_group_id] if m.lab_group_id else []
+        sessions += [
+            s
+            for s in classes(start, 7, [m.batch_id], labs, shown)
+            if (m == current or s.starts >= m.starts)
+            and (len(placed) == 1 or m.ends is None or s.starts < m.ends)
+        ]
+        states.append(week_state(shown, m.batch_id))
+    state = next((s for s in states if s["covered"]), states[0])
     return {
         "week_start": start.isoformat(),
-        "sessions": [class_row(s) for s in classes(start, 7, [membership.batch_id], labs, shown)],
-        **week_state(shown, membership.batch_id),
+        "sessions": [class_row(s) for s in sorted(sessions, key=lambda s: (s.starts, s.ends, s.pk))],
+        **state,
     }
 
 

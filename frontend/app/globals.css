@@ -1465,6 +1465,12 @@ main {
   margin: 16px 0;
   overflow-wrap: anywhere;
 }
+/* Whoever pressed something far down a long page sees it too. */
+.missed-notice {
+  position: sticky;
+  top: 8px;
+  z-index: 6;
+}
 .scan-again {
   margin-top: 12px;
 }
@@ -2361,6 +2367,9 @@ pre {
     position: sticky;
     top: 0;
     z-index: 40;
+  }
+  .main-shell .missed-notice {
+    top: 72px;
   }
   .mobile-menu {
     display: inline-grid;

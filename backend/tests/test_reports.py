@@ -11,7 +11,7 @@ from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from portal import academic, documents, polls, publishing, reports
+from portal import academic, documents, polls, post_requests, publishing, reminders, reports
 from portal.models import (
     AcademicPeriod,
     AdmissionCohort,
@@ -733,6 +733,46 @@ class ClassCardOpenTests(ReportData, TestCase):
             staff.post("/api/my-schedule/open", week, content_type="application/json").status_code, 200
         )
         self.assertEqual(self.client_for().post("/api/my-schedule/open", week).status_code, 403)
+
+
+@override_settings(DEBUG=True)
+class MovedStudentTests(ReportData, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.notice = (
+            Revision.objects.filter(item__kind="timetable", state="published", recipients__isnull=False)
+            .order_by("-published_at", "-pk")
+            .first()
+        )
+        self.reader = self.notice.recipients.filter(batch=self.notice.item.area.scope.batch).first()
+        self.notice.recipients.update(opened_at=None)
+        batch = self.notice.item.area.scope.batch
+        self.other = Batch.objects.filter(period=batch.period).exclude(pk=batch.pk).first()
+
+    def move(self):
+        Membership.objects.filter(student__user=self.reader.user_id, ends=None).update(batch=self.other)
+
+    def row(self):
+        rows = self.read(self.owner, f"reports/posts/{self.notice.item_id}")["recipients"]
+        return next(r for r in rows if r["id"] == self.reader.pk)
+
+    def test_nobody_is_reminded_of_the_timetable_of_a_batch_they_left(self):
+        waiting = reminders.waiting(
+            self.notice, timezone.now(), post_requests.Asks([self.notice], timezone.now())
+        )
+        self.assertIn(self.reader, waiting.all())
+        self.move()
+        self.assertNotIn(self.reader, waiting.all())
+        self.assertEqual(self.row()["blocked"], "Is no longer in this batch")
+
+    def test_a_student_is_named_by_the_batch_they_are_in(self):
+        self.move()
+        student = self.reader.user_id
+        found = self.read(self.owner, "reports/students")
+        self.assertEqual(next(r for r in found if r["user_id"] == student)["batch_id"], self.other.pk)
+        self.assertEqual(
+            self.read(self.owner, f"reports/students/{student}")["batch"], reports.batch_label(self.other)
+        )
 
 
 @override_settings(DEBUG=True)

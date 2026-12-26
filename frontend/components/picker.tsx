@@ -92,7 +92,9 @@ export function Picker({
   const aligned = nodes.some((node) => node.children?.length);
 
   function matches(node: PickerNode): boolean {
-    return (node.summary ?? node.label).toLowerCase().includes(search);
+    return [node.label, node.summary].some((name) =>
+      name?.toLowerCase().includes(search),
+    );
   }
 
   function render(

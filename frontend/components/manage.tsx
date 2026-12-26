@@ -21,7 +21,8 @@ import {
 } from "../lib/api";
 
 import { dateTimeInput, typedMoment, wholeMoment } from "../lib/documents";
-import { useConnection } from "../lib/saved";
+import { onReturn, useConnection } from "../lib/saved";
+import { useMissed } from "../lib/reread";
 import { useUnsaved } from "../lib/unsaved";
 import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
@@ -410,6 +411,16 @@ export function Workspace({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  // Once the rest of the page could be read again, or the connection is back, this is read too.
+  const missed = !!useMissed();
+  useEffect(() => {
+    if (loadError) return onReturn(() => void refresh());
+  }, [loadError, refresh]);
+  const behind = useRef(false);
+  useEffect(() => {
+    if (behind.current && !missed && loadError) void refresh();
+    behind.current = missed;
+  }, [missed, loadError, refresh]);
   if (opened && !open && !editorKey && loadError)
     // What was read before may be older than what was saved, so nothing can be done with it.
     return (
@@ -1009,7 +1020,7 @@ export function Workspace({
               )}
               {category === "forms" && (
                 <div className="workspace-list">
-                  {!forms.length && (
+                  {!forms.length && workspaceReady && (
                     <p className="empty">
                       No{" "}
                       {publication === "published"

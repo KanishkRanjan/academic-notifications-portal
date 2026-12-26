@@ -51,6 +51,7 @@ import {
 import { Dialog, LoadError, SectionTabs, FileField } from "./interaction";
 import { Picker, type PickerNode } from "./picker";
 import { moment } from "../lib/reports";
+import { asking, draftOf, keepDraft } from "../lib/saved";
 
 const listSchema = z.array(timetableSummarySchema);
 const tabs = [
@@ -1602,7 +1603,13 @@ function Publish({
     `documents/${doc.id}/plan`,
     timetablePlanSchema,
   );
-  const [note, setNote] = useState(doc.context.note);
+  const person = asking() || 0;
+  const draft = `timetable-note:${doc.id}`;
+  // A note whose own save failed waits on this device.
+  const [note, setNote] = useState(() => {
+    const words = person ? draftOf(draft, person, "")?.note : null;
+    return typeof words === "string" ? words : doc.context.note;
+  });
   const [problem, setProblem] = useState("");
   const kept = useRef(doc.context.note);
   /** Save the note. Tells whether the rest of the timetable is still what was on screen. */
@@ -1611,6 +1618,7 @@ function Publish({
     kept.current = note.trim();
     try {
       const next = await run("details", { note }, quietly);
+      keepDraft(draft, person, null);
       const same = reviewed(next) === reviewed(doc);
       if (!same) {
         setProblem(
@@ -1621,6 +1629,7 @@ function Publish({
       return { next, same };
     } catch (err) {
       kept.current = before;
+      if (person) keepDraft(draft, person, { note });
       throw err;
     }
   }

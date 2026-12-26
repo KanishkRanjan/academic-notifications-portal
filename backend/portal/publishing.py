@@ -12,6 +12,7 @@ from django.utils.text import slugify
 from . import audiences, phones, post_requests
 from .access import audit, clean_reason, content_allowed, has_global, lock_portal, require, require_content
 from .models import (
+    AcademicPeriod,
     AnnouncementTopic,
     Approval,
     Audit,
@@ -991,6 +992,16 @@ def send_out(revision, targets):
         batch_size=1000,
     )
     phones.queue(recipients, "publication")
+
+
+def unreached(revision):
+    """Whether a post that shows now went to no inbox because no academic year covers today."""
+    today = audiences.today()
+    return (
+        Revision.objects.filter(pk=revision.pk, state="published", effective_at__lte=timezone.now()).exists()
+        and not revision.recipients.exists()
+        and not AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).exists()
+    )
 
 
 def follow_choices(user):

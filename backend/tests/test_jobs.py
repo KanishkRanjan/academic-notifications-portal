@@ -2,6 +2,7 @@
 
 import os
 import signal
+from itertools import chain, repeat
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from django.test.utils import CaptureQueriesContext
 
 from portal import google_calendar, onboarding
 from portal.management.commands import run_jobs
-from portal.models import AccountMail, Batch, CalendarEvent, LabGroup, Outbox
+from portal.models import AccountMail, Batch, CalendarEvent, DeliveryAttempt, LabGroup, Outbox
 
 from test_reports import ReportData
 
@@ -169,6 +170,7 @@ class NextJobTests(ReportData, TestCase):
         recipient = self.publish().recipients.first()
         for waiting in (3, 3000):
             with self.subTest(waiting):
+                DeliveryAttempt.objects.all().delete()
                 Outbox.objects.all().delete()
                 for status, count in (("sent", 6000), ("queued", waiting)):
                     Outbox.objects.bulk_create(
@@ -178,7 +180,7 @@ class NextJobTests(ReportData, TestCase):
                 plan = self.plans(
                     "portal_outbox",
                     lambda: call_command(
-                        "deliver_notifications", go_on=iter([True, False]).__next__, verbosity=0
+                        "deliver_notifications", go_on=chain([True], repeat(False)).__next__, verbosity=0
                     ),
                 )
                 self.assertIn("next_delivery", plan)

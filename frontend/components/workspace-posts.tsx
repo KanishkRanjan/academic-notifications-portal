@@ -1,4 +1,5 @@
 "use client";
+import { z } from "zod";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Check, Send } from "lucide-react";
 import {
@@ -539,12 +540,17 @@ export function OpenedPost({
     window.scrollTo(0, 0);
   }
   async function publish(choice: Choice) {
-    await api(`revisions/${post.revision_id}/publish`, okSchema, {
-      ...choice,
-      version: post.version,
-    });
+    const { unreached } = await api(
+      `revisions/${post.revision_id}/publish`,
+      okSchema.extend({ unreached: z.boolean() }),
+      { ...choice, version: post.version },
+    );
     await done(
-      choice.tell ? "Published." : "Corrected. Students were not told.",
+      unreached
+        ? "Published. No student gets it in the inbox, because no academic year covers today."
+        : choice.tell
+          ? "Published."
+          : "Corrected. Students were not told.",
       `${workspacePath(post.kind as Kind, "published")}?version=${post.revision_id}`,
     );
   }

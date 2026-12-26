@@ -72,7 +72,15 @@ class ReminderTests(ReportData, TestCase):
                 post_requests.stamp(self.people["a1"], post, "confirm")
                 ContentItem.objects.filter(pk=withdrawn.item_id).update(withdrawn=True)
                 draft = publishing.write_revision(
-                    self.publisher, {"title": "Fixed", "body": "New."}, fixed.item
+                    self.publisher,
+                    {
+                        "title": "Fixed",
+                        "body": "New.",
+                        "summary": "New.",
+                        "acknowledgement": True,
+                        "deadline": fixed.deadline,
+                    },
+                    fixed.item,
                 )
                 publishing.transition(self.publisher, draft, "publish", tell=False)
             return lock()
@@ -335,9 +343,10 @@ class ReminderRaceTests(TransactionTestCase):
             fields = {"audience": ["college"], "kind": "general", "title": title, "body": "Text."}
             fields |= {"acknowledgement": True, "deadline": now + timedelta(hours=20)}
             post = publishing.write_revision(
-                publisher, {**fields, "summary": "", "effective_at": now - timedelta(days=3)}
+                publisher, {**fields, "summary": "Text.", "effective_at": now - timedelta(days=3)}
             )
             publishing.transition(publisher, post, "publish")
+            Revision.objects.filter(pk=post.pk).update(published_at=now - timedelta(days=3))
         look, looked, saved = reminders._due, [], []
 
         def save():

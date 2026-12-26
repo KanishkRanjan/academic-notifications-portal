@@ -560,6 +560,15 @@ def _recipient_rows(viewer, revision, state, action="reports"):
         .filter(student__user__in=[r.user_id for r in recipients])
         .values_list("student__user", flat=True)
     )
+    readers = (
+        set(
+            access.class_card_readers(revision.item.area.scope.batch_id).values_list(
+                "student__user", flat=True
+            )
+        )
+        if revision.item.kind == "timetable"
+        else here
+    )
     may_remind = viewer.scope(revision, "publish")
     rows = []
     for r in recipients:
@@ -572,6 +581,8 @@ def _recipient_rows(viewer, revision, state, action="reports"):
                 blocked = "The account is not active"
             elif r.user_id not in here:
                 blocked = "Is not studying at the moment"
+            elif r.user_id not in readers:
+                blocked = "Is no longer in this batch"
             elif r.pk not in by_inbox and not (r.user_id in by_email and r.user.email):
                 blocked = "Has turned off these notices"
             elif r.pk in last and local_day(last[r.pk]) == local_day(now):
@@ -733,6 +744,13 @@ def _student_rows(rows):
     batches = dict(
         rows.order_by("user", "-revision__published_at", "-pk").distinct("user").values_list("user", "batch")
     )
+    # A notice about next year's timetable names the batch they are planned into, not the one they are in.
+    batches |= dict(
+        studying(timezone.now())
+        .filter(student__user__in=list(totals))
+        .order_by("starts", "pk")
+        .values_list("student__user", "batch")
+    )
     named = {
         b.pk: batch_label(b)
         for b in Batch.objects.filter(pk__in={b for b in batches.values() if b}).select_related(
@@ -803,10 +821,11 @@ def student(viewer, user_id):
     )
     user = User.objects.select_related("student").get(pk=user_id)
     newest = max(rows, key=lambda r: (by_revision[r.revision_id].published_at, r.pk), default=None)
+    now_in = _people([user], viewer.now, viewer.now)[0]
     return {
         **person(user),
-        # Someone who sees only this student's forms or polls has no post to read the batch from.
-        "batch": batch_label(newest.batch) if newest else _people([user], viewer.now, viewer.now)[0]["batch"],
+        # Someone who is in no batch now is named by the one of their newest post.
+        "batch": batch_label(newest.batch) if newest and now_in["batch_id"] is None else now_in["batch"],
         "last_login": user.last_login.isoformat() if user.last_login else None,
         "posts": found,
         "forms": forms_due,

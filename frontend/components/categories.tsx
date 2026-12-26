@@ -11,6 +11,7 @@ import {
 import { plural } from "../lib/reports";
 import { reread } from "../lib/reread";
 import { Dialog, FormDialog } from "./interaction";
+import { MissedNotice } from "./missed-notice";
 
 type Topic = { id: string; label: string; usage: TopicUsage };
 type Counted = Topic & { posts: number };
@@ -180,6 +181,7 @@ export function Categories({
         <X size={20} aria-hidden="true" />
       </button>
       <h2 id="categories-heading">Categories</h2>
+      <MissedNotice />
       {failed ? (
         <p className="error" role="alert">
           {failed}

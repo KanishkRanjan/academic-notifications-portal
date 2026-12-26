@@ -62,23 +62,33 @@ const statusBadge: Partial<Record<Outcome, string>> = {
 type MoveKind = "batch" | "lab" | "year" | "join" | Exclude<Outcome, "active">;
 
 /**
+ * What is moved: a student of this year, a place planned for next year, somebody planned to leave before
+ * it, or somebody whom next year's plan does not have yet.
+ */
+type MoveMode = "now" | "plan" | "leaving" | "missing";
+
+/**
  * The changes open to these students, each with the years it can lead to. When a plan for next
  * year is changed, the students and batches are next year's.
  */
 function moveChoices(
   students: BatchStudent[],
   batches: BatchDirectory["batches"],
-  planned: boolean,
+  mode: MoveMode,
 ) {
   const years = [...new Set(batches.map((item) => item.year))].sort(
     (a, b) => a - b,
   );
-  const away = students.some(
-    (student) =>
-      student.status &&
-      student.status !== "active" &&
-      student.status !== "repeat",
-  );
+  // They study until next year begins. Then they need a new year, or repeat one.
+  const joining = mode === "leaving" || mode === "missing";
+  const away =
+    mode !== "leaving" &&
+    students.some(
+      (student) =>
+        student.status &&
+        student.status !== "active" &&
+        student.status !== "repeat",
+    );
   const places = new Set(students.map((student) => student.batch_id));
   const home =
     places.size === 1 && !away
@@ -102,7 +112,10 @@ function moveChoices(
       years,
     });
   else {
-    if (batches.some((item) => item.year === year && item.id !== home?.id))
+    if (
+      !(one && joining) &&
+      batches.some((item) => item.year === year && item.id !== home?.id)
+    )
       kinds.push({ value: "batch", label: "Change batch", years: [year] });
     if (
       home?.labs.some((lab) =>
@@ -114,7 +127,7 @@ function moveChoices(
       kinds.push({ value: "year", label: "Change year", years: others });
     // Someone planned into Year 3 is in Year 2 now, so that is the latest year to repeat.
     const repeats = years.filter((item) =>
-      planned ? item < year : item <= year,
+      mode === "plan" ? item < year : item <= year,
     );
     if (one && repeats.length && students[0].status !== "repeat")
       kinds.push({ value: "repeat", label: "Repeat a year", years: repeats });
@@ -133,6 +146,16 @@ function moveChoices(
     );
   return { kinds, home, year };
 }
+
+const PLANNED: Partial<Record<Outcome, string>> = {
+  graduate: "graduation",
+  withdraw: "withdrawal",
+  leave: "leave",
+  defer: "deferral",
+};
+/** What is planned for a student: another place, or what happens instead of one. */
+const plannedText = (planned: { label: string; status: Outcome }) =>
+  PLANNED[planned.status] ?? planned.label;
 
 const exits: { value: Exclude<Outcome, "active" | "repeat">; label: string }[] =
   [
@@ -254,7 +277,9 @@ function BatchStudents({
   // Next year's batches show the students planned into them; moving one there changes the plan.
   const next =
     !!upcoming &&
-    (!!chosen?.startsWith("next-") ||
+    // Between two years there is only the next one to show.
+    (!directory?.period ||
+      !!chosen?.startsWith("next-") ||
       upcoming.batches.some((item) => String(item.id) === chosen));
   const batches = (next ? upcoming?.batches : directory?.batches) ?? [];
   const [managing, setManaging] = useState(false);
@@ -267,12 +292,20 @@ function BatchStudents({
     : (batches.find((item) => String(item.id) === chosen) ??
       batches.find((item) => item.students > 0) ??
       batches[0]);
-  const unplaced = chosen === "none" && !!directory?.unplaced;
+  // Next year's lists beside its batches.
+  const apart =
+    next && (chosen === "next-leaving" || chosen === "next-missing")
+      ? (chosen.slice(5) as "leaving" | "missing")
+      : null;
+  const unplaced =
+    !!apart || (!next && chosen === "none" && !!directory?.unplaced);
   const term = query.trim();
   const source = term
     ? `q=${encodeURIComponent(term)}`
     : unplaced
-      ? "unplaced=1"
+      ? apart
+        ? `next=${apart}`
+        : "unplaced=1"
       : batch
         ? `batch=${batch.id}`
         : "";
@@ -503,6 +536,25 @@ function BatchStudents({
                 No batch this year ({directory.unplaced})
               </button>
             )}
+            {next &&
+              canMove &&
+              (["missing", "leaving"] as const).map(
+                (group) =>
+                  (upcoming![group] > 0 || apart === group) && (
+                    <button
+                      key={group}
+                      type="button"
+                      className="button"
+                      aria-pressed={apart === group}
+                      onClick={() => open(`next-${group}`)}
+                    >
+                      {group === "missing"
+                        ? "Not in the plan"
+                        : "Leaving before it"}{" "}
+                      ({upcoming![group]})
+                    </button>
+                  ),
+              )}
           </div>
           {!unplaced && (
             <div className="batch-cards" role="group" aria-label="Batch">
@@ -654,7 +706,7 @@ function BatchStudents({
                         </span>
                         {student.planned && (
                           <span className="muted">
-                            Planned: {student.planned.label} from{" "}
+                            Planned: {plannedText(student.planned)} from{" "}
                             {day(student.planned.starts, timeZone)}
                           </span>
                         )}
@@ -694,6 +746,7 @@ function BatchStudents({
           key={batch.id}
           batch={batch}
           canMove={canMove}
+          next={next}
           onClose={(saved) => {
             setManaging(false);
             if (saved) void reread(readDirectory, changed);
@@ -715,7 +768,8 @@ function BatchStudents({
         <MoveDialog
           students={selected}
           batches={batches}
-          planned={next ? upcoming!.name : null}
+          mode={next ? (apart ?? "plan") : "now"}
+          next={next ? upcoming : null}
           timeZone={timeZone}
           onClose={() => setMoving(false)}
           moved={async (text) => {
@@ -743,31 +797,34 @@ function day(value: string, timeZone: string) {
 function MoveDialog({
   students,
   batches,
-  planned,
+  mode,
+  next,
   timeZone,
   onClose,
   moved,
 }: {
   students: BatchStudent[];
   batches: BatchDirectory["batches"];
-  /** The next year's name, when changing what is planned for it. */
-  planned: string | null;
+  mode: MoveMode;
+  /** The next year, when this is about its plan. */
+  next: BatchDirectory["upcoming"];
   timeZone: string;
   onClose: () => void;
   moved: (message: string) => Promise<void>;
 }) {
   const heading = useId();
-  const {
-    kinds,
-    home,
-    year: ownYear,
-  } = moveChoices(students, batches, !!planned);
+  // Whom the plan does not have yet, it gets from its first day. The others have a plan to change.
+  const planned = !!next && mode !== "missing";
+  const { kinds, home, year: ownYear } = moveChoices(students, batches, mode);
   const [kind, setKind] = useState<MoveKind>(kinds[0]?.value ?? "join");
   const [yearChoice, setYearChoice] = useState(0);
   const [batchChoice, setBatchChoice] = useState(0);
   const [labId, setLabId] = useState(0);
-  const [starts, setStarts] = useState("");
+  const [starts, setStarts] = useState(
+    mode === "missing" && next ? `${next.starts}T00:00` : "",
+  );
   const [reason, setReason] = useState("");
+  const [tries, setTries] = useState(0);
   const [check, setCheck] = useState<{ key: string; result: MoveCheck }>();
   const [problem, setProblem] = useState<{ key: string; text: string }>();
   const [confirming, setConfirming] = useState(false);
@@ -839,7 +896,7 @@ function MoveDialog({
     batch: batch?.id ?? null,
     lab: labId || null,
     starts: from,
-    planned: !!planned,
+    planned,
   };
   const ready = !undated && (!studying || (!!batch && (!needsLab || !!labId)));
   const key = JSON.stringify(choice);
@@ -856,7 +913,7 @@ function MoveDialog({
     return () => {
       current = false;
     };
-  }, [key, ready]);
+  }, [key, ready, tries]);
 
   const result = ready && check?.key === key ? check.result : null;
   const text = undated
@@ -905,6 +962,9 @@ function MoveDialog({
       setProblem({ key, text: errorMessage(failure) });
       setConfirming(false);
       setBusy(false);
+      // Somebody may have changed the student meanwhile, so the next try needs a new check.
+      setCheck(undefined);
+      setTries((count) => count + 1);
     }
   }
 
@@ -920,8 +980,10 @@ function MoveDialog({
         <h2 id={heading}>
           {confirming
             ? `Are you sure about ${who}?`
-            : planned
-              ? `Change the ${planned} plan for ${who}`
+            : next
+              ? planned
+                ? `Change the ${next.name} plan for ${who}`
+                : `Add ${who} to the ${next.name} plan`
               : `Move ${who}`}
         </h2>
         {confirming && result ? (
@@ -1040,7 +1102,7 @@ function MoveDialog({
                 </select>
               </label>
             )}
-            {!planned && (
+            {!next && (
               <label className="field">
                 Starts (leave empty for now)
                 <input
@@ -1090,7 +1152,19 @@ function MoveDialog({
         )}
         {text && (
           <p className="field-error" role="alert">
-            {text}
+            {text}{" "}
+            {ready && !result && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setProblem(undefined);
+                  setTries((count) => count + 1);
+                }}
+              >
+                Check again
+              </button>
+            )}
           </p>
         )}
         <div className="dialog-actions">
@@ -1115,7 +1189,9 @@ function MoveDialog({
                   ? "Review change"
                   : planned
                     ? "Change plan"
-                    : `Move ${who}`}
+                    : next
+                      ? "Add to the plan"
+                      : `Move ${who}`}
           </button>
         </div>
       </form>
@@ -1155,7 +1231,7 @@ function Change({
       )}
       {change.planned && (
         <p className="muted small">
-          Still planned after this: {change.planned.label} from{" "}
+          Still planned after this: {plannedText(change.planned)} from{" "}
           {day(change.planned.starts, timeZone)}.
         </p>
       )}
@@ -1311,8 +1387,8 @@ function UndoDialog({
               ? "Nobody moves up, and this year carries on. Next year's batches and subjects stay, so you can start again."
               : "It has not started, so it will be cancelled."
             : move.kind === "year"
-              ? "Everyone goes back to their earlier study year and batch from now, recorded as repeating. The history keeps both moves."
-              : "Students go back to their earlier batch and lab from now. The history keeps both moves."}
+              ? "Everyone goes back to their earlier study year and batch from now, and you can start the new year again. The history keeps both moves."
+              : "Students go back to their earlier batch and lab from now, or to the same batch of this year if theirs is over. The history keeps both moves."}
         </p>
         <label className="field">
           Reason
@@ -1470,10 +1546,13 @@ type LabRow = {
 function ManageBatchDialog({
   batch,
   canMove,
+  next,
   onClose,
   saved,
 }: {
   batch: BatchDirectory["batches"][number];
+  /** A batch of next year: its plan changes in place, so there is no move to undo. */
+  next: boolean;
   /** Giving students a lab group is a move. */
   canMove: boolean;
   /** Says whether the name or size was saved before the rest failed. */
@@ -1576,7 +1655,7 @@ function ManageBatchDialog({
           reviewed: result.reviewed,
         }));
       await saved(
-        `Batch ${name.trim()} saved.${moved ? ` ${people(moved)} changed lab.${removed.length ? "" : " You can undo that in Recent moves."}` : ""}`,
+        `Batch ${name.trim()} saved.${moved ? ` ${people(moved)} changed lab.${removed.length || next ? "" : " You can undo that in Recent moves."}` : ""}`,
       );
     } catch (failure) {
       setCheck(undefined);

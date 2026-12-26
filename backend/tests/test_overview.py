@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from portal import documents, overview, publishing
 from portal.models import (
+    AcademicPeriod,
     Area,
     ClassSession,
     DocumentImport,
@@ -117,6 +118,41 @@ class StudentOverviewTests(OverviewData, TestCase):
             [t["icon"] for t in found["tasks"]],
             ["announcement", "form", "form", "announcement", "announcement"],
         )
+
+    def test_each_day_shows_the_batch_the_student_is_in_on_that_day(self):
+        today = documents.today()
+        first = documents.monday(today) + timedelta(days=7)
+        for batch, name in ((self.a, "OLD"), (self.b, "NEW")):
+            timetable = self.timetable(batch, first, 14)
+            for day in (0, 4):
+                self.add_class(
+                    timetable, batch, f"{name}{day}", first + timedelta(days=day), "09:00", "10:00"
+                )
+        user, moves = self.people["a1"], at(first + timedelta(days=2), "00:00")
+        placed = Membership.objects.get(student__user=user, ends=None, cancelled_at=None)
+        Membership.objects.filter(pk=placed.pk).update(ends=moves)
+        Membership.objects.create(student=placed.student, batch=self.b, starts=moves)
+
+        def subjects(week):
+            return [s["subject"] for s in documents.my_sessions(user, week)["sessions"]]
+
+        self.assertEqual(subjects(first), ["OLD0", "NEW4"])
+        self.assertEqual(self.student()["classes"]["sessions"][0]["subject"], "OLD0")
+        # Before the move nothing else changes, and after it only the new batch counts.
+        Membership.objects.filter(pk=placed.pk).update(ends=at(first, "00:00"))
+        Membership.objects.filter(student=placed.student, batch=self.b).update(starts=at(first, "00:00"))
+        self.assertEqual(subjects(first), ["NEW0", "NEW4"])
+
+    def test_a_place_in_a_year_that_is_over_is_no_place_once_a_new_year_runs(self):
+        self.assertTrue(self.student()["classes"]["placed"])
+        today = documents.today()
+        old = self.a.period
+        AcademicPeriod.objects.filter(pk=old.pk).update(ends=today - timedelta(days=1))
+        # Nobody has a new batch while the next year is not there, so the old one still counts.
+        AcademicPeriod.objects.exclude(pk=old.pk).filter(starts__lte=today, ends__gte=today).delete()
+        self.assertTrue(self.student()["classes"]["placed"])
+        AcademicPeriod.objects.create(name="Next", starts=today, ends=today + timedelta(days=300))
+        self.assertFalse(self.student()["classes"]["placed"])
 
     def test_a_form_or_poll_a_post_asks_for_is_listed_once(self):
         form, poll = self.make_form(), self.make_poll()

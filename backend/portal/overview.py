@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from . import access, documents, meetings, post_requests, publishing, reminders, reports, timetables
 from .models import (
+    AcademicPeriod,
     DocumentImport,
     FormVersion,
     Meeting,
@@ -150,6 +151,14 @@ def tasks(user, records, now):
     return [{**t, "due": t["due"].isoformat() if t["due"] else None} for t in found]
 
 
+def _placed(user, now, today):
+    """Whether the student is in a batch, one of the current academic year once there is one."""
+    placed = studying(now).filter(student__user=user)
+    if AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).exists():
+        placed = placed.filter(batch__period__starts__lte=today, batch__period__ends__gte=today)
+    return placed.exists()
+
+
 def next_classes(user, now):
     """Today's classes while one is left, or else those of the next day that has any.
 
@@ -159,7 +168,7 @@ def next_classes(user, now):
     covered, off = False, documents.holidays(today, today).get(today)
     found_on = {
         "today": today.isoformat(),
-        "placed": studying(now).filter(student__user=user).exists(),
+        "placed": _placed(user, now, today),
         "holiday": off,
     }
     for week in range(AHEAD // 7 + 1):

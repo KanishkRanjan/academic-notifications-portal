@@ -38,7 +38,7 @@ import {
 } from "../lib/portal-location";
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
-import { reread, wasRead } from "../lib/reread";
+import { reread, useMissed, wasRead } from "../lib/reread";
 import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
@@ -1420,6 +1420,7 @@ export function Meetings({
 }) {
   const { params } = usePortalLocation();
   // What Google answered, kept after it leaves the address so that a reload does not repeat it.
+  const missed = !!useMissed();
   const [returned] = useState(() => params.get("google"));
   const [meetings, setMeetings] = useState<Meeting[] | null>(null);
   const [connection, setConnection] = useState<GoogleStatus | null>(null);
@@ -1528,7 +1529,7 @@ export function Meetings({
     );
   return (
     <>
-      {chosen && meetings && (
+      {chosen && meetings && !missed && (
         <p className="notice">This meeting is no longer available to you.</p>
       )}
       <PageHeading

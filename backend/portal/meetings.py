@@ -924,7 +924,21 @@ def address_changed(user):
 
 
 def came_back(user):
-    """Invite somebody whose account was off to the calls that nobody told Google about meanwhile."""
+    """Tell somebody whose account was off what happened to their meetings meanwhile, and invite them to
+    the calls that nobody told Google about."""
+    for meeting in Meeting.objects.filter(
+        audience=user, notice__isnull=False, starts__gte=not_over_since()
+    ).select_related("notice"):
+        newest = meeting.notice.revisions.filter(state="published").order_by("-number").first()
+        told = Recipient.objects.filter(revision__item=meeting.notice, user=user)
+        # A meeting that they never heard of and that was cancelled is no news.
+        if (
+            newest is None
+            or told.filter(revision=newest).exists()
+            or (meeting.cancelled_at and not told.exists())
+        ):
+            continue
+        publishing.send_out(newest, {user.pk: audiences.batches_of([user.pk]).get(user.pk)})
     for meeting in Meeting.objects.filter(
         audience=user, entry="invited", cancelled_at=None, starts__gte=not_over_since()
     ).exclude(space=""):

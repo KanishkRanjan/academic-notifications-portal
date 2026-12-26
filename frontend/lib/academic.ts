@@ -147,7 +147,15 @@ export const batchDirectorySchema = z.object({
   period: periodSchema.nullable(),
   unplaced: z.number(),
   batches: batchesSchema,
-  upcoming: periodSchema.extend({ batches: batchesSchema }).nullable(),
+  upcoming: periodSchema
+    .extend({
+      batches: batchesSchema,
+      /** Who is planned to graduate or withdraw before next year. */
+      leaving: z.number(),
+      /** Who has no place in next year's plan once the year change is confirmed. */
+      missing: z.number(),
+    })
+    .nullable(),
   year_change: z
     .discriminatedUnion("state", [
       z.object({
@@ -170,7 +178,7 @@ export const batchDirectorySchema = z.object({
 export type BatchDirectory = z.infer<typeof batchDirectorySchema>;
 
 const plannedSchema = z
-  .object({ label: z.string(), starts: z.string() })
+  .object({ label: z.string(), starts: z.string(), status: outcomeSchema })
   .nullable();
 export const batchStudentsSchema = z.object({
   total: z.number(),

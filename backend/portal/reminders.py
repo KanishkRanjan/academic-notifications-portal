@@ -44,10 +44,12 @@ def is_current(revision, now):
 def waiting(revision, now, asks):
     """Current students who can still act on this version and were not reminded today."""
     midnight = now.astimezone(reports.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    current = Recipient.objects.filter(revision=revision, user__is_active=True, user__in=studying(now))
+    if revision.item.kind == "timetable":
+        # Whoever left the batch can no longer open its notice.
+        current = current.filter(user__in=access.class_card_readers(revision.item.area.scope.batch_id))
     return (
-        asks.annotate(
-            Recipient.objects.filter(revision=revision, user__is_active=True, user__in=studying(now))
-        )
+        asks.annotate(current)
         .filter(reports.MISSING)
         .filter(Q(asks=False) | Q(left_open=True))
         .exclude(reminders__at__gte=midnight)
@@ -112,7 +114,7 @@ def remind(actor, revision_id, recipient_ids, note):
     if not reached:
         raise ValidationError(
             "Nobody was reminded. They are done or excused, were already reminded today, turned off these "
-            "notices or are not studying at the moment."
+            "notices, left the batch or are not studying at the moment."
         )
     access.audit(actor, "post.remind", revision.pk, note.strip(), {"students": len(reached)})
     return {"reminded": len(reached), "left_out": len(wanted) - len(reached)}
@@ -188,7 +190,12 @@ def queue_automatic():
             continue
         try:
             with transaction.atomic():
-                due = any(rows for *_, rows in _due(revision, now, post_requests.Asks([revision], now)))
+                # Read again: this post may have been corrected since the round began.
+                due = any(
+                    rows
+                    for newest in reports.current_versions(now, item=revision.item_id)
+                    for *_, rows in _due(newest, now, post_requests.Asks([newest], now))
+                )
             total += _send_due(revision.item_id) if due else 0
         except Exception as error:
             # Only the kind: the text of an error can hold an address or a name.

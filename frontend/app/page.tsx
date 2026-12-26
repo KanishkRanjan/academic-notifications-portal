@@ -115,8 +115,9 @@ import {
   updatePortalParams,
   usePortalLocation,
 } from "../lib/portal-location";
-import { readMissed, reread, useMissed, wasRead } from "../lib/reread";
+import { readMissed, reread, wasRead } from "../lib/reread";
 import { plural } from "../lib/reports";
+import { MissedNotice } from "../components/missed-notice";
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -254,7 +255,6 @@ export default function Portal() {
   // Only the newest reading counts. A late one could show what the person before had.
   const asked = useRef(0);
   const readFor = useRef<number>(undefined);
-  const readAgain = useMissed();
   const refresh = useCallback(async () => {
     const turn = ++asked.current;
     const late = () => turn !== asked.current;
@@ -1044,19 +1044,7 @@ export default function Portal() {
               </button>
             </div>
           )}
-          {readAgain && (
-            <p className="notice" role="alert">
-              That worked, but the newest records could not be loaded, so this
-              page may show old ones.{" "}
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => void readAgain()}
-              >
-                Try again
-              </button>
-            </p>
-          )}
+          <MissedNotice />
           {loading || (postId && reading?.key !== readingKey) ? (
             <div className="loading">
               <span className="spinner" />

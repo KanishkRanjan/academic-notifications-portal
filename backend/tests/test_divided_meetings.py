@@ -416,3 +416,30 @@ class DividedMeetingTests(TestCase):
             made = self.create(mode="link", join_uri=link, entry="invited")
         meeting = Meeting.objects.get(pk=made["id"])
         self.assertEqual((meeting.audience.count(), meeting.group, meeting.entry), (24, None, "open"))
+
+    def test_somebody_whose_account_was_off_hears_what_happened_meanwhile(self):
+        self.batch("Alpha", 2)
+        self.create()
+        meeting = Meeting.objects.latest("pk")
+        user = meeting.audience.first()
+        student = user.student.pk
+
+        def active(value):
+            self.send("academic/student-status", {"student": student, "active": value, "reason": "Synthetic"})
+
+        def news():
+            return list(
+                Recipient.objects.filter(revision__item=meeting.notice, user=user)
+                .order_by("pk")
+                .values_list("revision__number", flat=True)
+            )
+
+        self.assertEqual(news(), [1])
+        active(False)
+        self.send(f"meetings/{meeting.pk}/cancel", {"reason": "Synthetic"})
+        self.assertEqual(news(), [1])
+        active(True)
+        self.assertEqual(news(), [1, 2])
+        active(False)
+        active(True)
+        self.assertEqual(news(), [1, 2])

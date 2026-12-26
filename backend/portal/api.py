@@ -1045,7 +1045,7 @@ def handle(request, route):
             return Response({"id": str(upload.pk), "scan": upload.scan})
         else:
             raise ValidationError("Unknown revision action.")
-        return Response({"ok": True})
+        return Response({"ok": True, "unreached": action == "publish" and publishing.unreached(rev)})
     if route == "my-schedule/open" and method == "POST":
         reports.open_class_card(request.user, data.get("week"))
         return Response({"ok": True})

@@ -10,8 +10,9 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from portal import files, publishing, reminders
+from portal import documents, files, publishing, reminders
 from portal.models import (
+    AcademicPeriod,
     Audit,
     ContentItem,
     DocumentImport,
@@ -864,3 +865,29 @@ class CorrectionTests(ReportData, TestCase):
         notices = [n["revision_id"] for n in self.read(None, "public/announcements")]
         self.assertIn(post.pk, notices)
         self.send(None, f"public/revisions/{post.pk}/view")
+
+
+@override_settings(DEBUG=True)
+class BetweenYearsTests(ReportData, TestCase):
+    send = CorrectionTests.send
+
+    def test_publishing_says_when_no_inbox_gets_the_post(self):
+        def publish():
+            draft = publishing.write_revision(
+                self.owner,
+                {
+                    "audience": ["college"],
+                    "kind": "general",
+                    "title": "Note",
+                    "summary": "S",
+                    "body": "Text.",
+                },
+            )
+            return self.send(self.owner, f"revisions/{draft.pk}/publish")["unreached"]
+
+        self.assertFalse(publish())
+        today = documents.today()
+        AcademicPeriod.objects.filter(starts__lte=today, ends__gte=today).update(
+            ends=today - timedelta(days=1)
+        )
+        self.assertTrue(publish())
