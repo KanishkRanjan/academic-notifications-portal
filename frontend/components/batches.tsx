@@ -681,9 +681,13 @@ function BatchStudents({
                 </li>
               )}
               {students.map((student) => {
-                const badge = student.active
-                  ? student.status && statusBadge[student.status]
-                  : "Deactivated";
+                const badge = !student.active
+                  ? "Deactivated"
+                  : apart === "leaving"
+                    ? student.status === "graduate"
+                      ? "Will graduate"
+                      : "Will withdraw"
+                    : student.status && statusBadge[student.status];
                 return (
                   <li key={student.id}>
                     <label>
