@@ -218,6 +218,79 @@ class SeatingReadingTests(SimpleTestCase):
         self.assertNotIn("no_borders", codes(result))
         self.assertEqual(seats_of(result)["E25B070001"][2], "Middle · Bench 1")
 
+    def test_colour_without_borders_does_not_show_where_a_seat_ends(self):
+        lines = [["Room 901"], ["Bench", "Left", "Middle", "Right"], ["1", *self.rolls(1, 1), "", ""]]
+        book = self.workbook({"A": lines}, False)
+        for cell in (c for row in book["A"]["A3:D3"] for c in row):
+            cell.fill = PatternFill("solid", fgColor="FFFFF2CC")
+        self.assertIn("no_borders", codes(self.read_book(book), "blocking"))
+
+    def test_pdf_borders_count_however_they_are_drawn(self):
+        """As a line, as a thin filled rectangle or as the outline of a box."""
+        one, two, three = (roll.split("\n")[1] for roll in self.rolls(1, 3))
+        seats = [
+            ["Room 901"],
+            ["Bench", "Left", "Middle", "Right"],
+            ["1", one, "", ""],
+            ["2", "", two, three],
+        ]
+        week = [["Day", "Batch", "09:00-10:00", "10:00-11:00"], ["Mon", "Gauss", "ALG Lec (101)", ""]]
+
+        def read(rows, how, parse):
+            out = io.BytesIO()
+            pdf = canvas.Canvas(out)
+            for r, k in ((r, k) for r in range(len(rows)) for k in range(4)):
+                x, y = 40 + 100 * k, 700 - 30 * r
+                if how == "colour" and r > 1:
+                    pdf.setFillColorRGB(1, 0.9, 0.6)
+                    pdf.rect(x, y, 100, 30, stroke=0, fill=1)
+                    pdf.setFillColorRGB(0, 0, 0)
+                if how == "box" or (how == "colour" and r < 2):
+                    pdf.rect(x, y, 100, 30)
+                for x1, y1, w, h in ((x, y, 100, 0), (x, y + 30, 100, 0), (x, y, 0, 30), (x + 100, y, 0, 30)):
+                    if how == "line":
+                        pdf.line(x1, y1, x1 + w, y1 + h)
+                    if how == "thin":
+                        pdf.rect(x1 - 0.25, y1 - 0.25, w + 0.5, h + 0.5, stroke=0, fill=1)
+                pdf.drawString(x + 5, y + 10, "".join(rows[r][k : k + 1]))
+            pdf.save()
+            cells = grids.read(out.getvalue(), "sheet.pdf")
+            result = parse(cells)
+            return result, codes(result) + codes({"issues": grids.doubts(cells, result)})
+
+        for how in ("line", "thin", "box"):
+            with self.subTest(how):
+                result, found = read(seats, how, seating.parse)
+                self.assertEqual(
+                    [s["position"] for s in result["seats"]],
+                    ["Left · Bench 1", "Middle · Bench 2", "Right · Bench 2"],
+                )
+                self.assertEqual(found, [])
+                result, found = read(week, how, timetable.parse)
+                self.assertEqual([(s["start"], s["end"]) for s in result["sessions"]], [("09:00", "10:00")])
+                self.assertEqual(found, [])
+        # With only a colour behind the seats the same page has to be checked.
+        self.assertIn("no_borders", read(seats, "colour", seating.parse)[1])
+
+    def test_the_whole_name_of_a_room_is_read(self):
+        for heading, name, unsure in (
+            ("Room 901", "901", False),
+            ("Room No. LH 101", "LH 101", False),
+            ("Rooms: Seminar Hall", "Seminar Hall", False),
+            ("Room # 4/12", "4/12", False),
+            ("Exam Room Number 9.01 (60 seats)", "9.01", False),
+            ("◄ Room (901 A) ►\n◄ FRONT / BOARD ►", "901 A", False),
+            ("Room No 901, Block B", "901", True),
+            ("Room 901 End semester exam", "901 End semester exam", True),
+            ("Do not leave the room before 10:00", "before 10", True),
+        ):
+            with self.subTest(heading):
+                self.assertEqual(seating.read_room(heading), (name, unsure))
+        for heading in ("ROOM WISE SEATING PLAN", "Room No.", "Classroom 4"):
+            self.assertIsNone(seating.read_room(heading), heading)
+        lines = [["Room 901, Block B"], ["Bench", "Left"], ["1", *self.rolls(1, 1)]]
+        self.assertIn("room_name", codes(self.read_book(self.workbook({"A": lines})), "warning"))
+
     def test_a_heading_or_tab_that_names_no_room_has_to_be_checked(self):
         def plan(heading, first):
             return [[heading, "", ""], ["Bench", "Left", "Right"], ["1", *self.rolls(first, 2)]]
@@ -354,14 +427,37 @@ class TimetableReadingTests(SimpleTestCase):
         self.assertEqual(codes(result, "blocking"), [])
 
     def test_description_of_session_text(self):
-        d = timetable.describe("ADA Lab\n(Lambda:- 503)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        d, _ = timetable.describe("ADA Lab\n(Lambda:- 503)")
         self.assertEqual(
             (d["subject"], d["kind"], d["rooms"], d["named_group"]), ("ADA", "Lab", ["503"], "Lambda")
         )
-        d = timetable.describe("AD Lab (Room no 504 & 503)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        d, _ = timetable.describe("AD Lab (Room no 504 & 503)")
         self.assertEqual((d["rooms"], d["named_group"]), (["504", "503"], None))
-        d = timetable.describe("Entrepreneurship (Room no 502)", timetable.re.compile(timetable.DEFAULT_ROOM))
+        d, _ = timetable.describe("Entrepreneurship (Room no 502)")
         self.assertEqual((d["subject"], d["kind"]), ("Entrepreneurship", "Class"))
+
+    def test_rooms_of_a_class_keep_their_whole_name(self):
+        for text, rooms, named, unsure in (
+            ("(LH 101)", ["LH 101"], None, False),
+            ("(A-101 & B-102)", ["A-101", "B-102"], None, False),
+            ("(Prime = LH 101)", ["LH 101"], "Prime", False),
+            ("(101A & 101B)", ["101A", "101B"], None, False),
+            ("(Room no 101, Prof 2024)", ["101", "2024"], None, True),
+        ):
+            with self.subTest(text):
+                d, doubt = timetable.describe("ALG Lec " + text)
+                self.assertEqual((d["rooms"], d["named_group"], doubt), (rooms, named, unsure))
+
+    def test_a_room_that_starts_with_the_name_of_the_group_has_to_be_checked(self):
+        for batch, found in (("A", ["room_text"]), ("Gauss", [])):
+            rows = [["Day", "Batch", "09:00-10:00", "10:00-11:00"], ["Mon", batch, "ALG Lec (A-101)", ""]]
+            cells = [
+                Cell(1, 10 * k, 10 * k + 10, 5 * r, 5 * r + 5, [text])
+                for r, row in enumerate(rows)
+                for k, text in enumerate(row)
+            ]
+            result = timetable.parse(Grid("pdf", cells, [{}], [""], [], []))
+            self.assertEqual([c for c in codes(result) if c == "room_text"], found)
 
     def test_misaligned_blocks_and_missing_headings_block(self):
         header = [Cell(1, 0, 10, 0, 5, ["Day"]), Cell(1, 10, 20, 0, 5, ["Batch"])]
