@@ -13,7 +13,6 @@ from django.utils import timezone
 
 from portal import academic, access, emails, post_requests, publishing, reminders, reports
 from portal.models import (
-    Assignment,
     ContentItem,
     Membership,
     Outbox,
@@ -72,9 +71,7 @@ class ReminderTests(ReportData, TestCase):
     def test_what_changes_while_the_round_waits_for_its_turn_counts(self):
         post = self.publish(deadline=1)
         withdrawn, fixed = self.publish("Withdrawn", deadline=1), self.publish("Fixed", deadline=1)
-        # The clock of the round is noon, which may be before the roles of this run began.
-        Assignment.objects.update(starts=self.now - timedelta(days=1))
-        lock, waited = access.lock_portal, []
+        lock, waited, clock = access.lock_portal, [], timezone.now
 
         def changed():
             """Others had the portal until now."""
@@ -82,18 +79,20 @@ class ReminderTests(ReportData, TestCase):
                 waited.append(True)
                 post_requests.stamp(self.people["a1"], post, "confirm")
                 ContentItem.objects.filter(pk=withdrawn.item_id).update(withdrawn=True)
-                draft = publishing.write_revision(
-                    self.publisher,
-                    {
-                        "title": "Fixed",
-                        "body": "New.",
-                        "summary": "New.",
-                        "acknowledgement": True,
-                        "deadline": fixed.deadline,
-                    },
-                    fixed.item,
-                )
-                publishing.transition(self.publisher, draft, "publish", tell=False)
+                # The clock of the round stands before these posts and roles were saved.
+                with patch.object(timezone, "now", clock):
+                    draft = publishing.write_revision(
+                        self.publisher,
+                        {
+                            "title": "Fixed",
+                            "body": "New.",
+                            "summary": "New.",
+                            "acknowledgement": True,
+                            "deadline": fixed.deadline,
+                        },
+                        fixed.item,
+                    )
+                    publishing.transition(self.publisher, draft, "publish", tell=False)
             return lock()
 
         with patch.object(access, "lock_portal", changed):
