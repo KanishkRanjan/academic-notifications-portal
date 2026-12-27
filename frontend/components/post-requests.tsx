@@ -412,12 +412,11 @@ export function Checklist({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   // What was saved from here counts, also when the page could not read it back yet.
-  const [sent, setSent] = useState<string[]>([]);
-  const requests = post.requests.map((request) =>
-    sent.includes(`${post.revision_id}:${request.kind}`)
-      ? { ...request, done: true }
-      : request,
-  );
+  const [sent, setSent] = useState<Record<string, string>>({});
+  const requests = post.requests.map((request) => {
+    const at = sent[`${post.revision_id}:${request.kind}`];
+    return at ? { ...request, done: true, at: request.at ?? at } : request;
+  });
   const section = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const inView = useInView(section);
@@ -442,7 +441,8 @@ export function Checklist({
     setMessage("");
     try {
       await api(`revisions/${post.revision_id}/${action}`, okSchema, body);
-      setSent((now) => [...now, `${post.revision_id}:${action}`]);
+      const at = new Date().toISOString();
+      setSent((now) => ({ ...now, [`${post.revision_id}:${action}`]: at }));
       await reread(changed);
       setMessage(saved);
       return true;
@@ -463,10 +463,12 @@ export function Checklist({
   const [first] = requests;
   if (active && requests.length === 1 && first.kind === "confirm") {
     const waiting = !first.done;
+    // Confirmed from here, the result stays where the button was. It must not jump into the page.
+    const inBar = waiting || `${post.revision_id}:confirm` in sent;
     return (
       <>
         <section
-          className={`answer answer-confirm${waiting ? "" : " is-quiet"}${waiting || message ? " answer-bar" : ""}`}
+          className={`answer answer-confirm${waiting ? "" : " is-quiet"}${inBar ? " answer-bar" : ""}`}
           aria-labelledby={heading}
         >
           <div className="answer-heading">
