@@ -100,7 +100,9 @@ export function Due({ at, closes }: { at: string; closes?: boolean }) {
 export function Waiting({
   first,
   rest,
+  compact = false,
 }: {
+  compact?: boolean;
   first: ReactNode;
   rest: ReactNode[];
 }) {
@@ -110,21 +112,23 @@ export function Waiting({
       {first}
       {rest.length > 0 && (
         <div>
-          <div className="first-more">
-            <h2>{more ? "Then these" : restTitle(rest.length)}</h2>
-            {more && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  updatePortalParams({ type: "todo" });
-                  window.scrollTo(0, 0);
-                }}
-              >
-                See all {rest.length + 1}
-              </button>
-            )}
-          </div>
+          {(!compact || more) && (
+            <div className="first-more">
+              <h2>{more ? "Then these" : restTitle(rest.length)}</h2>
+              {more && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    updatePortalParams({ type: "todo" });
+                    window.scrollTo(0, 0);
+                  }}
+                >
+                  See all {rest.length + 1}
+                </button>
+              )}
+            </div>
+          )}
           {rest.slice(0, SHOWN - 1)}
         </div>
       )}
@@ -170,21 +174,41 @@ export function NeedsResponse({
   const shown = look?.(first);
   const about = (post: Post) => look?.(post).name || subjectNames(post);
   const due = (post: Post) =>
-    post.due ? <Due at={post.due} /> : <span>No deadline</span>;
+    post.due && !look ? (
+      <Due at={post.due} />
+    ) : (
+      <span className={look ? "policy-due" : undefined}>
+        {post.due ? (
+          <>
+            {Date.parse(post.due) < Date.now()
+              ? "Was due"
+              : nextStep(post) === "Read and confirm"
+                ? "Confirm by"
+                : "Due"}{" "}
+            <time dateTime={post.due}>{dateLabel(post.due)}</time>
+          </>
+        ) : (
+          "No deadline"
+        )}
+      </span>
+    );
   return (
     <Waiting
+      compact={!!look}
       first={
         <FirstItem
           art={shown?.art ?? <PostArt name={first.icon} />}
           tile={shown?.tile ?? postTile(first.icon)}
-          label={rest.length ? "Respond to this first" : "Needs your response"}
-          title={first.title}
-          detail={
-            look ? first.description || opening(first.body) : excerpt(first)
+          label={
+            !look && rest.length
+              ? "Respond to this first"
+              : "Needs your response"
           }
+          title={first.title}
+          detail={look ? undefined : excerpt(first)}
           facts={
             <>
-              {about(first) && <span>{about(first)}</span>}
+              {!look && about(first) && <span>{about(first)}</span>}
               {due(first)}
             </>
           }

@@ -4,7 +4,7 @@ import { portalPaths } from "../lib/content-navigation";
 import { plural } from "../lib/reports";
 import { Drawing } from "./drawing";
 
-function CategoryArt({ id, mark }: { id: string; mark: string }) {
+export function CategoryArt({ id, mark }: { id: string; mark: string }) {
   return (
     <Drawing viewBox="30 8 178 106">
       {id === "attendance" ? (

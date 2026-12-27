@@ -1,5 +1,6 @@
-import type { MouseEvent } from "react";
-import { ArrowLeft, Search } from "lucide-react";
+import { useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
+import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { dateLabel, type Post, type Session } from "../lib/api";
 import type { ReadingNode } from "../lib/audiences";
 import { portalPaths } from "../lib/content-navigation";
@@ -12,15 +13,29 @@ import { opening } from "../lib/post-text";
 import { Due, NeedsResponse, nextStep } from "./announcements";
 import { PageHeading } from "./interaction";
 import {
+  CategoryArt,
   categoryColours,
   categoryName,
   inCategory,
   NO_CATEGORY,
   PolicyArt,
   policyColours,
-  PolicyTiles,
 } from "./policy-categories";
+import { plural } from "../lib/reports";
 import { filterUpdates } from "./update-filters";
+
+const TOPIC_DESCRIPTIONS = new Map([
+  ["academic-integrity", "Citations, AI tools and group work"],
+  ["attendance", "Classes, labs and approved leave"],
+  ["exams-assessment", "Extensions, resits and missed exams"],
+  ["clubs", "Student events and room bookings"],
+]);
+const TOPIC_ORDER = [...TOPIC_DESCRIPTIONS.keys()];
+const OTHER_POLICIES = "other-policies:";
+const topicOrder = (id: string) => {
+  const position = TOPIC_ORDER.indexOf(id);
+  return position < 0 ? TOPIC_ORDER.length : position;
+};
 
 /** The first thing this reader still has to do on a policy, if anything. */
 function nextRequest(post: Post) {
@@ -36,7 +51,7 @@ function PolicyList({
   openPost: (id: number) => void;
 }) {
   return (
-    <ul className="policy-list">
+    <ul className="policy-list policy-library-list">
       {policies.map((post) => {
         const next = nextRequest(post);
         return (
@@ -64,6 +79,11 @@ function PolicyList({
                 )}
                 {post.description || opening(post.body)}
               </span>
+              <ChevronRight
+                className="policy-row-arrow"
+                size={16}
+                aria-hidden="true"
+              />
             </a>
           </li>
         );
@@ -131,7 +151,6 @@ export function Policies({
   params,
   tree,
   openPost,
-  navigate,
 }: {
   /** Every published post; the page keeps the policies. */
   posts: Post[];
@@ -141,11 +160,12 @@ export function Policies({
   params: URLSearchParams;
   tree: ReadingNode[];
   openPost: (id: number) => void;
-  navigate: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const query = params.get("q") ?? "";
   const chosen = params.get("category");
-  const category = categories.find(({ id }) => id === chosen);
+  const [searching, setSearching] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const searchOpen = searching || !!query;
   // Newest first, after whatever still needs this reader.
   const find = (words: string) =>
     filterUpdates(
@@ -156,48 +176,83 @@ export function Policies({
     ).sort((a, b) => Number(!!nextRequest(b)) - Number(!!nextRequest(a)));
   const policies = find("");
   const results = query.trim() ? find(query) : null;
-  /** The next list may be far shorter, so it starts from the top. */
-  const openList = (event: MouseEvent<HTMLAnchorElement>) => {
-    navigate(event);
-    if (event.defaultPrevented) window.scrollTo(0, 0);
-  };
   const list = (rows: Post[]) => (
     <PolicyList policies={rows} openPost={openPost} />
   );
 
-  const groups = categories.map(({ id, label }) => ({
-    id,
-    label,
-    rows: policies.filter((post) => inCategory(post, id)),
-  }));
+  const groups = [...categories]
+    .sort((a, b) => topicOrder(a.id) - topicOrder(b.id))
+    .map(({ id, label }) => ({
+      id,
+      label,
+      rows: policies.filter((post) => inCategory(post, id)),
+    }));
   const other = policies.filter(
     (post) => !categories.some(({ id }) => inCategory(post, id)),
   );
   if (other.length)
-    groups.push({ id: "", label: "Other policies", rows: other });
+    groups.push({ id: OTHER_POLICIES, label: "Other policies", rows: other });
 
+  const selected = chosen
+    ? groups.find(({ id }) => id === chosen)
+    : (groups.find(({ rows }) => rows.length) ?? groups[0]);
   const colours = categoryColours(categories);
-  // Each category shows its newest few. One that is only slightly longer shows them all.
-  const shown = groups.filter(({ rows }) => rows.length);
-  const first = shown.length > 6 ? 3 : 5;
+  const selectedColour = (selected && colours[selected.id]) || {
+    tile: "#e4e9f2",
+    mark: NO_CATEGORY,
+  };
+  const description = selected && TOPIC_DESCRIPTIONS.get(selected.id);
+
+  function openCategory(event: MouseEvent<HTMLAnchorElement>, focusId: string) {
+    const { href } = event.currentTarget;
+    plainClick(event, () => {
+      flushSync(() => updatePortalLocation(href));
+      if (window.matchMedia("(max-width: 600px)").matches) {
+        document.getElementById(focusId)?.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      }
+    });
+  }
 
   return (
-    <div className="policies">
+    <div
+      className={`policies${chosen && !results ? " policy-topic-open" : ""}`}
+    >
       <PageHeading
         title="Policies"
         actions={
-          <label className="search-box policy-search">
-            <Search size={18} aria-hidden="true" />
-            <input
-              type="search"
+          <>
+            <button
+              type="button"
+              className="icon-button search-toggle"
               aria-label="Search policies"
-              placeholder="Search policies"
-              value={query}
-              onChange={(event) =>
-                updatePortalParams({ q: event.target.value }, true)
-              }
-            />
-          </label>
+              aria-controls="policy-query"
+              aria-expanded={searchOpen}
+              onClick={() => {
+                if (searchOpen) updatePortalParams({ q: null }, true);
+                flushSync(() => setSearching(!searchOpen));
+                if (!searchOpen) search.current?.focus();
+              }}
+            >
+              <Search size={20} aria-hidden="true" />
+            </button>
+            <label
+              className={`search-box policy-search${searchOpen ? " in-use" : ""}`}
+            >
+              <Search size={18} aria-hidden="true" />
+              <input
+                id="policy-query"
+                ref={search}
+                type="search"
+                aria-label="Search policies"
+                placeholder="Search policies"
+                value={query}
+                onChange={(event) =>
+                  updatePortalParams({ q: event.target.value }, true)
+                }
+              />
+            </label>
+          </>
         }
       />
       {results ? (
@@ -216,83 +271,112 @@ export function Policies({
         </section>
       ) : (
         <>
-          <NeedsResponse
-            posts={waiting}
-            look={(post) => ({
-              name: categoryName(post, categories),
-              tile: policyColours(post, categories).tile,
-              art: <PolicyArt post={post} categories={categories} />,
-            })}
-            open={(post) => openPost(post.id)}
-          />
-          <PolicyTiles
-            categories={categories}
-            policies={policies}
-            selected={category?.id}
-            onNavigate={(event) => {
-              const { href } = event.currentTarget;
-              plainClick(event, () => updatePortalLocation(href));
-            }}
-          />
-          {chosen ? (
-            <section aria-labelledby="policy-category">
-              <div className="policy-heading">
-                <h2 id="policy-category">
-                  {category && (
-                    <span
-                      className="policy-mark"
-                      style={{ background: colours[category.id].mark }}
-                    />
-                  )}
-                  {category?.label ?? "Category unavailable"}
-                </h2>
-                <a
-                  className="text-button"
-                  href={portalPaths.policy}
-                  onClick={openList}
-                >
-                  <ArrowLeft size={17} aria-hidden="true" /> Show all policies
-                </a>
-              </div>
-              {category &&
-                (policies.some((post) => inCategory(post, category.id)) ? (
-                  list(policies.filter((post) => inCategory(post, category.id)))
-                ) : (
-                  <p className="muted">No policies in {category.label} yet.</p>
-                ))}
-            </section>
-          ) : policies.length ? (
-            <div className="policy-groups">
-              {shown.map(({ id, label, rows }) => {
-                // Policies without a category have no page of their own, so they all show here.
-                const cut = !!id && rows.length > first + 1;
-                return (
-                  <section key={id} aria-labelledby={`policies-${id}`}>
-                    <div className="policy-heading">
-                      <h2 id={`policies-${id}`}>
-                        <span
-                          className="policy-mark"
-                          style={{
-                            background: colours[id]?.mark ?? NO_CATEGORY,
-                          }}
-                        />
-                        {label}
-                      </h2>
-                    </div>
-                    {list(cut ? rows.slice(0, first) : rows)}
-                    {cut && (
-                      <a
-                        className="text-button policy-more"
-                        href={`${portalPaths.policy}?category=${encodeURIComponent(id)}`}
-                        aria-label={`See all ${rows.length} in ${label}`}
-                        onClick={openList}
-                      >
-                        See all {rows.length}
-                      </a>
-                    )}
-                  </section>
-                );
+          <div className="policy-waiting">
+            <NeedsResponse
+              posts={waiting}
+              look={(post) => ({
+                name: categoryName(post, categories),
+                tile: policyColours(post, categories).tile,
+                art: <PolicyArt post={post} categories={categories} />,
               })}
+              open={(post) => openPost(post.id)}
+            />
+          </div>
+          {groups.length || chosen ? (
+            <div className="policy-browser">
+              <nav
+                className="policy-directory"
+                aria-labelledby="policy-directory-heading"
+              >
+                <h2 id="policy-directory-heading" tabIndex={-1}>
+                  Browse by topic
+                </h2>
+                <ul>
+                  {groups.map(({ id, label, rows }) => {
+                    const mark = colours[id]?.mark ?? NO_CATEGORY;
+                    const summary = TOPIC_DESCRIPTIONS.get(id);
+                    return (
+                      <li key={id}>
+                        <a
+                          href={`${portalPaths.policy}?category=${encodeURIComponent(id)}`}
+                          aria-current={
+                            id === selected?.id ? "true" : undefined
+                          }
+                          onClick={(event) =>
+                            openCategory(event, "policy-category")
+                          }
+                        >
+                          <CategoryArt id={id} mark={mark} />
+                          <span
+                            className="policy-topic-dot"
+                            style={{ background: mark }}
+                          />
+                          <strong>{label}</strong>
+                          <span className="policy-topic-count">
+                            {plural(rows.length, "policy", "policies")}
+                          </span>
+                          <ChevronRight size={16} aria-hidden="true" />
+                          {summary && (
+                            <span className="policy-topic-description">
+                              {summary}
+                            </span>
+                          )}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </nav>
+              <section
+                className="policy-topic"
+                aria-labelledby="policy-category"
+              >
+                <a
+                  className={`text-button policy-topic-back${selected ? "" : " category-unavailable"}`}
+                  href={portalPaths.policy}
+                  onClick={(event) =>
+                    openCategory(event, "policy-directory-heading")
+                  }
+                >
+                  <ArrowLeft size={17} aria-hidden="true" /> All topics
+                </a>
+                <div
+                  className="policy-topic-heading"
+                  style={
+                    {
+                      "--policy-topic-colour": selectedColour.tile,
+                    } as CSSProperties
+                  }
+                >
+                  <div>
+                    <h2 id="policy-category" tabIndex={-1}>
+                      {selected?.label ?? "Category unavailable"}
+                    </h2>
+                    {description && (
+                      <p className="policy-topic-description">{description}</p>
+                    )}
+                  </div>
+                  {selected && (
+                    <>
+                      <CategoryArt
+                        id={selected.id}
+                        mark={selectedColour.mark}
+                      />
+                      <span className="policy-topic-count">
+                        {plural(selected.rows.length, "policy", "policies")}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {selected &&
+                  (selected.rows.length ? (
+                    list(selected.rows)
+                  ) : (
+                    <p className="muted">
+                      No policies in {selected.label} yet.
+                    </p>
+                  ))}
+              </section>
             </div>
           ) : (
             <p className="muted">No policies yet.</p>

@@ -1224,7 +1224,6 @@ export default function Portal() {
                   params={params}
                   tree={readingTree}
                   openPost={(id) => openPost(id)}
-                  navigate={followNavigation}
                 />
               )}
               {view === "inbox" &&

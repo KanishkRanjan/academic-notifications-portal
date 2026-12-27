@@ -2,6 +2,36 @@
 
 Updated 26 December 2026. This is the first direct implementation after disabling the software factory. The code is a persistent local demo, not a completed production implementation of every item in SPECIFICATION.md.
 
+On 27 December 2026, the Policies design review captured the current page in Chrome at 390 and 1440 px as a visitor, student and owner against a freshly migrated, isolated synthetic PostgreSQL demo. Two standalone concepts were checked in Chrome at 320, 390, 640, 860 and 1440 px, including search, topic selection, long titles, many policies, an empty library and a response without a deadline. This was a design review with no application changes.
+
+The follow-up compared three topic directory variants: a topic switcher, expandable topics and a topic overview. The standalone preview was exercised in Chrome at the same five widths with student, visitor and staff examples, many topics, long policy titles and an empty library. Laptop and phone mockups were captured for each variant.
+
+Three further standalone previews combined the owner’s B1 laptop and B3 phone layouts. Chrome exercised topic selection, opening a policy, returning to the list, search and the example states at 320, 390, 640, 860 and 1440 px. The comparisons show the laptop directory, phone directory and opened phone topic.
+
+The full-page preview combines C1 on laptops with C3 and short topic descriptions on phones. Chrome checked the standalone preview at the same five widths, including topic changes, opening and returning from a sample policy, search and horizontal overflow. Captures show the full laptop page and both phone views.
+
+The Policies redesign is implemented. Chrome exercised the production build against synthetic PostgreSQL data as a visitor, student and owner at 320, 390, 640, 860 and 1440 px. Checks covered topic links and return navigation, the phone topic description and header, policy details, pending items with and without deadlines, search and empty results, uncategorized policies and invalid category links. A student confirmation persisted and removed the pending item after reloading. TypeScript, Prettier, the production build and the Django PostgreSQL suite passed. A separate empty PostgreSQL database migrated and seeded successfully and passed Django's system check.
+
+The Inbox design review captured the existing student Inbox in Chrome at 390 and 1440 px against a synthetic PostgreSQL demo. Three standalone concepts were checked at 320, 390, 640, 860 and 1440 px, including long titles, deadlines, an item needing a response without a deadline, opening a preview, clearing unread indicators and empty and busy Inbox states.
+
+Two further Inbox previews removed the drawings and kept all notices closed on arrival. Chrome checked both standalone previews at the same five widths for horizontal overflow, opening a notice and returning, unread counts, marking all as read, and empty and busy lists. The portal Inbox is unchanged.
+
+The next standalone previews pair Phone D with a more spacious laptop list or short descriptions. Both passed the same Chrome interaction and width checks. The laptop design is still under review.
+
+Three further standalone variants of Laptop F passed the same Chrome checks at all five widths. Each 390 px screenshot matched the original Phone D screenshot byte for byte.
+
+The F2 laptop and D phone Inbox are implemented. Chrome verified the production build with a synthetic student and owner at 320, 390, 640, 860 and 1440 px. Opening a notice updated the unread count on return, and marking all as read persisted after reload. TypeScript, the frontend page checks, formatting and the production build passed. A fresh isolated PostgreSQL database migrated, seeded and passed Django's system check.
+
+The owner asked to compare laptop date headings before changing the page again. Chrome checked three standalone date-heading previews at the same five widths. Their 390 px screenshots matched the Phone D preview byte for byte.
+
+The owner selected H2, which is implemented on laptop alongside the F2 rows. Chrome checked the final production build at all five widths using the isolated demo student and owner accounts. The student checks covered desktop date dividers, phone date headings, clock times, overflow, opening and returning from a notice, and marking all as read with a reload. Formatting, TypeScript, frontend page checks and the production build passed. The earlier PostgreSQL suite for the Inbox redesign completed with 874 tests run and two skipped.
+
+The extra line beneath each laptop date group was removed. Chrome checked at all five widths that dividers still appear between notices within each group, the laptop date-heading lines remain, and phone separators are unchanged. The production build and formatting check passed.
+
+The owner liked the laptop date headings and asked to see them on a phone. Chrome checked the standalone D2 phone preview at 320, 390, 430 and 600 px for headings, overflow, opening and returning, read counts, and busy and empty states.
+
+Phone D2 replaced the shaded headings. Chrome checked the production build as a student and owner at 320, 390, 640, 860 and 1440 px. It verified the dates, dividers, row separators, and opening and returning from a notice. In the first run, Mark all as read returned HTTP 200 but the button stayed visible after clicking immediately on return. After reloading the list before clicking, the button cleared and read status persisted after another reload. The production build and formatting check passed.
+
 ## Implemented locally
 
 | Area | Current behavior |
