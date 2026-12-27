@@ -6,8 +6,6 @@ import { plainClick } from "../lib/portal-location";
 import { useConnection } from "../lib/saved";
 import { dayName, excerpt } from "./announcements";
 import { PageHeading, usePage } from "./interaction";
-import { MEETING_TILE } from "./meetings";
-import { PostArt, postTile } from "./post-art";
 import { PageDrawing } from "./signed-out";
 import { subjectNames } from "./subject-updates";
 
@@ -27,19 +25,19 @@ export function InboxPage({
   const unread = posts.filter((post) => post.unread);
   const days = new Map<string, Post[]>();
   for (const post of page.rows) {
-    const name = dayName(postedAt(post), "date");
-    const day = ["Today", "Yesterday"].includes(name) ? name : "Earlier";
+    const day = dayName(postedAt(post), "date");
     days.set(day, [...(days.get(day) ?? []), post]);
   }
   return (
-    <>
+    <div className="inbox-page">
       <PageHeading
         title="Your inbox"
+        help={unread.length ? `${unread.length} unread` : undefined}
         actions={
           unread.length > 0 && (
             <button
               type="button"
-              className="text-button mark-read"
+              className="text-button"
               disabled={busy || offline}
               onClick={() => {
                 setBusy(true);
@@ -65,13 +63,19 @@ export function InboxPage({
       <div className="inbox">
         {[...days].map(([day, list]) => (
           <section key={day} aria-label={day}>
-            <h2>{day}</h2>
+            <h2>
+              {day}
+              {(day === "Today" || day === "Yesterday") && (
+                <span className="inbox-date">
+                  {shortDate(postedAt(list[0]))}
+                </span>
+              )}
+            </h2>
             <div>
               {list.map((post) => (
                 <InboxRow
                   key={post.revision_id}
                   post={post}
-                  time={day !== "Earlier"}
                   open={() => open(post)}
                 />
               ))}
@@ -80,86 +84,70 @@ export function InboxPage({
         ))}
       </div>
       {page.more}
-    </>
+    </div>
   );
 }
 
 const postedAt = (post: Post) =>
   post.at ?? post.published_at ?? post.effective_at;
 
-/** "due 25 Dec", "due today, 17:00", "was due 22 Dec", or what is asked without a deadline. */
-function dueWords(due?: string | null) {
-  if (!due) return "needs a response";
-  return `${Date.parse(due) < Date.now() ? "was due" : "due"} ${
+function shortDate(value: string) {
+  return new Date(value).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    timeZone: ZONE,
+  });
+}
+function dueWords(post: Post) {
+  if (!post.todo) return "";
+  const { due } = post;
+  if (!due) return "Needs a response";
+  const next = post.requests.find((r) => !r.done && !r.closed);
+  const label =
+    Date.parse(due) < Date.now()
+      ? "Was due"
+      : next?.kind === "confirm"
+        ? "Confirm by"
+        : "Due";
+  const when =
     collegeDate(due) === collegeToday()
       ? `today, ${clockLabel(due)}`
-      : new Date(due).toLocaleDateString("en-IN", {
-          day: "numeric",
-          month: "short",
-          timeZone: ZONE,
-        })
-  }`;
+      : shortDate(due);
+  return `${label} ${when}`;
 }
-
-function InboxRow({
-  post,
-  time,
-  open,
-}: {
-  post: Post;
-  time: boolean;
-  open: () => void;
-}) {
+function InboxRow({ post, open }: { post: Post; open: () => void }) {
   const at = postedAt(post);
   // A message about a meeting is short: what happened to it.
   const from =
     (post.meeting_id && post.summary) ||
     (post.kind === "subject" && subjectNames(post)) ||
     POST_KINDS[post.kind as keyof typeof POST_KINDS];
-  const due = post.todo ? dueWords(post.due) : "";
+  const due = dueWords(post);
   const text = post.meeting_id ? "" : excerpt(post);
   return (
     <article className={`inbox-row${post.unread ? " unread" : ""}`}>
-      <span
-        className="inbox-art"
-        style={{
-          background: post.meeting_id ? MEETING_TILE : postTile(post.icon),
-        }}
-        aria-hidden="true"
+      <a
+        className="post-title"
+        href={inboxHref(post)}
+        onClick={(event) => plainClick(event, open)}
       >
-        {post.meeting_id ? (
-          <PageDrawing view="meetings" />
-        ) : (
-          <PostArt name={post.icon} />
-        )}
-      </span>
-      <div className="inbox-copy">
-        <a
-          className="post-title"
-          href={inboxHref(post)}
-          onClick={(event) => plainClick(event, open)}
-        >
-          {post.unread && <span className="visually-hidden">Unread: </span>}
-          {post.title}
-        </a>
+        {post.unread && <span className="visually-hidden">Unread: </span>}
+        {post.title}
+      </a>
+      <time dateTime={at}>{clockLabel(at)}</time>
+      <div className="inbox-info">
         <p>
-          {post.reminded_at && "Reminder · "}
-          {from}
-          {text && <span className="inbox-text"> · {text}</span>}
-          {due && (
-            <span className="inbox-due-inline">
-              {" · "}
-              <span>{due}</span>
-            </span>
-          )}
+          <span className="inbox-source">
+            {post.reminded_at && "Reminder · "}
+            {from}
+          </span>
+          {text && <span className="inbox-text">{text}</span>}
         </p>
-        {post.reminder_note && (
-          <p className="inbox-note">Note from staff: {post.reminder_note}</p>
-        )}
+        {due && <span className="inbox-due">{due}</span>}
       </div>
-      <span className="inbox-due">{due}</span>
-      <time dateTime={at}>{time ? clockLabel(at) : dayName(at, "date")}</time>
-      <i aria-hidden="true" />
+      {post.reminder_note && (
+        <p className="inbox-note">Note from staff: {post.reminder_note}</p>
+      )}
     </article>
   );
 }
