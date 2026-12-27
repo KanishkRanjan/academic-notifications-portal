@@ -30,7 +30,7 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 Other patterns:
 
 - **A student's overview:** `/` greets the student, with the date below. A laptop has two columns without boxes: what needs a response and what is new on the left; today, with the next place to be as a coloured block, and what is coming up on the right. A phone has no lists. It shows four things on one screen: the next place to be as a coloured band that reaches both edges, then one line with a small drawing for the next exam, for what needs a response and for the inbox. Each line opens its page. A post that needs a response is not listed again as new.
-- **Categories to browse:** what needs a response first, in the colour and with the drawing of its category, then flat coloured tiles with a drawing, the same size, over plain lists. Choosing one narrows the page and choosing it again shows everything. Six on a phone, then **Show all**. See `/policies`.
+- **Categories to browse:** the Policies page puts pending responses first. On a laptop, illustrated topics sit beside the selected policy list. On a phone, the directory shows short topic descriptions, and each topic opens its own list under an illustrated heading. The signed-out overview uses illustrated tiles that link to those topics.
 - **Forms:** `/forms` is built from the parts of the Announcements page and looks the same: search, filters and sort, what needs a response, then every form under the day it was posted, with buttons for **Pending**, **Submitted** and **Closed**. The owner found **To fill in** naive as a name: a filter is named by the state of its items, in one word. The owner turned down two other layouts, because each page having its own style makes the portal feel like several products. A new list starts from these parts (`Waiting`, `KindButtons`, `DayList`, `ListRow`, `UpdateFilters`), not from a new layout.
 - **Filling in a form:** its own page, built like one post. What it is for and the questions are on the left. How many are answered, the due date and **Send form** stay beside them, or at the bottom of a phone. Up to six choices are buttons, more are a dropdown. Only questions that can be skipped say so (**Optional**), without red stars. Pressing **Send form** too early marks the empty questions and goes to the first. Answers stay on the device until they are sent. After sending, the page shows the answers, and **Change my answers** if the form allows it.
 - **Polls:** `/polls` shows the poll that closes first, then every other open one, then what is over. Each open poll in the list has its own **Vote** button, so that it is clear that all of them can be opened, in any order. A poll opens on its own page, built like the page of one post: the choices, and beside them (at the bottom of a phone) what is chosen and the button. After voting, the results take the place of the choices, and **Next poll** leads on.
@@ -63,6 +63,8 @@ Other patterns:
 6. Check at 320, 390, 640, 860 and 1440 px, as a visitor, a student and staff where the page differs. Look for sideways scrolling, split words, uneven edges and cards that do not line up.
 
 A preference the owner states during that work is added here.
+
+For the Policies redesign, the owner chose C1 on laptops (illustrated topics beside the selected policies) and C3 on phones with short descriptions under the topic names. Opening a topic on a phone shows its drawing and description in a coloured band above the policies.
 
 ## The staff guide
 
