@@ -21,6 +21,9 @@ export function guard(forget: (() => void) | null) {
   return () => void unsaved.delete(forget);
 }
 
+/** Whether nothing is typed that is not saved. */
+export const nothingUnsaved = () => !unsaved.size;
+
 /** Asks, when something is typed but not saved, and forgets nothing yet. */
 export const agreesToLeave = () =>
   !unsaved.size ||

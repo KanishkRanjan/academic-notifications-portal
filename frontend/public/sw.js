@@ -76,6 +76,22 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
+/** An open portal asks which files the newest page has. By the answer they are all on this device. */
+self.addEventListener("message", (event) => {
+  if (!event.data?.newest) return;
+  event.waitUntil(
+    renew()
+      .then(async () => {
+        const page = await (await caches.open(CACHE)).match(PAGE);
+        const names = (await page.text()).match(FILES) ?? [];
+        event.ports[0].postMessage(
+          names.filter((name) => !name.endsWith(".woff2")),
+        );
+      })
+      .catch(() => {}),
+  );
+});
+
 /** The page from the portal, or the kept one when the portal does not answer in time. */
 async function page(event) {
   const cache = await caches.open(CACHE);

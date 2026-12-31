@@ -39,7 +39,7 @@ owns = [
   "frontend/lib/content-navigation.ts",
   "frontend/components/connection.tsx",
   "frontend/components/install.tsx",
-  "frontend/lib/saved.ts",
+  "frontend/lib/saved.ts", "frontend/lib/newest.ts", "frontend/scripts/check-newest.mjs",
   "frontend/public/sw.js",
 ]
 
