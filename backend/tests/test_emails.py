@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from portal import emails, meetings, onboarding, polls, publishing, reminders
+from portal import emails, meetings, onboarding, polls, publishing, reminders, reports
 from portal.models import (
     AccountMail,
     DocumentImport,
@@ -214,7 +214,7 @@ class EmailTests(RequestData, TestCase):
         self.assertEqual(self.body(post), "Synthetic\n\nRead it in Campus:\nLINK")
 
     def test_the_year_is_named_only_when_it_is_another_one(self):
-        now = timezone.now().replace(month=6, day=5, hour=6, minute=0)
+        now = timezone.localtime(timezone=reports.zone()).replace(month=6, day=5, hour=11, minute=30)
         self.assertRegex(emails.when(now), r"^[A-Z][a-z]{2} 5 Jun, 11:30$")
         self.assertRegex(emails.when(now.replace(year=now.year + 1)), rf"^\w+ 5 Jun {now.year + 1}, 11:30$")
 

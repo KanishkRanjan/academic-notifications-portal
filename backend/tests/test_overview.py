@@ -137,7 +137,7 @@ class StudentOverviewTests(OverviewData, TestCase):
             return [s["subject"] for s in documents.my_sessions(user, week)["sessions"]]
 
         self.assertEqual(subjects(first), ["OLD0", "NEW4"])
-        self.assertEqual(self.student()["classes"]["sessions"][0]["subject"], "OLD0")
+        self.assertEqual(self.classes_at(first, "08:00")["sessions"][0]["subject"], "OLD0")
         # Before the move nothing else changes, and after it only the new batch counts.
         Membership.objects.filter(pk=placed.pk).update(ends=at(first, "00:00"))
         Membership.objects.filter(student=placed.student, batch=self.b).update(starts=at(first, "00:00"))

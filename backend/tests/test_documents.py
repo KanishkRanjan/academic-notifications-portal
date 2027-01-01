@@ -606,10 +606,11 @@ class DocumentFlowTests(TestCase):
         self.assertEqual(Outbox.objects.filter(recipient__revision=revision).count(), 3)
         call_command("deliver_notifications", verbosity=0)
         sent = {m.to[0]: m.body for m in mail.outbox}
+        starts = emails.when(documents.at(datetime.date(2027, 1, 20), "09:30"))
         self.assertEqual(
             sent[users[0].email].split("\n\n"),
             [
-                "Room 901, row 1 (doorside), left, bench 1\nWed 20 Jan 2027, 09:30 to 12:30",
+                f"Room 901, row 1 (doorside), left, bench 1\n{starts} to 12:30",
                 f"See your exams:\n{emails.address('/examinations')}",
             ],
         )

@@ -484,20 +484,36 @@ export default function Portal() {
     if (["inbox", "overview"].includes(view) && userId && !postId)
       return readInbox();
   }, [view, userId, postId, loading, readInbox]);
-  // Every page shows how much is unread, so coming back to the portal counts again.
+  // Every page shows how much is unread, so coming back to the portal counts again. After a while
+  // the lists and the post that is open are read again too: a phone keeps the portal open for days.
+  const left = useRef(0);
   useEffect(() => {
-    if (!userId || loading) return;
+    if (loading) return;
     let stop = () => {};
     const back = () => {
       stop();
-      if (document.visibilityState === "visible") stop = readInbox();
+      stop = () => {};
+      if (document.visibilityState !== "visible") left.current = Date.now();
+      else if (Date.now() - left.current > 60_000) {
+        void refresh().catch(() => {});
+        if (postId) void readPost(postId, revisionId, sourceNotice);
+      } else if (userId) stop = readInbox();
     };
     document.addEventListener("visibilitychange", back);
     return () => {
       stop();
       document.removeEventListener("visibilitychange", back);
     };
-  }, [userId, loading, readInbox]);
+  }, [
+    userId,
+    loading,
+    readInbox,
+    refresh,
+    readPost,
+    postId,
+    revisionId,
+    sourceNotice,
+  ]);
   // Staff may have published, replaced or closed one since the portal opened.
   const pollId = view === "polls" ? routeId(params, "poll") : null;
   const answering =
