@@ -1,7 +1,8 @@
 import uuid
 
+from django.conf import settings
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
-from django.contrib.auth.models import User
+from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import PermissionDenied, ValidationError, ObjectDoesNotExist
 from django.db import transaction, IntegrityError
 from django.db.models import Exists, OuterRef, prefetch_related_objects, Q
@@ -44,6 +45,7 @@ from . import (
     reports,
     overview,
     phones,
+    shared,
 )
 from .dates import sensible
 from .models import (
@@ -160,6 +162,57 @@ def revision_data(revision, request, detail=False):
     return revision_rows([revision], request, detail)[0]
 
 
+def shared_rows(posts):
+    """What a visitor reads in the lists about each version, by version."""
+
+    class Everybody:
+        user = AnonymousUser()
+
+    rows = revision_rows(posts.versions.values(), Everybody())
+    return dict(zip(posts.versions, rows))
+
+
+def list_rows(posts, revisions, request, records=None):
+    """Rows for a list. What everybody reads is made once; a recipient's own part is added to it here."""
+    rows = posts.once("rows", shared_rows)
+    revisions = list(revisions)
+    found = [dict(rows[r.pk]) for r in revisions]
+    if not request.user.is_authenticated:
+        return found
+    if records is None:
+        mine = Recipient.objects.filter(user=request.user, revision__in=[r.pk for r in revisions])
+        records = {r.revision_id: r for r in mine}
+    if not records:
+        return found
+    imported = imported_among(records)
+    asks = post_requests.for_reader([r for r in revisions if r.pk in records], records, timezone.now())
+    for revision, row in zip(revisions, found):
+        if record := records.get(revision.pk):
+            row.update(own_part(revision, record, revision.pk in imported, request.user))
+            row["requests"] = asks.get(revision.pk, [])
+    return found
+
+
+def imported_among(records):
+    """Which of these notices come from a seating plan or timetable, and so have a part for each person."""
+    through = DocumentImport.revisions.through.objects
+    return set(through.filter(revision__in=records).values_list("revision_id", flat=True))
+
+
+def own_part(revision, record, imported, user):
+    """What only this recipient reads about a version."""
+    due = post_requests.deadline(revision, record)
+    return {
+        "eligible": True,
+        "excused": bool(record.exempt_reason),
+        "deadline": due.isoformat() if due else None,
+        # The recipient's own seat or classes, never shown to anyone else.
+        "personal": documents.personal_lines(revision, user)
+        if imported and revision.item.kind in {"exam", "timetable"}
+        else [],
+    }
+
+
 def revision_rows(revisions, request, detail=False, editing=False):
     """Response data for many revisions, with a fixed number of queries.
 
@@ -172,15 +225,7 @@ def revision_rows(revisions, request, detail=False, editing=False):
         if request.user.is_authenticated
         else {}
     )
-    imported = (
-        set(
-            DocumentImport.revisions.through.objects.filter(revision__in=records).values_list(
-                "revision_id", flat=True
-            )
-        )
-        if records
-        else set()
-    )
+    imported = imported_among(records) if records else set()
     now, histories = timezone.now(), {}
     asks = post_requests.for_reader(revisions, records, now)
     if detail:
@@ -260,7 +305,6 @@ def correction_row(correction):
 
 def _revision_row(revision, request, record, imported, versions):
     item = revision.item
-    due = post_requests.deadline(revision, record) if record else revision.deadline
     result = {
         "id": item.pk,
         "revision_id": revision.pk,
@@ -284,9 +328,9 @@ def _revision_row(revision, request, record, imported, versions):
         "effective_at": (revision.effective_at or timezone.now()).isoformat(),
         "published_at": revision.published_at.isoformat() if revision.published_at else None,
         "mandatory": revision.mandatory or revision.resolved_rule == "forced",
-        "eligible": bool(record),
-        "excused": bool(record and record.exempt_reason),
-        "deadline": due.isoformat() if due else None,
+        "eligible": False,
+        "excused": False,
+        "deadline": revision.deadline.isoformat() if revision.deadline else None,
         "action_label": revision.action_label,
         "action_url": revision.action_url,
         "reminder_of": revision.reminder_of_id
@@ -295,11 +339,10 @@ def _revision_row(revision, request, record, imported, versions):
         "announcement_notice": revision.announce and item.kind in publishing.NOTICE_KINDS,
         "state": revision.state,
         "meeting_id": item.meeting.pk if item.kind == "meeting" else None,
-        # The recipient's own seat or classes, never shown to anyone else.
-        "personal": documents.personal_lines(revision, request.user)
-        if imported and item.kind in {"exam", "timetable"}
-        else [],
+        "personal": [],
     }
+    if record:
+        result.update(own_part(revision, record, imported, request.user))
     if versions:
         history, now = versions
         current = max(history, key=publishing.place, default=None)
@@ -329,13 +372,16 @@ def _revision_row(revision, request, record, imported, versions):
 def inbox_rows(request):
     """This person's notices, newest first: the latest version of each post that was sent to them."""
     latest = {}
-    records = overview.inbox(request.user, *REVISION_FIELDS)
+    posts = shared.posts()
+    records = overview.inbox(request.user, posts)
     for record in records:
         known = latest.get(record.revision.item_id)
         if not known or publishing.place(known.revision) < publishing.place(record.revision):
             latest[record.revision.item_id] = record
     records = [record for record in records if latest[record.revision.item_id] is record]
-    rows = revision_rows((r.revision for r in records), request)
+    rows = list_rows(
+        posts, (r.revision for r in records), request, {record.revision_id: record for record in records}
+    )
     for row, record in zip(rows, records):
         row["todo"], row["due"] = record.todo, record.due.isoformat() if record.due else None
         row["at"], row["unread"] = record.at.isoformat(), record.unread
@@ -348,7 +394,8 @@ def inbox_rows(request):
         if not record.current and record.revision.item.kind in {"general", "subject", "exam"}
     }
     if behind:
-        for item, revision in publishing.operative_revisions(behind).items():
+        current = posts.current()
+        for item, revision in ((item, current[item]) for item in behind if item in current):
             if not behind[item]["personal"]:
                 for field in ("title", "body", "summary"):
                     behind[item][field] = getattr(revision, field)
@@ -539,7 +586,7 @@ def handle(request, route):
                 ],
                 "integrations": {
                     "email": "local file transport"
-                    if "filebased" in __import__("django.conf", fromlist=["settings"]).settings.EMAIL_BACKEND
+                    if "filebased" in settings.EMAIL_BACKEND
                     else "configured SMTP; delivery unverified",
                     "meet": "configured; Google account verification required"
                     if google_meet.configured()
@@ -592,6 +639,10 @@ def handle(request, route):
             }[route]
             parsed = schema(data=data)
             parsed.is_valid(raise_exception=True)
+            if not route.endswith("request") and not account_recovery.allowed(
+                "reset-link", account_recovery.client_address(request), settings.ACCOUNT_RESET_LINK_LIMIT, 900
+            ):
+                raise ValidationError("Too many attempts. Try again in 15 minutes.")
             if route.endswith("check"):
                 return Response({"valid": account_recovery.valid_link(parsed.validated_data)})
             if route.endswith("request"):
@@ -632,22 +683,20 @@ def handle(request, route):
     if route == "public/announcements" and method == "GET":
         # Only the notices about other posts. The announcements themselves are in public/posts, and
         # every page reads both lists.
-        notices = Revision.objects.filter(
-            item__withdrawn=False,
-            state="published",
-            announce=True,
-            item__kind__in=publishing.NOTICE_KINDS,
-        ).select_related(*REVISION_FIELDS)
-        now = timezone.now()
-        shown = publishing.operative_revisions(
-            current_items().filter(kind__in=publishing.NOTICE_KINDS).exclude(kind__in=publishing.KEEPS_OLD),
-            now,
-        )
-        entries = revision_rows(
+        posts, now = shared.posts(), timezone.now()
+        current = posts.current(now)
+        entries = list_rows(
+            posts,
             (
                 notice
-                for notice in notices
-                if notice.effective_at > now or shown.get(notice.item_id, notice).pk == notice.pk
+                for notice in posts.versions.values()
+                if notice.announce
+                and notice.item.kind in publishing.NOTICE_KINDS
+                and (
+                    notice.effective_at > now
+                    or notice.item.kind in publishing.KEEPS_OLD
+                    or current[notice.item_id].pk == notice.pk
+                )
             ),
             request,
         )
@@ -658,25 +707,14 @@ def handle(request, route):
         return Response(sorted(entries, key=lambda entry: entry["published_at"] or "", reverse=True))
     if route == "public/audiences" and method == "GET":
         # Published posts already name their audience, so filtering by it is public too.
-        return Response(audiences.reading_tree())
+        return Response(shared.reading_tree())
     if route == "public/posts" and method == "GET":
-        results = []
-        query = request.query_params.get("q", "").lower()
-        kind = request.query_params.get("kind", "")
-        area = request.query_params.get("area", "")
-        topics = set(request.query_params.getlist("topic"))
-        for rev in publishing.operative_revisions(current_items().exclude(kind="timetable")).values():
-            if (
-                (not kind or rev.item.kind == kind)
-                and (not area or str(rev.item.area_id) == area)
-                and (
-                    not topics or not topics.isdisjoint(topic.slug for topic in revision_topics(rev, request))
-                )
-                and (not query or query in (rev.title + " " + rev.body).lower())
-            ):
-                results.append(rev)
-        results.sort(key=publishing.posted_at, reverse=True)
-        return Response(revision_rows(results, request))
+        # The page searches and filters these itself.
+        posts = shared.posts()
+        # Anybody may read these. A meeting's messages are only for the people it invited.
+        listed = [r for r in posts.current().values() if r.item.kind not in {"timetable", "meeting"}]
+        listed.sort(key=publishing.posted_at, reverse=True)
+        return Response(list_rows(posts, listed, request))
     parts = route.split("/")
     if len(parts) == 3 and parts[:2] == ["public", "posts"] and method == "GET":
         item = get_object_or_404(current_items(), pk=parts[2])

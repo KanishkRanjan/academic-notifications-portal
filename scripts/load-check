@@ -1,0 +1,25 @@
+#!/bin/sh
+# Measures how the portal answers when a whole college opens it. Everything stays on this computer, in
+# a database of its own. Takes about two minutes, and some more the first time.
+#   scripts/load-check [--students 4000] [--posts 500] [--minutes 10] [--seconds 20] [--json FILE]
+set -eu
+cd "$(dirname "$0")/.."
+DATABASE_URL=$(.venv/bin/python - <<'PY'
+import os
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+from dotenv import dotenv_values
+
+url = urlsplit(os.environ.get("DATABASE_URL") or dotenv_values(".env")["DATABASE_URL"])
+if url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    raise SystemExit("This only runs against a database on this computer.")
+name = url.path.strip("/").removesuffix("_load") + "_load"
+with psycopg.connect(urlunsplit(url._replace(path="/postgres")), autocommit=True) as link:
+    if not link.execute("SELECT 1 FROM pg_database WHERE datname = %s", [name]).fetchone():
+        link.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name)))
+print(urlunsplit(url._replace(path="/" + name)))
+PY
+)
+export DATABASE_URL
+exec scripts/manage load_check "$@"

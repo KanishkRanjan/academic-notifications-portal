@@ -17,6 +17,7 @@ import {
   type Session,
 } from "../lib/api";
 import {
+  addTimetablePath,
   portalPaths,
   workspacePath,
   workspaceTypes,
@@ -26,17 +27,17 @@ import { postedAt } from "../lib/post-text";
 import {
   dueLabel,
   homeSchema,
+  missingLine,
   plural,
   type Home,
   type HomeWaiting,
 } from "../lib/reports";
 import { plainClick } from "../lib/portal-location";
+import { visited } from "../lib/visited";
 import { LoadError, PageHeading, useNow } from "./interaction";
 import { ClassItem } from "./my-schedule";
 import { PolicyTiles } from "./policy-categories";
-import { missingLine } from "./reports/overview";
 import { StudentOverview } from "./student-overview";
-import { addTimetablePath } from "./timetables";
 
 type Navigate = (event: MouseEvent<HTMLAnchorElement>) => void;
 type Staff = NonNullable<Home["staff"]>;
@@ -44,7 +45,9 @@ const SHOWN = 5;
 
 /** Loads what this person sees, and again whenever they come back to the page or a new day begins. */
 function useHome(signedIn: boolean, day: string) {
-  const [home, setHome] = useState<Home | null>(null);
+  const [home, setHome] = useState<Home | null>(() =>
+    signedIn ? visited("overview", homeSchema) : null,
+  );
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {

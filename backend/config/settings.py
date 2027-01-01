@@ -31,6 +31,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "portal.middleware.PrivateCacheMiddleware",
+    "portal.limits.LimitMiddleware",
     "portal.middleware.MessageSizeMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
@@ -58,6 +59,9 @@ DATABASES = {
         "PASSWORD": u.password or "",
         "HOST": u.hostname or "localhost",
         "PORT": u.port or 5432,
+        # A thread keeps its connection, and asks whether it still works before using it again.
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
             **{
                 k: v[-1]
@@ -142,6 +146,22 @@ ACCOUNT_RESET_EMAIL_LIMIT = int(os.environ.get("ACCOUNT_RESET_EMAIL_LIMIT", "3")
 ACCOUNT_LOGIN_IP_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_IP_LIMIT", "200"))
 ACCOUNT_LOGIN_USER_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_USER_LIMIT", "10"))
 ACCOUNT_LOGIN_NAME_LIMIT = int(os.environ.get("ACCOUNT_LOGIN_NAME_LIMIT", "50"))
+ACCOUNT_RESET_LINK_LIMIT = int(os.environ.get("ACCOUNT_RESET_LINK_LIMIT", "200"))
+# Requests a minute, for each person or, for visitors and Google sign-in, for each address. A quarter of
+# them may come at once, but always ten. Each worker counts by itself. 0 turns one off. See portal/limits.py.
+REQUEST_LIMITS = {
+    kind: int(os.environ.get(f"LIMIT_{kind.upper()}", a_minute))
+    for kind, a_minute in {
+        "read": 240,
+        "save": 60,
+        "download": 10,
+        "visitor": 3000,
+        "google": 600,
+    }.items()
+}
+# How long the lists that everybody reads are kept in memory, see portal/shared.py. 0 turns it off.
+SHARED_SECONDS = int(os.environ.get("SHARED_SECONDS", "15"))
+TEST_RUNNER = "config.testing.Runner"
 # Only behind a gateway that replaces X-Client-Address, such as deploy/Caddyfile.
 TRUST_CLIENT_ADDRESS = os.environ.get("TRUST_CLIENT_ADDRESS", "0") == "1"
 
@@ -169,6 +189,7 @@ LOGGING = {
     "loggers": {
         "django.server": {"handlers": ["portal_console"], "level": "INFO", "propagate": False},
         "django.request": {"handlers": ["crash"]},
+        "portal.limits": {"handlers": ["portal_console"], "level": "WARNING", "propagate": False},
     },
 }
 

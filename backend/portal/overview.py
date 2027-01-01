@@ -6,10 +6,10 @@ does not allow is None. Reading the overview records nothing, not even that a po
 
 import datetime
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
-from . import access, documents, meetings, post_requests, publishing, reminders, reports, timetables
+from . import access, documents, meetings, post_requests, publishing, reminders, reports, shared, timetables
 from .models import (
     AcademicPeriod,
     DocumentImport,
@@ -42,28 +42,22 @@ def read(user):
 # --- students ------------------------------------------------------------------------------------
 
 
-def inbox(user, *related):
+def inbox(user, posts=None):
     """This person's notices, newest first, with what is left to do and whether each one is unread."""
-    now = timezone.now()
-    visible = ~Q(revision__item__kind="timetable") | Q(
-        revision__item__area__scope__batch_id__in=access.class_card_batches(user)
-    )
-    records = list(
-        Recipient.objects.filter(
-            visible,
-            user=user,
-            inbox=True,
-            revision__effective_at__lte=now,
-            revision__item__withdrawn=False,
-        )
-        .select_related("revision__item", *(f"revision__{field}" for field in related))
-        .order_by("-pk")
-    )
+    now, posts = timezone.now(), posts or shared.posts()
+    batches = access.class_card_batches(user)
+    records = []
+    for record in Recipient.objects.filter(user=user, inbox=True).order_by("-pk"):
+        revision = posts.versions.get(record.revision_id)
+        if revision is None or revision.effective_at > now:
+            continue
+        if revision.item.kind == "timetable" and revision.item.area.scope.batch_id not in batches:
+            continue
+        record.revision = revision
+        records.append(record)
     sent = reminders.latest(records)
     asks = post_requests.Asks([r.revision for r in records], now).load(records)
-    current = {
-        r.pk for r in publishing.operative_revisions({r.revision.item_id for r in records}, now).values()
-    }
+    current = {revision.pk for revision in posts.current(now).values()}
     for record in records:
         missing = "missing" in asks.groups(record)
         record.current = record.revision_id in current

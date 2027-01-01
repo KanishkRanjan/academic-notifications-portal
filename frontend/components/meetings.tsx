@@ -39,6 +39,7 @@ import {
 import { moment, plural } from "../lib/reports";
 import { useConnection } from "../lib/saved";
 import { reread, useMissed, wasRead } from "../lib/reread";
+import { visited } from "../lib/visited";
 import { CreateMeeting, EntryField } from "./create-meeting";
 import { FirstItem, restTitle } from "./first-item";
 import {
@@ -1422,8 +1423,12 @@ export function Meetings({
   // What Google answered, kept after it leaves the address so that a reload does not repeat it.
   const missed = !!useMissed();
   const [returned] = useState(() => params.get("google"));
-  const [meetings, setMeetings] = useState<Meeting[] | null>(null);
-  const [connection, setConnection] = useState<GoogleStatus | null>(null);
+  const [meetings, setMeetings] = useState<Meeting[] | null>(() =>
+    visited("meetings", meetingsSchema),
+  );
+  const [connection, setConnection] = useState<GoogleStatus | null>(() =>
+    visited("google/status", googleStatusSchema),
+  );
   const [failed, setFailed] = useState("");
   // What was said on one page is not about the next one.
   const [message, setSaid] = useState({

@@ -23,6 +23,8 @@ import {
   usePortalLocation,
   usePortalTab,
 } from "../lib/portal-location";
+import { visited } from "../lib/visited";
+import { addTimetablePath } from "../lib/content-navigation";
 import { LoadError, SectionTabs, PageHeading } from "./interaction";
 import {
   ClassDays,
@@ -31,20 +33,23 @@ import {
   StaffNote,
   Steps,
 } from "./my-schedule";
-import { addTimetablePath, changeTimetable } from "./timetables";
+import { changeTimetable } from "./timetables";
 
-/** Loads a route, keeping nothing from the previous one so old classes never sit under a new heading. */
+/**
+ * Loads a route, keeping nothing from the previous one so old classes never sit under a new heading.
+ * A route that was read before during this visit shows what it had until the new answer is here.
+ */
 export function useRoute<T>(route: string | null, schema: z.ZodType<T>) {
   const [reply, setReply] = useState<{
     route: string;
     data?: T;
     error?: string;
-  } | null>(null);
+  } | null>(() => before(route, schema));
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!route) return;
     let active = true;
-    setReply(null);
+    setReply(before(route, schema));
     api(route, schema).then(
       (data) => active && setReply({ route, data }),
       (err: unknown) =>
@@ -64,6 +69,11 @@ export function useRoute<T>(route: string | null, schema: z.ZodType<T>) {
     error: current?.error,
     retry: () => setAttempt((count) => count + 1),
   };
+}
+
+function before<T>(route: string | null, schema: z.ZodType<T>) {
+  const data = route && visited(route, schema);
+  return route && data ? { route, data } : null;
 }
 
 const views = [

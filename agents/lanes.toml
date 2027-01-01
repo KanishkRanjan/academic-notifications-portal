@@ -40,6 +40,8 @@ owns = [
   "frontend/components/connection.tsx",
   "frontend/components/install.tsx",
   "frontend/lib/saved.ts", "frontend/lib/newest.ts", "frontend/scripts/check-newest.mjs",
+  "frontend/lib/visited.ts", "frontend/scripts/check-visited.mjs",
+  "backend/portal/shared.py", "backend/tests/test_shared.py",
   "frontend/public/sw.js",
 ]
 
@@ -139,6 +141,7 @@ owns = [
   "backend/tests/test_post_requests.py",
   "backend/tests/test_overview.py",
   "frontend/components/forms.tsx",
+  "frontend/components/form-builder.tsx",
   "frontend/components/form-list.tsx",
   "frontend/components/form-page.tsx",
   "frontend/components/interaction.tsx",
@@ -184,6 +187,9 @@ summary = "CI, deploy, scripts, dependencies, settings, licenses, performance"
 owns = [
   ".github/**",
   "deploy/**",
+  ".claude/skills/**",
+  "backend/portal/limits.py", "backend/tests/test_limits.py", "backend/config/testing.py",
+  "backend/portal/management/commands/load_check.py", "scripts/load-check",
   ".dockerignore",
   "scripts/agent", "scripts/test_agent.py",
   "scripts/bootstrap",
@@ -229,6 +235,7 @@ paths = [
   "frontend/public/campus-*.png",
   "frontend/public/*.svg",
   "frontend/components/manage.tsx",
+  "frontend/components/staff.tsx", "frontend/components/preferences.tsx",
   "frontend/components/categories.tsx",
   "frontend/components/picker.tsx",
   "frontend/lib/api.ts",

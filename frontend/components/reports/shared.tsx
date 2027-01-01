@@ -10,6 +10,7 @@ import {
   usePortalLocation,
 } from "../../lib/portal-location";
 import { choicesSchema, plural, type Choices } from "../../lib/reports";
+import { visited } from "../../lib/visited";
 import { LoadError } from "../interaction";
 import { Picker } from "../picker";
 
@@ -27,7 +28,7 @@ export function useReport<T>(route: string, schema: ZodType<T>): Loaded<T> {
     data: T | null;
     error: string;
     busy: boolean;
-  }>({ route: "", data: null, error: "", busy: true });
+  }>(() => ({ route, data: visited(route, schema), error: "", busy: true }));
   const latest = useRef(0);
   async function reload() {
     const request = ++latest.current;

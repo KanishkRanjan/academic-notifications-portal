@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
+import { forgetVisit, nowVisiting, recall } from "./visited";
 
 const CACHE = "campus-saved";
 const DAY = 86_400_000;
@@ -325,6 +326,7 @@ export async function forget() {
   owner = null;
   student = false;
   read.clear();
+  forgetVisit();
   dropDrafts();
   await clear().catch(() => {});
 }
@@ -344,22 +346,19 @@ async function tidy() {
   for (const { request } of all.slice(MOST)) await cache.delete(request);
 }
 
-/** Reads pages a student has not opened today, so that they are there without a connection. */
-export async function keepReady(paths: string[]) {
+/**
+ * Reads pages a student has not opened today, so that they are there without a connection. What is
+ * here already is remembered for this visit, so that those pages open at once.
+ */
+export async function keepReady(
+  paths: string[],
+  read: (path: string) => Promise<boolean>,
+) {
   if (!student || connection.offline) return;
   for (const path of paths) {
+    const visit = nowVisiting();
     const copy = await copyOf(path);
-    if (copy && Date.now() - copy.at < DAY / 4) continue;
-    const asked = owner;
-    try {
-      const response = await fetch("/api/" + path, {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!response.ok) return;
-      await save(path, await response.json(), asked);
-    } catch {
-      return;
-    }
+    if (copy && Date.now() - copy.at < DAY / 4) recall(path, copy.data, visit);
+    else if (!(await read(path))) return;
   }
 }

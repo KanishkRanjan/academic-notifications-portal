@@ -79,9 +79,6 @@ function openTimetable(id: string, step: Step) {
   );
   window.scrollTo({ top: 0 });
 }
-export function addTimetablePath(batch?: number) {
-  return `${workspacePath("timetable", "drafts")}?timetable=new${batch ? `&batches=${batch}` : ""}`;
-}
 /** Opens a copy of a published timetable; the published one stays until the copy replaces it. */
 export async function changeTimetable(id: string) {
   const copy = await api(`documents/${id}/copy`, timetableDetailSchema, {});

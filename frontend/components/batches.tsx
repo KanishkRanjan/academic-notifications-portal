@@ -45,6 +45,7 @@ import {
   usePortalLocation,
   usePortalTab,
 } from "../lib/portal-location";
+import { visited } from "../lib/visited";
 import { reread } from "../lib/reread";
 import { Dialog, LoadError, SectionTabs } from "./interaction";
 
@@ -242,7 +243,9 @@ function BatchStudents({
 }) {
   const { params } = usePortalLocation();
   const chosen = params.get("batch");
-  const [directory, setDirectory] = useState<BatchDirectory | null>(null);
+  const [directory, setDirectory] = useState<BatchDirectory | null>(() =>
+    visited("roster/batches", batchDirectorySchema),
+  );
   const [query, setQuery] = useState("");
   const [list, setList] = useState<{
     key: string;

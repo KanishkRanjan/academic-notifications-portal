@@ -55,6 +55,15 @@ def audience(area_id):
     return [key_for_scope(Area.objects.get(pk=area_id).scope)]
 
 
+def listed(client, kind="", topic=""):
+    """The published posts of one kind or category. The page narrows the list itself."""
+    return [
+        post
+        for post in client.get("/api/public/posts").json()
+        if kind in ("", post["kind"]) and (not topic or topic in {t["id"] for t in post["topics"]})
+    ]
+
+
 @override_settings(DEBUG=True)
 class PortalTests(TestCase):
     @classmethod
@@ -386,13 +395,13 @@ class PortalTests(TestCase):
             first.item,
         )
         guest = Client()
-        current = guest.get("/api/public/posts?topic=clubs&topic=activities&q=workshop").json()
+        self.assertEqual(listed(guest, topic="activities"), [])
+        current = listed(guest, topic="clubs")
         self.assertEqual([entry["revision_id"] for entry in current], [first.pk])
         self.assertEqual({topic["id"] for topic in current[0]["topics"]}, {"clubs", "internships"})
-        self.assertEqual(guest.get("/api/public/posts?topic=activities").json(), [])
         publishing.transition(self.publisher, draft, "publish")
-        self.assertEqual(guest.get("/api/public/posts?topic=clubs").json(), [])
-        current = guest.get("/api/public/posts?topic=activities").json()
+        self.assertEqual(listed(guest, topic="clubs"), [])
+        current = listed(guest, topic="activities")
         self.assertEqual([entry["revision_id"] for entry in current], [draft.pk])
         old = f"/api/public/posts/{first.item_id}?revision={first.pk}"
         self.assertEqual(guest.get(old).json()["revision_id"], draft.pk)
@@ -424,7 +433,7 @@ class PortalTests(TestCase):
 
         revision = self.create_revision(topics=["alumni-events"])
         publishing.transition(self.publisher, revision, "publish")
-        result = Client().get("/api/public/posts?topic=alumni-events").json()
+        result = listed(Client(), topic="alumni-events")
         self.assertEqual([post["revision_id"] for post in result], [revision.pk])
         self.assertEqual(result[0]["topics"], [created.json()])
 
@@ -436,7 +445,7 @@ class PortalTests(TestCase):
         self.assertEqual(catalogue["attendance"], "policies")
         self.assertEqual(catalogue["clubs"], "both")
         self.assertEqual(catalogue["internships"], "announcements")
-        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=attendance").json(), [])
+        self.assertEqual(listed(guest, kind="policy", topic="attendance"), [])
         path = "/api/announcement-topics/internships"
         writer = self.client_for(self.publisher)
         owner = self.client_for(self.owner)
@@ -496,7 +505,7 @@ class PortalTests(TestCase):
 
         def shown():
             post = guest.get(f"/api/public/posts/{notice.item_id}").json()
-            found = guest.get("/api/public/posts?topic=clubs").json()
+            found = listed(guest, topic="clubs")
             return [topic["id"] for topic in post["topics"]], [row["id"] for row in found]
 
         self.assertEqual(shown(), (["activities", "clubs"], [notice.item_id]))
@@ -555,7 +564,7 @@ class PortalTests(TestCase):
         )
 
         guest = Client()
-        self.assertEqual(guest.get("/api/public/posts?kind=policy&topic=course-attendance").json(), [])
+        self.assertEqual(listed(guest, kind="policy", topic="course-attendance"), [])
         self.assertEqual(guest.get(f"/api/public/posts/{self.policy.pk}").json()["topics"], [])
 
         publishing.transition(self.publisher, policy, "review")
@@ -566,11 +575,9 @@ class PortalTests(TestCase):
         Revision.objects.filter(pk=policy.pk).update(topics=policy.topics)
         publishing.transition(self.publisher, policy, "publish")
 
-        matches = guest.get("/api/public/posts?topic=course-attendance").json()
+        matches = listed(guest, topic="course-attendance")
         self.assertEqual({post["revision_id"] for post in matches}, {notice.pk, policy.pk})
-        matches = guest.get(
-            "/api/public/posts?kind=policy&topic=clubs&topic=course-attendance&q=requirements"
-        ).json()
+        matches = listed(guest, kind="policy", topic="course-attendance")
         self.assertEqual([post["revision_id"] for post in matches], [policy.pk])
         self.assertEqual(
             {category["id"] for category in matches[0]["topics"]}, {"course-attendance", "attendance"}
@@ -583,12 +590,8 @@ class PortalTests(TestCase):
         self.assertEqual([category["id"] for category in public_notice["topics"]], [topic.slug])
         historical = guest.get(f"/api/public/posts/{self.policy.pk}?revision={self.rev.pk}").json()
         self.assertEqual(historical["topics"], [])
-        self.assertIn(
-            notice.pk, [post["revision_id"] for post in guest.get("/api/public/posts?kind=general").json()]
-        )
-        self.assertTrue(
-            any(not post["topics"] for post in guest.get("/api/public/posts?kind=general").json())
-        )
+        self.assertIn(notice.pk, [post["revision_id"] for post in listed(guest, kind="general")])
+        self.assertTrue(any(not post["topics"] for post in listed(guest, kind="general")))
         self.assertTrue(Recipient.objects.filter(revision=policy, user=self.student).exists())
         self.assertTrue(Recipient.objects.filter(revision=self.rev, user=self.student).exists())
 
@@ -1469,7 +1472,7 @@ class PortalTests(TestCase):
         student = self.client_for(self.student)
         student2 = self.client_for(self.student2)
         self.assertEqual(guest.get(f"/api/public/posts/{own.pk}").status_code, 404)
-        self.assertEqual(guest.get("/api/public/posts?kind=timetable").json(), [])
+        self.assertEqual(listed(guest, kind="timetable"), [])
         self.assertEqual(student.get(f"/api/public/posts/{own.pk}").status_code, 200)
         self.assertEqual(student.get(f"/api/public/posts/{other.pk}").status_code, 404)
         self.assertEqual(student2.get(f"/api/public/posts/{own.pk}?revision={new.pk}").status_code, 404)

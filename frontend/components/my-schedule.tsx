@@ -17,6 +17,7 @@ import {
   type Schedule,
   type WeekNote,
 } from "../lib/documents";
+import { visited } from "../lib/visited";
 import { NO_BATCH } from "../lib/next-classes";
 import { LoadError, PageHeading } from "./interaction";
 import { PageDrawing } from "./signed-out";
@@ -102,7 +103,12 @@ export function MySchedule() {
   const [now, setNow] = useState(() => Date.now());
   const monday = addDays(mondayOf(collegeToday()), (week - 1) * 7);
   // Never another week's classes under this week's name.
-  const shown = loaded?.monday === monday ? loaded : undefined;
+  const route = `my-schedule?week=${monday}`;
+  const shown = useMemo(() => {
+    if (loaded?.monday === monday) return loaded;
+    const data = visited(route, scheduleSchema);
+    return data ? { monday, data } : undefined;
+  }, [loaded, monday, route]);
   const entries = useMemo(
     () => (shown ? weekEntries(shown.data) : []),
     [shown],
@@ -123,7 +129,7 @@ export function MySchedule() {
   useEffect(() => {
     let active = true;
     setError("");
-    api(`my-schedule?week=${monday}`, scheduleSchema).then(
+    api(route, scheduleSchema).then(
       (data) => {
         if (!active) return;
         setLoaded({ monday, data });
@@ -139,7 +145,7 @@ export function MySchedule() {
     return () => {
       active = false;
     };
-  }, [monday, attempt]);
+  }, [monday, route, attempt]);
   const holidays = holidaysShown(
     monday,
     shown?.data.classes.holidays ?? [],
