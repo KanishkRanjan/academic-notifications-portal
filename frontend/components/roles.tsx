@@ -26,6 +26,7 @@ import { Picker, groupedOptions, singleValue } from "./picker";
 import { mayLeave } from "../lib/portal-location";
 import { moment } from "../lib/reports";
 import { useGuard } from "../lib/unsaved";
+import { visited } from "../lib/visited";
 import { reread } from "../lib/reread";
 
 type Role = RolesData["roles"][number];
@@ -104,7 +105,9 @@ export function useCatalogue(catalogue: CatalogueEntry[]) {
 }
 
 export function RolesManager() {
-  const [data, setData] = useState<RolesData | null>(null);
+  const [data, setData] = useState<RolesData | null>(() =>
+    visited("roles", rolesSchema),
+  );
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"roles" | "people" | "checker" | "activity">(
     "roles",
@@ -1427,7 +1430,7 @@ const ACTION_LABELS: Record<string, string> = {
   "meeting.change": "Changed a meeting",
   "meeting.cancel": "Cancelled a meeting",
   "meeting.job_queued": "Sent a request to Google Meet",
-  "notification.retry": "Retried an email or phone notification",
+  "notification.retry": "Retried an email or device notification",
   "notification.rule": "Changed a notification rule",
   "onboarding.groups.confirm": "Set up student groups",
   "onboarding.minor.assign": "Assigned a minor",

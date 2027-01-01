@@ -27,6 +27,8 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 
 **See all** opens the same page with only those items: a link back, the title, how many there are, and plain rows.
 
+**Moving between pages** feels immediate. A page that was open before shows what it had at once and updates quietly, and **Loading…** is only for the first visit.
+
 Other patterns:
 
 - **A student's overview:** `/` greets the student, with the date below. A laptop has two columns without boxes: what needs a response and what is new on the left; today, with the next place to be as a coloured block, and what is coming up on the right. A phone has no lists. It shows four things on one screen: the next place to be as a coloured band that reaches both edges, then one line with a small drawing for the next exam, for what needs a response and for the inbox. Each line opens its page. A post that needs a response is not listed again as new.
@@ -47,8 +49,8 @@ Other patterns:
 - **A newer version:** the open portal moves to it by itself, without a message or a button, when somebody comes back to it or opens the next page. Never while something is typed or a window is open.
 - **Saved, but not read again:** the page says **That worked**, that it may show old records, and offers **Try again**. It never says this after a save that failed, and never shows old text as if it was just saved.
 - **Leaving with typed work:** the page asks once, and only when somebody really leaves: not for a move inside the page or for what is open already. Whoever stays keeps everything that was typed.
-- **Phone notifications:** one row in Preferences, **On** or **Off**, that looks like every other row and shows only on phones. **On** and **Off** are small and stay beside the name on a phone too, as on a laptop. Choices with longer words go below the name, across the full width. No description, drawing, button or extra tick boxes: whatever reaches the inbox reaches the phone. The owner found a version with more choices ruined the page. Keep a settings page to one plain list, and do not add a second choice where an existing one can decide.
-- **Installing:** a blue band with its drawing in Preferences and a line in the menu, only on a phone that does not have the app. Nothing pops up by itself.
+- **Notifications on this device:** one row in Preferences, **On** or **Off**, that looks like every other row and shows on every phone and computer whose browser can do it. Never call it a phone: Campus can be installed on a computer too. **On** and **Off** are small and stay beside the name on a phone too, as on a laptop. Choices with longer words go below the name, across the full width. No description, drawing, button or extra tick boxes: whatever reaches the inbox reaches the device. The owner found a version with more choices ruined the page. Keep a settings page to one plain list, and do not add a second choice where an existing one can decide.
+- **Installing:** a blue band with its drawing in Preferences and a line in the menu, both **Install Campus**, on a phone or computer that can install the app and does not have it. Nothing pops up by itself.
 - **What happens today:** in a list by date, today's row is a pale blue band with square corners that reaches both edges of the page, with slightly larger text and **Today** or **Going on now** in brown. The row keeps its place and its columns, and goes when it is over. See `/examinations`.
 - **Few items:** a page that rarely holds more than a handful of posts has no search, filters or day headings, and its rows end with the date.
 - **Sign in needed:** a drawing, what the page is for, and **Sign in**. See `components/signed-out.tsx`.

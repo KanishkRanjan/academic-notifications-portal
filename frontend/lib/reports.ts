@@ -487,3 +487,15 @@ export function dueLabel(deadline: string) {
     ? `${duration(late)} late`
     : `due in ${duration(-late)}, ${moment(deadline)}`;
 }
+
+/** What is still missing for one post, in a sentence. */
+export function missingLine(post: PostRow) {
+  const verb = post.asks
+    ? post.missing === 1
+      ? "still has something to do"
+      : "still have something to do"
+    : post.missing === 1
+      ? "has not opened it"
+      : "have not opened it";
+  return `${post.missing} of ${plural(post.sent, "student")} ${verb}`;
+}

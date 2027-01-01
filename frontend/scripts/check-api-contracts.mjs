@@ -36,6 +36,7 @@ async function schemas(name) {
 }
 // The ones below import these.
 await schemas("duration");
+await schemas("visited");
 await schemas("saved");
 const documents = await schemas("documents");
 const client = await schemas("api");
@@ -67,6 +68,13 @@ async function request(route, schema, body) {
     const pair = cookie.split(";")[0];
     const split = pair.indexOf("=");
     cookies.set(pair.slice(0, split), pair.slice(split + 1));
+  }
+  // It asks faster than a person, so the portal may tell it to wait.
+  if (response.status === 429) {
+    await response.arrayBuffer();
+    const seconds = Number(response.headers.get("Retry-After")) || 1;
+    await new Promise((done) => setTimeout(done, seconds * 1000));
+    return request(route, schema, body);
   }
   if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
   const data = schema.parse(await response.json());

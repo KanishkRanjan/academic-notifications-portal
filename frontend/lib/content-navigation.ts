@@ -82,3 +82,6 @@ export function workspacePath(
 export function supportsContentCategories(kind: string) {
   return kind === "general" || kind === "policy";
 }
+
+export const addTimetablePath = (batch?: number) =>
+  `${workspacePath("timetable", "drafts")}?timetable=new${batch ? `&batches=${batch}` : ""}`;

@@ -10,6 +10,26 @@ Production configuration puts Caddy in front of both servers and serves collecte
 
 Portal sections use stable paths. Tabs, filters, post versions, and staff editor and draft selections use URL parameters. Workspace paths identify the content type and publication state. Saved drafts and form versions are restored from the authorized API. Announcements and policies use one catalogue of optional categories. Each category is available for announcements, policies, or both. Policy Library cards come from the catalogue, including categories with no effective policies. Category selections are stored on each revision, and a category is shown only on content it is available for, so changing its use never edits a post. Automatic policy notices show shared labels in Announcements. Examinations use their notice type and a single list. A category is independent of the publishing area, recipient snapshot, and notification rules.
 
+## Size and limits
+
+Campus is made for one college with up to 4,000 people, on one server. Its hardest moment is a notice that reaches every phone, when everybody opens Campus within ten minutes: 7 openings or about 100 requests a second. There is no cache server, message queue or second web server, because the numbers below do not need one.
+
+- `portal/shared.py` works out the published posts once for everybody and keeps them in the memory of each worker. The newest line of the activity log is part of the key, so a change by staff shows at once. Anything else shows after 15 seconds at most. Only what is the same for everybody is there. Each person's requests, deadlines, seats and rights are read for that person every time.
+- `portal/limits.py` refuses whoever asks too much before the request reaches the database. See [Protection against misuse](OPERATIONS.md#protection-against-misuse).
+- The browser keeps the answers of pages visited since it was opened (`frontend/lib/visited.ts`), shows them at once and then asks again. Saving anything, signing out or another person signing in empties that memory.
+- Pages for staff are separate downloads (`frontend/components/staff.tsx`). Pages for students are in the first one, which the service worker keeps for reading without a connection.
+
+`scripts/load-check` invents 4,000 students, 500 posts and 1.2 million delivery records in a database of its own and plays that moment. On the owner's Mac, 1 January 2027, with two workers:
+
+| | Before these measures | With them |
+| --- | --- | --- |
+| The rush: 95% of answers within | 222 ms | 39 ms |
+| The rush: 95% of pages ready within | 801 ms | 85 ms |
+| The most openings a second | 8.3 | 18.8 |
+| The rush while one student floods it: 95% of pages ready within | 6,608 ms | 561 ms |
+
+These numbers compare two versions on one computer. They do not tell how fast a server of a college is. Run the check there, before it has real people, to find out. The reports for a whole college take about 2 seconds at this size, because they count all delivery records. Only staff open them.
+
 ## Identity and audiences
 
 `Student` is a stable identity. `AdmissionCohort` is the intake. `StudyYear` is the current curricular year. `AcademicPeriod` is the teaching period. `Batch` belongs to a study year and period. `Membership` records effective intervals and exceptions. Subject offerings and effective-dated enrolments are separate records.
@@ -115,7 +135,7 @@ Broad capabilities such as `content.write` are conveniences for a publishing bun
 
 `ses_mail.py` is the email transport for Amazon SES. It keeps to the rate that SES allows, and raises `Postponed` when SES asks to wait. The delivery commands then leave the emails queued without counting a try.
 
-`phones.py` owns phone notifications. A `Phone` is one browser that a person turned them on in: its address at the push service and two keys. An address belongs to one person at a time. Whatever reaches a person's inbox at publication or as a reminder also gets one phone row in `Outbox`, if they have a phone turned on. There is no separate choice for phones. A row is sent once a service accepted it for any of the person's phones, so that a second phone with a problem does not make the first ring again. The message holds the title, the kind of post and its address, never the text, a seat or an answer. `lib/phone.ts` turns a phone on and off, and `public/sw.js` shows a message and opens its post.
+`phones.py` owns device notifications. A `Phone` is one browser, on a phone or a computer, that a person turned them on in: its address at the push service and two keys. An address belongs to one person at a time. Whatever reaches a person's inbox at publication or as a reminder also gets one phone row in `Outbox`, if they have a phone turned on. There is no separate choice for phones. A row is sent once a service accepted it for any of the person's phones, so that a second phone with a problem does not make the first ring again. The message holds the title, the kind of post and its address, never the text, a seat or an answer. `lib/phone.ts` turns a phone on and off, and `public/sw.js` shows a message and opens its post.
 
 `reminders.py` sends staff and automatic reminders. A `Reminder` records the version, sender, note, time and recipients, and queues one `Outbox` row for each recipient who wants email, and one for each who has the post in the inbox and a phone turned on. It runs under the portal lock, so two people reminding at once reach each student once. The delivery worker checks again that a reminder is still needed before sending.
 

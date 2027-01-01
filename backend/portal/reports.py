@@ -421,7 +421,7 @@ def _reason(recipient, email, phone, seen, revision):
 
 
 def _sent(recipients, channel):
-    """The state of the publication's email or phone notification for each recipient, or `off`."""
+    """The state of the publication's email or device notification for each recipient, or `off`."""
     sent = dict(
         Outbox.objects.filter(recipient__in=recipients, reason="publication", channel=channel).values_list(
             "recipient_id", "status"
@@ -1165,7 +1165,7 @@ def export_post(viewer, revision_id, params):
         ["Name", "Username", "Roll number", "Batch", "Status", "Late", "Opened while signed in"]
         + [titles[kind] for kind in kinds]
         + (["Reply"] if "reply" in kinds else [])
-        + ["Excused because", "Possible reason", "Email", "Phone notification", "Last reminded"]
+        + ["Excused because", "Possible reason", "Email", "Device notification", "Last reminded"]
     ]
     for r in rows:
         answer = r["reply"]
@@ -1281,7 +1281,7 @@ def _number(value):
 
 
 def visible_deliveries(viewer):
-    """Emails and phone notifications this person may send again.
+    """Emails and device notifications this person may send again.
 
     It leaves out the reminders that would tell them who has not finished a form or poll.
     """

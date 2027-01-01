@@ -1,8 +1,8 @@
-/** Notifications on this phone: turning them on and off, and opening the post one is about. */
+/** Notifications on this device, a phone or a computer: turning them on and off, and opening the post one is about. */
 import { api, loadSession, okSchema } from "./api";
 import { z } from "zod";
 
-/** `none`: this browser cannot show them. `blocked`: the person said no, which only the phone can undo. */
+/** `none`: this browser cannot show them. `blocked`: the person said no, which only the device’s settings can undo. */
 export type PhoneState = "none" | "off" | "on" | "blocked";
 
 const registration = async () =>
@@ -14,7 +14,7 @@ const registration = async () =>
 const subscription = async () =>
   (await registration())?.pushManager.getSubscription() ?? null;
 
-/** Where this phone gets its notifications, or empty when they are off. */
+/** Where this device gets its notifications, or empty when they are off. */
 export const phoneAddress = async () =>
   (await subscription().catch(() => null))?.endpoint ?? "";
 
@@ -25,8 +25,8 @@ const base64 = (bytes: ArrayBuffer | null) =>
     .replace(/=+$/, "");
 
 /**
- * What this phone does now. A subscription of somebody else, or for an older key of the portal,
- * ends here: this phone must not show another person's notifications.
+ * What this device does now. A subscription of somebody else, or for an older key of the portal,
+ * ends here: this device must not show another person's notifications.
  */
 export async function phoneState(key: string): Promise<PhoneState> {
   if (!key || !(await registration())) return "none";
@@ -41,7 +41,7 @@ export async function phoneState(key: string): Promise<PhoneState> {
   return "off";
 }
 
-/** Has to be called by a tap, because only then does the phone ask its own question. */
+/** Has to be called by a press, because only then does the browser ask its own question. */
 export async function turnOn(key: string): Promise<PhoneState> {
   const answer = await Notification.requestPermission();
   if (answer === "denied") return "blocked";
@@ -67,7 +67,7 @@ export async function turnOn(key: string): Promise<PhoneState> {
 export async function turnOff() {
   const current = await subscription();
   if (!current) return;
-  // Without its subscription the phone stays silent, even when the portal does not hear about it.
+  // Without its subscription the device stays silent, even when the portal does not hear about it.
   await current.unsubscribe();
   await api("phones/remove", okSchema, { endpoint: current.endpoint });
 }
@@ -79,7 +79,7 @@ export async function signOut() {
   await api("logout", okSchema, {});
 }
 
-/** Runs when a notification is tapped while the portal is open. */
+/** Runs when a notification is pressed while the portal is open. */
 export function onNotification(open: (address: string) => void) {
   if (!("serviceWorker" in navigator)) return;
   const listener = ({ data }: MessageEvent) => {

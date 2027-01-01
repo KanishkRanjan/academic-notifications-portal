@@ -29,7 +29,7 @@ export function RemindDialog({
     <Dialog heading="remind-heading" onDismiss={busy ? undefined : close}>
       <h2 id="remind-heading">Remind {plural(chosen.length, "student")}?</h2>
       <p className="muted">
-        They get an email and a phone notification, unless they turned those
+        They get an email and a device notification, unless they turned those
         off, and see this post first in their inbox marked Reminder. Each
         student can be reminded about a post once a day.
       </p>

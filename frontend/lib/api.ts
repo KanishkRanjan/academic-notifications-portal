@@ -6,11 +6,19 @@ import {
   drop,
   forget,
   isOffline,
+  keepReady,
   keeps,
   lost,
   noteRead,
   save,
 } from "./saved";
+import {
+  changes,
+  forgetPage,
+  forgetVisit,
+  nowVisiting,
+  remember,
+} from "./visited";
 export const areaSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -57,7 +65,7 @@ export const sessionSchema = z.object({
   integrations: z.object({
     email: z.string(),
     meet: z.string(),
-    /** The key a phone needs to accept notifications, or empty when they are off. */
+    /** The key a device needs to accept notifications, or empty when they are off. */
     phone: z.string(),
   }),
 });
@@ -278,11 +286,10 @@ export const pollSchema = z.object({
 export type Poll = z.infer<typeof pollSchema>;
 let csrf = "";
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly fields: Record<string, string[]> = {},
-  ) {
+  readonly fields: Record<string, string[]>;
+  constructor(message: string, fields: Record<string, string[]> = {}) {
     super(message);
+    this.fields = fields;
   }
 }
 function apiError(raw: unknown, fallback: string, status?: number) {
@@ -314,26 +321,90 @@ export const UNREACHABLE =
 /** How long a page waits for the portal when this device has a copy to show. */
 const PATIENCE = 4000;
 
+/** The portal itself holds these for as long as it is open, so they need no second place. */
+const OPENS = new Set([
+  "session",
+  "public/posts",
+  "public/announcements",
+  "public/audiences",
+  "inbox",
+  "forms",
+  "polls",
+]);
+
+/** The longest that a page waits by itself when the portal says that too much was asked. */
+const SHORT_WAIT = 5;
+
+type Answer = { response: Response; raw: unknown } | null;
+/** What is being read, so that two parts of a page that need the same thing ask for it once. */
+const reading = new Map<string, { at: number; answer: Promise<Answer> }>();
+const TOGETHER = 250;
+
 /** The portal's answer, or null when it could not be reached. */
-async function ask(path: string, body?: unknown) {
+async function ask(path: string, body?: unknown): Promise<Answer> {
+  if (body === undefined) {
+    const same = reading.get(path);
+    if (same && Date.now() - same.at < TOGETHER) return same.answer;
+    const answer = send(path);
+    reading.set(path, { at: Date.now(), answer });
+    void answer
+      .catch(() => {})
+      .then(() => {
+        if (reading.get(path)?.answer === answer) reading.delete(path);
+      });
+    return answer;
+  }
+  if (!changes(path)) return send(path, body);
+  // What was read before this, or is on its way, may show how things were.
+  const startAgain = () => {
+    reading.clear();
+    forgetVisit();
+  };
+  startAgain();
+  return send(path, body).finally(startAgain);
+}
+
+/** Reads something for later, as `keepReady` does. Says whether the portal gave it. */
+const readAhead = async (path: string) => !!(await ask(path))?.response.ok;
+/** Reads pages a student has not opened today, so that they are there without a connection. */
+export const prepare = (paths: string[]) => keepReady(paths, readAhead);
+
+async function send(path: string, body?: unknown): Promise<Answer> {
   const asked = asking();
-  const response = await fetch("/api/" + path, {
-    method: body === undefined ? "GET" : "POST",
-    credentials: "same-origin",
-    cache: "no-store",
-    headers:
-      body === undefined
-        ? {}
-        : { "Content-Type": "application/json", "X-CSRFToken": csrf },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch(() => null);
+  const visit = nowVisiting();
+  const go = () =>
+    fetch("/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers:
+        body === undefined
+          ? {}
+          : { "Content-Type": "application/json", "X-CSRFToken": csrf },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch(() => null);
+  let response = await go();
+  // Reading is tried once more by itself. What somebody saves is sent again only by them.
+  if (response?.status === 429 && body === undefined) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (seconds > 0 && seconds <= SHORT_WAIT) {
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      response = await go();
+    }
+  }
   const raw: unknown = await response?.json().catch(() => null);
   // A server in front of the portal says this when the portal itself does not answer.
   if (!response || (raw === null && [502, 503, 504].includes(response.status)))
     return null;
-  if (response.ok && body === undefined) await save(path, raw, asked);
+  if (response.ok && body === undefined) {
+    if (!OPENS.has(path)) remember(path, raw, visit);
+    await save(path, raw, asked);
+  }
   // What is gone from the portal is not readable without a connection either.
-  if (response.status === 404 && body === undefined) await drop(path);
+  if (response.status === 404 && body === undefined) {
+    forgetPage(path);
+    await drop(path);
+  }
   return { response, raw };
 }
 
@@ -394,7 +465,10 @@ export async function loadSession() {
   if (session.csrf) csrf = session.csrf;
   const person = session.user?.id ?? 0;
   // Other tabs of this browser still show whoever was signed in before.
-  if (shown !== null && shown !== person) tellOtherTabs();
+  if (shown !== null && shown !== person) {
+    forgetVisit();
+    tellOtherTabs();
+  }
   shown = person;
   return session;
 }
@@ -425,6 +499,7 @@ export async function upload(path: string, file: File, reason?: string) {
   }).catch(() => {
     throw new Error(UNREACHABLE);
   });
+  forgetVisit();
   const result: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(result, "The file could not be uploaded.");
   return z.object({ id: z.string(), scan: z.string() }).parse(result);
@@ -447,6 +522,7 @@ export async function postFiles<T>(
   }).catch(() => {
     throw new Error(UNREACHABLE);
   });
+  forgetVisit();
   const raw: unknown = await response.json().catch(() => null);
   if (!response.ok) throw apiError(raw, "The files could not be uploaded.");
   const parsed = schema.safeParse(raw);

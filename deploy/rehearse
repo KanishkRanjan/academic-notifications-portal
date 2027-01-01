@@ -47,6 +47,7 @@ PORTAL_DATA_ROOT="$work" docker compose -f deploy/compose.yml -f deploy/compose.
 sh -n deploy/server-setup
 sh -n deploy/aws-server
 sh -n deploy/guard-rights
+for script in backup restore update; do sh -n "deploy/aws/$script"; done
 verify() {
     attempt=0
     until compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > "$work/ca.crt" 2>/dev/null &&
@@ -130,6 +131,26 @@ compose restart backend frontend gateway
 compose up -d --wait --wait-timeout 150
 verify
 compose ps --status running --services | grep -qx jobs
+# The nightly copy and its way back, as on AWS, with a folder in the place of the bucket.
+mkdir "$work/bin" "$work/bucket"
+cat > "$work/bin/aws" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "s3 cp" ] || exit 0
+for last; do from=${to:-}; to=$last; done
+case "$from" in s3://*) cp "$BUCKET/${from##*/}" "$to" ;; *) cp "$from" "$BUCKET/${to##*/}" ;; esac
+EOF
+chmod 755 "$work/bin/aws"
+printf 'COMPOSE_PROJECT_NAME=%s\nPORTAL_DATA_ROOT=%s\n' "$COMPOSE_PROJECT_NAME" "$PORTAL_DATA_ROOT" > "$PORTAL_DATA_ROOT/compose.env"
+on_server() {
+    PATH="$work/bin:$PATH" BUCKET="$work/bucket" PORTAL_DATA="$PORTAL_DATA_ROOT" COMPOSE_FILE=deploy/compose.yml \
+        COMPOSE_PROFILES='' "$@"
+}
+portal_sql() { compose exec -T db psql -U portal -d academic_portal -Atc "$1"; }
+on_server deploy/aws/backup bucket region Campus/rehearsal
+portal_sql 'CREATE TABLE after_the_copy ()'
+on_server deploy/aws/restore bucket region "$(ls "$work/bucket")"
+test -z "$(portal_sql "SELECT to_regclass('after_the_copy')")"
+verify
 compose stop gateway frontend backend jobs
 python3 deploy/snapshot.py backup "$work/backup"
 if python3 deploy/snapshot.py restore "$work/backup"; then

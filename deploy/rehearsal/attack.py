@@ -8,6 +8,7 @@ import json
 import socket
 import ssl
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -111,4 +112,49 @@ for name, kind in {
     for sender in waiting:
         sender.close()
     assert longest < 3, (name, longest)
+
+
+# One person, and then one address, that asks without end. It is refused, and nobody else waits.
+def flood(path, headers, seconds):
+    """Asks with 20 connections at a time. Returns how often each status came."""
+    seen, end, lock = {}, time.monotonic() + seconds, threading.Lock()
+
+    def keep_asking():
+        connection = http.client.HTTPSConnection(address.hostname, address.port, context=context, timeout=15)
+        while time.monotonic() < end:
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            response.read()
+            with lock:
+                seen[response.status] = seen.get(response.status, 0) + 1
+            assert response.status != 429 or int(response.getheader("Retry-After")) > 0
+            # Up to 400 times a second. Faster, and this computer would run out of ports.
+            time.sleep(0.05)
+
+    threads = [threading.Thread(target=keep_asking) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    return seen, threads
+
+
+seen, threads = flood("/api/overview", {"Cookie": member}, 8)
+slowest = 0
+for _ in range(8):
+    started = time.monotonic()
+    assert ask("GET", "/api/public/posts", timeout=10)[0].status == 200, seen
+    slowest = max(slowest, time.monotonic() - started)
+    time.sleep(0.5)
+for thread in threads:
+    thread.join()
+assert set(seen) == {200, 429} and slowest < 3, (seen, slowest)
+person = seen
+
+address_flood, threads = flood("/api/public/audiences", {}, 12)
+for thread in threads:
+    thread.join()
+assert address_flood.get(429) and set(address_flood) == {200, 429}, address_flood
+assert ask("GET", "/api/health")[0].status == 200
 print(f"Page rules, message sizes, forged addresses and {SLOW} slow senders held ({longest:.2f} s at most).")
+print(
+    f"One person was refused {person[429]} times and one address {address_flood[429]} times. Others waited {slowest:.2f} s."
+)

@@ -2,10 +2,9 @@ import { useEffect, useState } from "react";
 import { Bell } from "lucide-react";
 import { phoneState, turnOff, turnOn, type PhoneState } from "../lib/phone";
 import { useConnection } from "../lib/saved";
-import { isPhone } from "./install";
 
-/** The first row of Preferences, on a phone that can show notifications. */
-export function PhoneNotifications({
+/** The first row of Preferences, on a phone or computer that can show notifications. */
+export function DeviceNotifications({
   phoneKey,
   failed,
 }: {
@@ -16,7 +15,7 @@ export function PhoneNotifications({
   const [busy, setBusy] = useState(false);
   const { offline } = useConnection();
   useEffect(() => {
-    if (!isPhone() || offline) return;
+    if (offline) return;
     let here = true;
     phoneState(phoneKey).then(
       (now) => here && setState(now),
@@ -31,7 +30,7 @@ export function PhoneNotifications({
     const before = state;
     failed("");
     setBusy(true);
-    // A new phone can take a while. The choice shows at once, and goes back if it did not work.
+    // A new device can take a while. The choice shows at once, and goes back if it did not work.
     setState(next);
     try {
       if (next === "on") setState(await turnOn(phoneKey));
@@ -42,7 +41,7 @@ export function PhoneNotifications({
         // The browser's own errors are not written for the people who read them.
         e instanceof Error && !(e instanceof DOMException)
           ? e.message
-          : "This phone could not turn on notifications. Try again.",
+          : "This device could not turn on notifications. Try again.",
       );
     } finally {
       setBusy(false);
@@ -57,21 +56,23 @@ export function PhoneNotifications({
           className="post-icon"
           aria-hidden="true"
         />
-        Phone notifications
+        Notifications on this device
       </strong>
       {state === "blocked" ? (
-        <span className="muted small">Blocked in your phone’s settings</span>
+        <span className="muted small">
+          Blocked in your browser or device settings
+        </span>
       ) : (
         <div
           className="preference-choice"
           role="radiogroup"
-          aria-label="Phone notifications"
+          aria-label="Notifications on this device"
         >
           {(["on", "off"] as const).map((choice) => (
             <label key={choice}>
               <input
                 type="radio"
-                name="phone-notifications"
+                name="device-notifications"
                 disabled={busy || offline}
                 checked={state === choice}
                 onChange={() => void choose(choice)}

@@ -157,8 +157,9 @@ class NextJobTests(ReportData, TestCase):
 
     def plans(self, table, work):
         """How PostgreSQL finds the row that this work takes."""
+        # Every table: otherwise the plan also depends on when PostgreSQL last counted the others by itself.
         with connection.cursor() as cursor:
-            cursor.execute(f"ANALYZE {table}")
+            cursor.execute("ANALYZE")
         with CaptureQueriesContext(connection) as queries:
             work()
         sql = next(q["sql"] for q in queries if f'FROM "{table}"' in q["sql"] and "FOR UPDATE" in q["sql"])

@@ -85,21 +85,21 @@ SES uses the same AWS sign-in as the file storage, so there is no mail password.
 
 A new SES account is in the sandbox: 200 emails in 24 hours, one a second, and only to confirmed addresses. That cannot serve a college. An operator asks for production access in the SES console, after confirming the domain, and AWS decides on the limits. Count one email for each student, post and reminder: 1,000 students and three posts a day are 3,000 emails.
 
-`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. They ask for it again every hour, and a minute after SES did not answer; without an answer they send one email a second. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. The same happens when SES cannot be reached. When SES took the request but its answer was lost, it may have sent the email, so that one email counts as a try and the others wait. Other mail servers are treated the same way. Phone notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
+`deliver_notifications` and `deliver_account_mail` read the allowed rate from SES and keep to it. They ask for it again every hour, and a minute after SES did not answer; without an answer they send one email a second. When SES asks to wait, because of the rate or the limit for a day, they stop sending emails for that run. The emails stay queued and do not count as failed; the next run goes on. The same happens when SES cannot be reached. When SES took the request but its answer was lost, it may have sent the email, so that one email counts as a try and the others wait. Other mail servers are treated the same way. Device notifications do not wait. An address that SES refuses counts as a failed try. Keep SES's suppression list on for bounces and complaints, so that it stops mailing addresses that bounced. The portal does not read bounces itself: “Sent” means that SES accepted the email.
 
 Try it with `./scripts/manage sendtestemail name@college.example`.
 
-## Phone notifications
+## Device notifications
 
-Notifications go through the push service of each phone's browser: Google, Apple, Mozilla or Microsoft. No account with them is needed. The portal signs every message with its own key and encrypts the text for the phone, so the service cannot read it. The service does see the phone's address, the time and the portal's contact.
+Notifications go through the push service of each device's browser: Google, Apple, Mozilla or Microsoft. No account with them is needed. The portal signs every message with its own key and encrypts the text for the device, so the service cannot read it. The service does see the device's address, the time and the portal's contact.
 
 ```sh
 ./scripts/manage push_key
 ```
 
-Put the printed `PUSH_PRIVATE_KEY` line in the private `.env`, and set `PUSH_CONTACT` to a `mailto:` or `https:` address where those services can reach the operator. Both are needed; without them the feature is off. Keep the key: after a change every phone has to be turned on again. The portal must be served over HTTPS, and the server must be able to reach `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`. No other address is accepted or called, and redirects are not followed.
+Put the printed `PUSH_PRIVATE_KEY` line in the private `.env`, and set `PUSH_CONTACT` to a `mailto:` or `https:` address where those services can reach the operator. Both are needed; without them the feature is off. Keep the key: after a change every device has to be turned on again. The portal must be served over HTTPS, and the server must be able to reach `fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`. No other address is accepted or called, and redirects are not followed.
 
-`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. One that cannot be reached is tried again until it can, and is asked only once in a run. A phone that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the phone showed it. A service keeps a message for two days while a phone is switched off. A phone's address and keys are private: anyone who has them can send to that phone. The data inspector leaves them out.
+`deliver_notifications` sends them together with the emails. A service that refuses is tried again up to five times. One that cannot be reached is tried again until it can, and is asked only once in a run. A device that its service no longer knows is removed. “Sent” means that a service accepted the message, not that the device showed it. A service keeps a message for two days while a device is switched off. A device's address and keys are private: anyone who has them can send to that device. The data inspector leaves them out.
 
 ## Account invitations and recovery
 
@@ -143,6 +143,12 @@ Roster previews store identity data and the proposed group assignments. Each pre
 
 | What | Limit | Where |
 | --- | --- | --- |
+| Reading, signed in | 240 requests a minute for each person | `REQUEST_LIMITS` in `backend/config/settings.py`, or `LIMIT_READ` and the like in the environment |
+| Saving or sending, signed in | 60 a minute for each person | the same |
+| Downloads under `export/` | 10 a minute for each person, one at a time | the same |
+| Requests of visitors | 3,000 a minute for each address | the same |
+| Steps of the Google sign-in | 600 a minute for each address | the same |
+| Opening or using a link for a new password | 200 in 15 minutes for each address, counted exactly | `ACCOUNT_RESET_LINK_LIMIT` |
 | Message from a visitor | 64 KB | `MESSAGE_LIMITS` in `backend/config/settings.py` |
 | Message from somebody signed in | 2 MB, or 22 MB with files | the same |
 | Any message, and one that arrives slowly | 24 MB; 10 seconds for its head, 3 minutes for the rest | `deploy/Caddyfile.rules` and the server options of both Caddyfiles |
@@ -154,6 +160,10 @@ Roster previews store identity data and the proposed group assignments. Each pre
 | Reading one uploaded seating plan or timetable | 30 seconds and 512 MB, in a process without the portal's secrets, one at a time | `backend/portal/document_import/apart.py` |
 | Form files that were never sent | deleted after 15 days, once the form is closed or replaced, or the scan rejected the file | `prune_uploads` |
 | Signed-out views counted | 300 an hour per address | `backend/portal/view_analytics.py` |
+
+The first five come from `backend/portal/limits.py`. A quarter of a minute's requests may come at once, but always ten. People who are signed in are counted one by one, because a whole hostel can share one address. Each of the two workers counts in its own memory, so up to twice as much can get through, and a restart starts the count again. Whoever asks too much gets status 429 with the time to wait, and the page keeps what was typed. The log says once a minute how many requests of which kind were refused, never of whom: together with the time that could tell who answered an anonymous poll.
+
+If a college reports "Too many requests" without misuse, raise the limit in the environment and restart. If all visitors seem to share one limit, the gateway does not set `X-Client-Address`.
 
 A worker has 12 threads, and those that wait for a large message are never more than 8. Change `AT_A_TIME` together with `--threads` in `deploy/backend.Dockerfile`.
 
@@ -186,7 +196,9 @@ Enable `--profile scanning` with `up -d --build` to add the scan worker, ClamAV 
 
 ### One server on AWS
 
-`deploy/aws-server` makes a small public server for a demonstration: the portal, its database, the file scanner and the jobs, with an HTTPS certificate that renews itself. It has no SSH; use Session Manager. The server gets its rights from its own role, so no AWS key is stored on it. It may use only its own bucket and send only from one address. `portal-rights.service` runs `deploy/guard-rights`, so that only the containers of the application can ask for that role; the gateway, ClamAV and the signature updater cannot.
+**For a college of your own**, follow [Campus on your own AWS account](../deploy/aws/README.md). It needs one file and one form on the AWS website, and sets up nightly backups and alarms. Nobody has created a real stack with it yet.
+
+The rest of this part is about `deploy/aws-server`, which runs the owner's demonstration. It makes a small public server for a demonstration: the portal, its database, the file scanner and the jobs, with an HTTPS certificate that renews itself. It has no SSH; use Session Manager. The server gets its rights from its own role, so no AWS key is stored on it. It may use only its own bucket and send only from one address. `portal-rights.service` runs `deploy/guard-rights`, so that only the containers of the application can ask for that role; the gateway, ClamAV and the signature updater cannot.
 
 1. In SES, in the same region, confirm the domain or address of the sender.
 2. Put the provider settings, one `NAME=value` on each line, in the encrypted parameter `/campus/env`: `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET`, and if wanted `MEET_CLIENT_ID`, `MEET_CLIENT_SECRET`, `MEET_TOKEN_KEY`, `PUSH_PRIVATE_KEY`, `PUSH_CONTACT`. Never put them in the repository.
@@ -224,11 +236,13 @@ Then run `deploy/server-setup` again. The new sign-ins of the demo staff are in 
 
 On your own computer, `./scripts/manage check_tables` tells whether the database fits, and `./scripts/manage seed_demo --reset` makes it again.
 
-`deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. There are no automatic backups: this setup alone is not enough for real students.
+`deploy/aws-server remove` deletes the server with its database, its address and its role. The bucket stays. This setup makes no automatic backups. The template in `deploy/aws` does.
 
 ## Backup and restore
 
-Use a maintenance window. Stop the gateway, backend and scanner, and suspend external jobs and other database writers. Leave PostgreSQL running. Run the commands from the repository root with the same Compose environment and project name as the source deployment.
+A server from `deploy/aws/campus.yml` does this by itself every night, and [its guide](../deploy/aws/README.md#backups) says how to put a copy back. It uses `deploy/snapshot.py backup --running`, which copies the database while the portal runs: PostgreSQL gives one consistent moment, and files uploaded after it are simply not in the copy.
+
+For any other server, use a maintenance window. Stop the gateway, backend and scanner, and suspend external jobs and other database writers. Leave PostgreSQL running. Run the commands from the repository root with the same Compose environment and project name as the source deployment.
 
 ```sh
 docker compose -f deploy/compose.yml --profile scanning stop gateway backend jobs scanner clamav

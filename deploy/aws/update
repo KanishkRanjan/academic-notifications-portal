@@ -1,0 +1,16 @@
+#!/bin/sh
+# Brings the portal on this server to another version. Run as root on the server.
+#   deploy/aws/update [VERSION]
+# VERSION is a branch or a tag, main without one. The database is copied to the bucket first.
+set -eu
+cd "$(dirname "$0")/../.."
+# The shell has read all of this before the files change.
+{
+    setup=$(cat /srv/portal/setup)
+    [ ! -e /etc/systemd/system/portal-backup.service ] || systemctl start portal-backup.service
+    git fetch -q --depth 1 origin "${1:-main}"
+    git checkout -q --detach FETCH_HEAD
+    # None of the values holds a space.
+    # shellcheck disable=SC2086
+    exec deploy/server-setup $setup
+}

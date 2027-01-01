@@ -24,7 +24,6 @@ import {
   LogOut,
   Megaphone,
   Menu,
-  Plus,
   Settings2,
   ShieldCheck,
   Users,
@@ -57,7 +56,8 @@ import {
   useIconCount,
   useOfflinePages,
 } from "../components/install";
-import { isOffline, keepReady, onReturn, useConnection } from "../lib/saved";
+import { isOffline, onReturn, useConnection } from "../lib/saved";
+import { visited } from "../lib/visited";
 import { onNotification, phoneState, signOut } from "../lib/phone";
 import { addDays, collegeToday, mondayOf } from "../lib/documents";
 import { postedAt } from "../lib/post-text";
@@ -65,11 +65,11 @@ import {
   api,
   contentAllowed,
   loadSession,
+  prepare,
   SIGNED_OUT,
   onOtherTab,
   UNREACHABLE,
   postSchema,
-  workspaceSchema,
   detailSchema,
   formSchema,
   pollSchema,
@@ -81,19 +81,23 @@ import {
   type Poll,
 } from "../lib/api";
 import { Meetings } from "../components/meetings";
-import { FormBuilder } from "../components/forms";
 import { FormsPage, waitingForms } from "../components/form-list";
 import { FormPage } from "../components/form-page";
 import { Polls } from "../components/polls";
-import { Workspace, Preferences } from "../components/manage";
+import { Preferences } from "../components/preferences";
+import {
+  AcademicAdmin,
+  FormStudio,
+  readStaffPages,
+  Reports,
+  RolesManager,
+  StaffClassCards,
+  Workspace,
+} from "../components/staff";
 import { SignedOut } from "../components/signed-out";
-import { RolesManager } from "../components/roles";
 
 import { RecoveryDialog } from "../components/recovery";
 import type { RecoveryMode } from "../lib/onboarding";
-import { Reports } from "../components/reporting";
-import { AcademicAdmin } from "../components/academic";
-import { StaffClassCards } from "../components/class-cards";
 import { MySchedule } from "../components/my-schedule";
 import { Overview } from "../components/overview";
 import { PasswordDialog } from "../components/password";
@@ -307,7 +311,7 @@ export default function Portal() {
       setPolls(p);
       setPersonal("ready");
       if (current.user?.category === "student")
-        void keepReady([
+        void prepare([
           "overview",
           "my-schedule",
           `my-schedule?week=${mondayOf(collegeToday())}`,
@@ -359,11 +363,17 @@ export default function Portal() {
     async (id: number, revision: number | null, notice = false) => {
       const requestId = ++postRequest.current;
       const key = `${id}:${revision ?? "current"}:${notice}`;
-      try {
-        const post = await api(
-          `public/posts/${id}${revision ? `?revision=${revision}${notice ? "&notice=1" : ""}` : ""}`,
-          detailSchema,
+      const path = `public/posts/${id}${revision ? `?revision=${revision}${notice ? "&notice=1" : ""}` : ""}`;
+      // One that was open before during this visit shows at once. What the portal says now decides.
+      const before = visited(path, detailSchema);
+      if (before)
+        setReading((current) =>
+          current?.key === key && current.post
+            ? current
+            : { key, post: before },
         );
+      try {
+        const post = await api(path, detailSchema);
         if (requestId !== postRequest.current) return;
         setReading({ key, post });
         if (post.upcoming || isOffline()) return;
@@ -396,7 +406,9 @@ export default function Portal() {
             )
           : undefined;
         setReading((current) =>
-          current?.key === key && current.post
+          current?.key === key &&
+          current.post &&
+          (unreachable || current.post !== before)
             ? current
             : row
               ? { key, post: textOnly(row), partial: true }
@@ -624,7 +636,7 @@ export default function Portal() {
     return true;
   }
 
-  // A phone that somebody else signs in on stops showing the notifications of the person before.
+  // A device that somebody else signs in on stops showing the notifications of the person before.
   const reader = session?.user?.id;
   const phoneKey = session?.integrations.phone ?? "";
   useEffect(() => {
@@ -673,6 +685,12 @@ export default function Portal() {
 
   const unread = inbox.filter((p) => p.unread).length;
   useIconCount(unread);
+  const staff = !loading && !!session?.areas.length;
+  useEffect(() => {
+    if (!staff) return;
+    const timer = window.setTimeout(() => void readStaffPages(), 1500);
+    return () => window.clearTimeout(timer);
+  }, [staff]);
   const pendingPolicies = inbox.filter(
     (p) => p.todo && p.kind === "policy",
   ).length;
@@ -837,6 +855,7 @@ export default function Portal() {
           className="brand"
           href="/"
           aria-label="Newton School of Technology home"
+          onClick={followNavigation}
         >
           <Image
             className="brand-mark"
@@ -1368,7 +1387,7 @@ export default function Portal() {
                 />
               )}
               {view === "builder" && session && (
-                <RoutedFormStudio
+                <FormStudio
                   key={`${userId}:${formVersion ?? "new"}`}
                   session={session}
                   version={formVersion}
@@ -1489,60 +1508,6 @@ export default function Portal() {
     </div>
   );
 }
-function RoutedFormStudio({
-  session,
-  version,
-  back,
-  saved,
-}: {
-  session: Session;
-  version: number | null;
-  back: () => void;
-  saved: (version: number) => void;
-}) {
-  const [form, setForm] = useState<PortalForm>();
-  const [message, setMessage] = useState("");
-  const canManage = session.areas.some((area) =>
-    area.permissions.includes("form.manage"),
-  );
-
-  useEffect(() => {
-    if (!version || !canManage) return;
-    let active = true;
-    void api("workspace", workspaceSchema).then(
-      ({ forms }) => {
-        if (!active) return;
-        const selected = forms.find((item) => item.version_id === version);
-        if (selected) setForm(selected);
-        else setMessage("This form version is unavailable.");
-      },
-      () => {
-        if (active) setMessage("Could not load this form version.");
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [version, canManage]);
-
-  return (
-    <>
-      <button className="text-button back" onClick={back}>
-        <ArrowLeft size={16} aria-hidden="true" /> Back to workspace
-      </button>
-      {!canManage || message ? (
-        <p className="notice" role="status">
-          {message || "You need permission to manage forms."}
-        </p>
-      ) : version && !form ? (
-        <p role="status">Loading form version…</p>
-      ) : (
-        <FormBuilder initial={form} session={session} saved={saved} />
-      )}
-    </>
-  );
-}
-
 function LoginDialog({
   googleEnabled,
   forgot,

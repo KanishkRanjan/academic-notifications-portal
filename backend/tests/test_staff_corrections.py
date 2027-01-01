@@ -435,7 +435,8 @@ class StudentAndCategoryTests(CorrectionData, TestCase):
         self.refused(self.owner, "announcement-topics/clubs", {"label": "!!", "usage": "both"}, "letters")
         # The old name is free, and a new category with it does not take the old posts.
         made = self.send(self.owner, "announcement-topics", {"label": "Clubs", "usage": "both"}, 201)
-        self.assertEqual(self.read(None, f"public/posts?topic={made['id']}"), [])
+        listed = [topic["id"] for post in self.read(None, "public/posts") for topic in post["topics"]]
+        self.assertNotIn(made["id"], listed)
 
     def test_a_deleted_category_leaves_posts_and_approvals_alone(self):
         post = self.publish("Club fair", topics=["clubs", "activities"])

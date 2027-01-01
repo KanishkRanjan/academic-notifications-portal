@@ -212,8 +212,8 @@ function Deliveries() {
   return (
     <section>
       <p className="notice">
-        “Sent” means that the mail or phone service accepted it. It does not
-        prove that it arrived or was read.
+        “Sent” means that the mail or notification service accepted it. It does
+        not prove that it arrived or was read.
       </p>
       {message && (
         <p className="notice" role="status">
@@ -248,7 +248,7 @@ function Deliveries() {
       <div
         className="table-wrap"
         role="region"
-        aria-label="Emails and phone notifications"
+        aria-label="Emails and device notifications"
         tabIndex={0}
       >
         <table className="stacked-table">
@@ -268,7 +268,7 @@ function Deliveries() {
                 <td>
                   {d.title}
                   <small>
-                    {d.channel === "phone" ? "Phone notification" : "Email"} ·
+                    {d.channel === "phone" ? "Device notification" : "Email"} ·
                     version {d.version} ·{" "}
                     {d.reason.startsWith("reminder:") ? "Reminder" : "Post"}
                   </small>
@@ -345,8 +345,8 @@ function Deliveries() {
           }
           body={
             retrying === "all"
-              ? "Every failed email and phone notification that can still go out is sent again."
-              : `${retrying.channel === "phone" ? "Phone notification" : "Email"} about “${retrying.title}”.`
+              ? "Every failed email and device notification that can still go out is sent again."
+              : `${retrying.channel === "phone" ? "Device notification" : "Email"} about “${retrying.title}”.`
           }
           required
           confirm="Send again"

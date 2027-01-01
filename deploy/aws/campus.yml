@@ -1,0 +1,396 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Campus, the academic notifications portal, on one server. README.md beside this file says what to do
+  before and after.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Your portal}
+        Parameters: [SiteName, Sender, Content]
+      - Label: {default: The first person who signs in}
+        Parameters: [OwnerUsername, OwnerEmail]
+      - Label: {default: Running it}
+        Parameters: [AlarmEmail, ServerSize, DiskSize, HostedZone, KeysParameter]
+      - Label: {default: Where the code comes from}
+        Parameters: [Repository, Version, Image]
+    ParameterLabels:
+      SiteName: {default: Address of the site}
+      Sender: {default: Sender of the emails}
+      Content: {default: Start with}
+      OwnerUsername: {default: User name of the owner}
+      OwnerEmail: {default: Email of the owner}
+      AlarmEmail: {default: Email for alarms}
+      ServerSize: {default: Size of the server}
+      DiskSize: {default: Size of the disk in GB}
+      HostedZone: {default: Route 53 hosted zone (optional)}
+      KeysParameter: {default: Parameter with your provider keys}
+      Repository: {default: Git repository}
+      Version: {default: Branch or tag}
+      Image: {default: Ubuntu image (leave as it is)}
+
+Parameters:
+  SiteName:
+    Type: String
+    Description: The name people will open, such as campus.college.example. Without https://.
+    AllowedPattern: '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+    ConstraintDescription: Use a name such as campus.college.example, in small letters and without https://.
+  Sender:
+    Type: String
+    Description: An address that you confirmed in Amazon SES in this region, such as notices@college.example.
+    AllowedPattern: '[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+'
+    ConstraintDescription: Use one email address.
+  Content:
+    Type: String
+    Description: An empty college for real use, or invented people and posts to look around in.
+    AllowedValues: [Empty college, Demonstration]
+    Default: Empty college
+  OwnerUsername:
+    Type: String
+    Description: Signs in first and gives everybody else their rights. A demonstration makes its own instead.
+    AllowedPattern: '[A-Za-z0-9._-]{3,60}'
+    ConstraintDescription: Use 3 to 60 letters, digits, dots, dashes or underscores.
+    Default: college.owner
+  OwnerEmail:
+    Type: String
+    Description: Where the owner gets the link for a new password.
+    AllowedPattern: '[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+'
+    ConstraintDescription: Use one email address.
+  AlarmEmail:
+    Type: String
+    Description: Hears when the server stops, its disk fills up or a nightly backup is missing. AWS asks it to agree first.
+    AllowedPattern: '[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+'
+    ConstraintDescription: Use one email address.
+  ServerSize:
+    Type: String
+    Description: t4g.large has 8 GB of memory and is where to start. t4g.small is enough for a demonstration.
+    AllowedValues: [t4g.small, t4g.medium, t4g.large, t4g.xlarge]
+    Default: t4g.large
+  DiskSize:
+    Type: Number
+    Description: Holds the database and the programs. Uploaded files are kept apart from it.
+    MinValue: 25
+    MaxValue: 500
+    Default: 40
+  HostedZone:
+    Type: String
+    Description: The ID of the zone in Route 53 that holds your domain. Empty if your domain is somewhere else.
+    AllowedPattern: '(Z[A-Z0-9]+)?'
+    ConstraintDescription: It starts with a Z. Leave it empty if your domain is not in Route 53.
+    Default: ''
+  KeysParameter:
+    Type: String
+    Description: The encrypted parameter for Google sign-in and other services. You can make it later.
+    AllowedPattern: '/[A-Za-z0-9._/-]+'
+    ConstraintDescription: Use a name that starts with a slash, such as /campus/env.
+    Default: /campus/env
+  Repository:
+    Type: String
+    AllowedPattern: 'https://[A-Za-z0-9._/-]+'
+    Default: https://github.com/KanishkRanjan/academic-notifications-portal.git
+  Version:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9._/-]+'
+    Default: main
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+
+Conditions:
+  Demonstration: !Equals [!Ref Content, Demonstration]
+  HasZone: !Not [!Equals [!Ref HostedZone, '']]
+
+Resources:
+  # --- Files and backups. They stay when the stack is deleted. -----------------------------------------
+  Files:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          # A deleted file, or the older one of two with the same name, can be brought back for 30 days.
+          - Id: deleted-files
+            Status: Enabled
+            NoncurrentVersionExpiration: {NoncurrentDays: 30}
+            ExpiredObjectDeleteMarker: true
+          - Id: unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+          - Id: backups
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 30
+      Tags: [{Key: project, Value: !Ref AWS::StackName}]
+  FilesOnlyEncrypted:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref Files
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Files.Arn, !Sub '${Files.Arn}/*']
+            Condition: {Bool: {aws:SecureTransport: 'false'}}
+
+  # --- What the server may do --------------------------------------------------------------------------
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      # Session Manager instead of SSH.
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore']
+      Policies:
+        - PolicyName: portal
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
+                Resource: !Sub '${Files.Arn}/uploads/*'
+              # It adds backups and reads them. Only the bucket itself deletes them, after 30 days.
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub '${Files.Arn}/backups/*'
+              - Effect: Allow
+                Action: [ses:SendEmail, ses:SendRawEmail]
+                Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+                Condition: {StringEquals: {ses:FromAddress: !Ref Sender}}
+              - {Effect: Allow, Action: ses:GetAccount, Resource: '*'}
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition: {StringEquals: {cloudwatch:namespace: !Sub 'Campus/${AWS::StackName}'}}
+              - Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus/${AWS::StackName}/logins'
+              # Amazon's policy for Session Manager reads every parameter of the account. This one needs one.
+              - Effect: Deny
+                Action: [ssm:GetParameter, ssm:GetParameters]
+                NotResource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${KeysParameter}'
+      Tags: [{Key: project, Value: !Ref AWS::StackName}]
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref Role]}
+
+  # --- Network: one public address, and only the website is open -----------------------------------------
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/24
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  Internet:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  InternetToNetwork:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Network, InternetGatewayId: !Ref Internet}
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.20.0.0/26
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Network}
+  WayOut:
+    Type: AWS::EC2::Route
+    DependsOn: InternetToNetwork
+    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Internet}
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Subnet, RouteTableId: !Ref Routes}
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: The website only
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Website}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: Website}
+        - {IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: Website}
+  # The server is tied to this one card. A change of the stack that would put a new and empty server in the
+  # place of the old one fails on it, and the old one with its database stays.
+  Card:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !Ref Subnet
+      GroupSet: [!Ref Firewall]
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  Address:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetToNetwork
+    Properties:
+      Domain: vpc
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  AddressToCard:
+    Type: AWS::EC2::EIPAssociation
+    Properties: {AllocationId: !GetAtt Address.AllocationId, NetworkInterfaceId: !Ref Card}
+  Name:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties:
+      HostedZoneId: !Ref HostedZone
+      Name: !Ref SiteName
+      Type: A
+      TTL: '300'
+      ResourceRecords: [!GetAtt Address.PublicIp]
+
+  # --- The server ----------------------------------------------------------------------------------------
+  Settings:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        # Two hops let the containers use the server's rights too. deploy/guard-rights keeps them from those
+        # that need none.
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+  Server:
+    Type: AWS::EC2::Instance
+    DependsOn: [AddressToCard, WayOut, SubnetRoutes]
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref ServerSize
+      IamInstanceProfile: !Ref Profile
+      LaunchTemplate: {LaunchTemplateId: !Ref Settings, Version: !GetAtt Settings.LatestVersionNumber}
+      NetworkInterfaces: [{NetworkInterfaceId: !Ref Card, DeviceIndex: '0'}]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: {VolumeSize: !Ref DiskSize, VolumeType: gp3, Encrypted: true}
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - {Key: Name, Value: !Ref AWS::StackName}
+        - {Key: project, Value: !Ref AWS::StackName}
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/sh
+            set -eu
+            umask 077
+            exec > /var/log/portal-setup.log 2>&1
+            # CloudFormation waits for this answer.
+            finish() {
+                [ "$1" = 0 ] && status=SUCCESS reason='The portal runs' ||
+                    status=FAILURE reason='The setup stopped. Read /var/log/portal-setup.log on the server'
+                curl --silent --show-error --retry 5 -X PUT -H 'Content-Type:' --data-binary \
+                    "{\"Status\":\"$status\",\"Reason\":\"$reason\",\"UniqueId\":\"setup\",\"Data\":\"$reason\"}" \
+                    '${Ready}'
+            }
+            trap 'finish $?' EXIT
+            apt-get update -q
+            apt-get install -qy git curl
+            git clone --depth 1 --branch '${Version}' '${Repository}' /opt/portal
+            /opt/portal/deploy/server-setup '${SiteName}' '${AWS::Region}' '${Files}' '${Sender}' \
+                ${Start} --keys '${KeysParameter}' --logins '/campus/${AWS::StackName}/logins' \
+                --backups 'Campus/${AWS::StackName}'
+          - Start: !If [Demonstration, '--demo', !Sub '--owner ${OwnerUsername} ${OwnerEmail}']
+  Ready:
+    Type: AWS::CloudFormation::WaitConditionHandle
+  # The server builds the portal itself, which takes a while.
+  Running:
+    Type: AWS::CloudFormation::WaitCondition
+    DependsOn: Server
+    Properties: {Handle: !Ref Ready, Timeout: '3600', Count: 1}
+
+  # --- Alarms. The last three only start once the portal runs. -------------------------------------------
+  Alarms:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription: [{Protocol: email, Endpoint: !Ref AlarmEmail}]
+  HardwareFails:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The computer under the Campus server has a problem. AWS moves the server to another one by itself.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{Name: InstanceId, Value: !Ref Server}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Sub 'arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover', !Ref Alarms]
+  ServerStops:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: Running
+    Properties:
+      AlarmDescription: The Campus server does not answer. Look at it in EC2, and restart it there if it stays that way.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions: [{Name: InstanceId, Value: !Ref Server}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alarms]
+      OKActions: [!Ref Alarms]
+  BackupMissing:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: Running
+    Properties:
+      AlarmDescription: No copy of the Campus database arrived for two days. deploy/aws/README.md says where to look.
+      Namespace: !Sub 'Campus/${AWS::StackName}'
+      MetricName: BackupSize
+      Statistic: SampleCount
+      Period: 86400
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alarms]
+      OKActions: [!Ref Alarms]
+  DiskFillsUp:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: Running
+    Properties:
+      AlarmDescription: The disk of the Campus server is almost full. Make it larger in EC2 before the portal stops.
+      Namespace: !Sub 'Campus/${AWS::StackName}'
+      MetricName: DiskUsed
+      Statistic: Maximum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions: [!Ref Alarms]
+      OKActions: [!Ref Alarms]
+
+Outputs:
+  Site:
+    Description: The portal, once its name points to the address below
+    Value: !Sub 'https://${SiteName}'
+  PointTheNameTo:
+    Description: The A record for the name of the site
+    Value: !GetAtt Address.PublicIp
+  FirstSignIn:
+    Description: Parameter Store holds the first user name and password in this encrypted parameter
+    Value: !Sub '/campus/${AWS::StackName}/logins'
+  FilesAndBackups:
+    Description: The bucket with the uploaded files and the nightly copies of the database
+    Value: !Ref Files
+  GoogleSignInAddress:
+    Description: Register this address with Google for signing in
+    Value: !Sub 'https://${SiteName}/api/student-google/callback'
+  GoogleMeetAddress:
+    Description: Register this address with Google for meeting links
+    Value: !Sub 'https://${SiteName}/api/google/callback'
+  OpenASession:
+    Description: A command line on the server
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Server}?region=${AWS::Region}'

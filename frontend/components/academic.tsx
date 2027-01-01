@@ -25,8 +25,9 @@ import { academicOptions, groupedOptions, Picker, singleValue } from "./picker";
 
 import { MinorAllocations } from "./student-groups";
 import { CalendarPanel, DocumentImports } from "./document-import";
-import { addTimetablePath } from "./timetables";
 import { moment } from "../lib/reports";
+import { visited } from "../lib/visited";
+import { addTimetablePath } from "../lib/content-navigation";
 import { reread } from "../lib/reread";
 
 const tabSchema = z.enum([
@@ -109,7 +110,9 @@ export function AcademicAdmin({
           ? "batches"
           : "documents",
   );
-  const [data, setData] = useState<AcademicData | null>(null);
+  const [data, setData] = useState<AcademicData | null>(() =>
+    visited("academic", academicSchema),
+  );
   const [error, setError] = useState("");
   async function refresh() {
     setData(await api("academic", academicSchema));

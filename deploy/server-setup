@@ -1,12 +1,33 @@
 #!/bin/sh
-# Installs or updates the portal on the server from deploy/aws-server. Run as root, any number of times.
-#   deploy/server-setup HOST REGION BUCKET SENDER [--demo]
-# The provider keys come from the parameter /campus/env. The server makes its own other secrets once.
+# Installs or updates the portal on a server from deploy/aws-server or deploy/aws/campus.yml. Run as root,
+# any number of times with the same values.
+#   deploy/server-setup HOST REGION BUCKET SENDER [OPTIONS]
+#     --demo                  invented people and posts, once
+#     --owner USERNAME EMAIL  an empty college with this owner, once
+#     --keys NAME             the encrypted parameter with the provider keys, if not /campus/env. It may be missing
+#     --logins NAME           where the first sign-ins are put, if not /campus/logins
+#     --backups NAMESPACE     a copy of the database every night, and its size as a metric with this name
+# The server makes its own other secrets once.
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
-host=$1 region=$2 bucket=$3 sender=$4 demo=${5:-}
 data=/srv/portal
+given=$*
+host=$1 region=$2 bucket=$3 sender=$4
+shift 4
+demo='' owner='' email='' keys=/campus/env logins=/campus/logins metrics='' may_miss=''
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --demo) demo=yes ;;
+        --owner) owner=$2 email=$3; shift 2 ;;
+        --keys) keys=$2 may_miss=yes; shift ;;
+        --logins) logins=$2; shift ;;
+        --backups) metrics=$2; shift ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+    shift
+done
+[ -z "$demo" ] || [ -z "$owner" ] || { echo 'Choose --demo or --owner.' >&2; exit 1; }
 
 if [ ! -e /swapfile ]; then
     # Building the pages and scanning files need more memory than a small server has.
@@ -36,9 +57,18 @@ PORTAL_ENV_FILE=$data/portal.env
 COMPOSE_PROJECT_NAME=portal
 EOF
 fi
+# deploy/aws/update runs this again with the same values.
+echo "$given" > "$data/setup"
+if ! aws ssm get-parameter --region "$region" --name "$keys" --with-decryption --query Parameter.Value \
+    --output text > "$data/keys.env" 2> "$data/keys.error"; then
+    if [ -z "$may_miss" ] || ! grep -q ParameterNotFound "$data/keys.error"; then
+        cat "$data/keys.error" >&2
+        exit 1
+    fi
+    echo "There is no parameter $keys yet, so Google sign-in and the other connectors stay off."
+fi
 {
-    cat "$data/own.env"
-    aws ssm get-parameter --region "$region" --name /campus/env --with-decryption --query Parameter.Value --output text
+    cat "$data/own.env" "$data/keys.env"
     cat <<EOF
 AWS_DEFAULT_REGION=$region
 UPLOAD_S3_BUCKET=$bucket
@@ -52,6 +82,7 @@ UPLOAD_SCAN_COMMAND=/app/scripts/clamav-ask
 EOF
 } > "$data/portal.env.new"
 mv "$data/portal.env.new" "$data/portal.env"
+rm -f "$data/keys.env" "$data/keys.error"
 
 # Files, emails and the parameter with the keys belong to the server's own rights. Only the containers of the
 # application may ask for them, not the gateway or the updater of the signatures.
@@ -84,14 +115,51 @@ compose run --rm -T init
 compose up -d --wait --wait-timeout 300
 # An update replaces the files with the gateway's rules, but a running gateway keeps the ones it started with.
 compose up -d --wait --no-deps --force-recreate gateway
-if [ "$demo" = --demo ] && [ ! -e "$data/demo" ]; then
+# The first sign-ins go to an encrypted parameter and never into the log.
+keep_logins() {
+    aws ssm put-parameter --region "$region" --name "$logins" --type SecureString --overwrite \
+        --value "file://$1" >/dev/null
+    rm "$1"
+}
+if [ -n "$demo" ] && [ ! -e "$data/demo" ]; then
     # Invented people and posts. DEBUG is on for this one command only, never for the website.
     compose run --rm --no-deps -T -e DEBUG=1 backend sh -ec \
         'python backend/manage.py seed_demo >&2 && python backend/manage.py fill_demo >&2 && cat .runtime/demo-credentials.txt' > "$data/logins"
-    aws ssm put-parameter --region "$region" --name /campus/logins --type SecureString --overwrite \
-        --value "file://$data/logins" >/dev/null
-    rm "$data/logins"
+    keep_logins "$data/logins"
     touch "$data/demo"
+fi
+if [ -n "$owner" ] && [ ! -e "$data/owner" ]; then
+    # The file is still there when only putting it away failed.
+    [ -e "$data/mail/initial-owner.txt" ] || compose run --rm --no-deps -T backend python backend/manage.py \
+        bootstrap_college --owner-username "$owner" --owner-email "$email" \
+        --credentials-file /app/.runtime/mail/initial-owner.txt
+    keep_logins "$data/mail/initial-owner.txt"
+    touch "$data/owner"
+fi
+if [ -n "$metrics" ]; then
+    cat > /etc/systemd/system/portal-backup.service <<EOF
+[Unit]
+Description=Copy the database of the portal to its bucket
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=$PWD/deploy/aws/backup $bucket $region $metrics
+EOF
+    cat > /etc/systemd/system/portal-backup.timer <<EOF
+[Unit]
+Description=Copy the database of the portal every night
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 /etc/systemd/system/portal-backup.service /etc/systemd/system/portal-backup.timer
+    systemctl daemon-reload
+    systemctl enable --now --quiet portal-backup.timer
+    # The first one now, so that what is missing for it shows at once.
+    systemctl start portal-backup.service
 fi
 docker image prune -f >/dev/null
 echo "The portal runs at https://$host once that name points to this server."

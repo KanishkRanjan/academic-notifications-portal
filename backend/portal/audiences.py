@@ -712,8 +712,10 @@ def _labs(catalogue, order, batch, rows):
     parts = [_part(order, targets.values(), users) for targets, users in found.values()]
     if not parts:
         return []
+    # In this order first, so that two of the same size always give the same answer.
+    parts.sort(key=lambda part: order[part.keys[0]])
     min(parts, key=lambda part: len(part.users)).users.update(without)
-    return sorted(parts, key=lambda part: order[part.keys[0]])
+    return parts
 
 
 def batches_of(users, at=None):

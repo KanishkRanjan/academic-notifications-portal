@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { visited } from "../lib/visited";
 import { api, type Post } from "../lib/api";
 import {
   clockLabel,
@@ -52,7 +53,9 @@ function Exam({ seat, now }: { seat: Seat; now: number }) {
 /** The signed-in student's own exams and seats, from the published seating plans. */
 function YourExams() {
   const now = useNow();
-  const [seats, setSeats] = useState<Seat[] | null>(null);
+  const [seats, setSeats] = useState<Seat[] | null>(
+    () => visited("my-schedule", scheduleSchema)?.seats ?? null,
+  );
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
