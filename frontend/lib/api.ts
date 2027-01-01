@@ -57,7 +57,7 @@ export const sessionSchema = z.object({
   integrations: z.object({
     email: z.string(),
     meet: z.string(),
-    /** The key a phone needs to accept notifications, or empty when they are off. */
+    /** The key a device needs to accept notifications, or empty when they are off. */
     phone: z.string(),
   }),
 });

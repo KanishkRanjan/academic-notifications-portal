@@ -608,7 +608,7 @@ export default function Portal() {
     return true;
   }
 
-  // A phone that somebody else signs in on stops showing the notifications of the person before.
+  // A device that somebody else signs in on stops showing the notifications of the person before.
   const reader = session?.user?.id;
   const phoneKey = session?.integrations.phone ?? "";
   useEffect(() => {

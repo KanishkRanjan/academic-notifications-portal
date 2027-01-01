@@ -27,7 +27,7 @@ import { useUnsaved } from "../lib/unsaved";
 import { Categories } from "./categories";
 import { AudiencePicker } from "./audience-picker";
 import { InstallBand } from "./install";
-import { PhoneNotifications } from "./phone";
+import { DeviceNotifications } from "./phone";
 import type { AudienceKind } from "../lib/audiences";
 import { PostBody } from "./post-body";
 import { IconField, PostIcon, suggestIcon } from "./post-icon";
@@ -1182,7 +1182,7 @@ export function Preferences({
       {preferences && (
         <>
           <div className="preference-list">
-            <PhoneNotifications
+            <DeviceNotifications
               phoneKey={session.integrations.phone}
               failed={setError}
             />
@@ -1249,7 +1249,7 @@ export function Preferences({
               ? "Email is off on this portal: messages are saved to a folder instead of being sent."
               : "Email is on. Check that a test message arrives before you rely on it."}
             {!session.integrations.phone &&
-              " Phone notifications are not set up on this portal."}
+              " Device notifications are not set up on this portal."}
           </p>
           <div className="preference-password">
             <h2>Password</h2>

@@ -32,6 +32,8 @@ The owner liked the laptop date headings and asked to see them on a phone. Chrom
 
 Phone D2 replaced the shaded headings. Chrome checked the production build as a student and owner at 320, 390, 640, 860 and 1440 px. It verified the dates, dividers, row separators, and opening and returning from a notice. In the first run, Mark all as read returned HTTP 200 but the button stayed visible after clicking immediately on return. After reloading the list before clicking, the button cleared and read status persisted after another reload. The production build and formatting check passed.
 
+Installing and notifications are no longer only for phones. Preferences says **Install Campus** and **Notifications on this device**, and both also show on computers whose browser can do them. Chrome 1440, 900 and 320 px and imitated Safari 18, Safari 16, Firefox, iPhone and Android browsers were checked as a student against the production build and a fresh synthetic PostgreSQL database: the right install button or steps, nothing where the browser cannot install, and no sideways scroll. In desktop Chrome, turning notifications on reached the portal, survived a reload and turned off again. Not checked: a finished installation, a notification appearing on a computer, real Safari, Firefox, Edge or Windows, and a real phone. Ruff, types, page checks, the migration check and the production build pass. Of 874 Django tests on PostgreSQL, 868 passed, 2 were skipped and 4 failed on 1 January 2027 because of the date; the same 4 fail without this change.
+
 ## Implemented locally
 
 | Area | Current behavior |

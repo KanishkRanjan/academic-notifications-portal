@@ -966,7 +966,7 @@ def _plan_students(item):
 
 
 def send_out(revision, targets):
-    """Give a version its students, and queue the emails and phone notifications."""
+    """Give a version its students, and queue the emails and device notifications."""
     category = revision.item.area.category
     mandatory_delivery = revision.mandatory or revision.resolved_rule == "forced"
     targets = audiences.recipients(revision.item.audience_keys) if targets is None else targets

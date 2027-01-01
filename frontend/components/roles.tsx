@@ -1427,7 +1427,7 @@ const ACTION_LABELS: Record<string, string> = {
   "meeting.change": "Changed a meeting",
   "meeting.cancel": "Cancelled a meeting",
   "meeting.job_queued": "Sent a request to Google Meet",
-  "notification.retry": "Retried an email or phone notification",
+  "notification.retry": "Retried an email or device notification",
   "notification.rule": "Changed a notification rule",
   "onboarding.groups.confirm": "Set up student groups",
   "onboarding.minor.assign": "Assigned a minor",

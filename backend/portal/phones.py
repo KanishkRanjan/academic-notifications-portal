@@ -1,8 +1,8 @@
-"""Notifications on the phones that people have turned them on for.
+"""Notifications on the devices, phones and computers, that people have turned them on for.
 
 A browser gives the portal an address at its maker's push service, and two keys. The portal encrypts
 a short notice with them and sends it there: the title of the post and what kind of post it is. The
-service cannot read it. Whatever reaches someone's inbox also reaches their phone. Off unless
+service cannot read it. Whatever reaches someone's inbox also reaches their device. Off unless
 PUSH_PRIVATE_KEY and PUSH_CONTACT are set.
 """
 
@@ -73,7 +73,7 @@ def public_key():
 def _address(data):
     value = data.get("endpoint")
     if not isinstance(value, str) or len(value) > 1000:
-        raise ValidationError("This phone sent an address that cannot be used.")
+        raise ValidationError("This device sent an address that cannot be used.")
     return value
 
 
@@ -81,7 +81,7 @@ def _address(data):
 def register(user, data):
     """Turn notifications on for this phone. A phone belongs to the person who did it last."""
     if not enabled():
-        raise ValidationError("Phone notifications are not set up on this portal.")
+        raise ValidationError("Device notifications are not set up on this portal.")
     endpoint = _address(data)
     try:
         url = urlsplit(endpoint)
@@ -96,7 +96,7 @@ def register(user, data):
         if len(point) != 65 or len(secret) != 16:
             raise ValueError
     except (KeyError, TypeError, ValueError) as error:
-        raise ValidationError("This phone sent keys that cannot be used.") from error
+        raise ValidationError("This device sent keys that cannot be used.") from error
     phone, _ = Phone.objects.update_or_create(
         endpoint=endpoint, defaults={"user": user, "p256dh": encode(point), "auth": encode(secret)}
     )

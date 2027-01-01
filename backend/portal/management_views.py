@@ -64,7 +64,7 @@ DELIVERY_STATES = {"failed", "retry", "queued", "sent", "skipped"}
 
 
 def deliveries(actor, status="", before=""):
-    """Emails and phone notifications this person may send again, newest first, one page at a time."""
+    """Emails and device notifications this person may send again, newest first, one page at a time."""
     viewer = reports.Viewer(actor)
     if not any(viewer.resolver.allows("notification.retry", area) for area in viewer.areas()):
         raise PermissionDenied("Missing permission: notification.retry.")

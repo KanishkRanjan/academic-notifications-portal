@@ -600,7 +600,7 @@ class Preference(models.Model):
 
 
 class Phone(models.Model):
-    """A phone that shows notifications. Its address lets anyone who has it send to it: keep it private."""
+    """A phone or computer that shows notifications. Its address lets anyone who has it send to it: keep it private."""
 
     user = models.ForeignKey(USER, on_delete=models.CASCADE)
     endpoint = models.CharField(max_length=1000, unique=True)

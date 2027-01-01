@@ -18,11 +18,11 @@ import { Dialog } from "./interaction";
 
 /** Chrome's own question, which it hands over until the person presses Install. */
 type Question = Event & { prompt: () => Promise<unknown> };
-/** How this phone installs the portal, or null when it is installed or not a phone. */
-type Way = "ask" | "iphone" | "android" | null;
+/** How this device installs the portal, or null when it is installed or the browser cannot do it. */
+type Way = "ask" | "iphone" | "android" | "mac" | null;
 
 let question: Question | null = null;
-// Android's browser and the installed app share this storage, so the browser knows about the app too.
+// Chrome and the app it installed share this storage, so the browser knows about the app too.
 const INSTALLED = "campus-installed";
 let installed = false;
 const listeners = new Set<() => void>();
@@ -66,12 +66,18 @@ if (typeof window !== "undefined") {
 const isApple = () =>
   /iPhone|iPad/.test(navigator.userAgent) ||
   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-export const isPhone = () => isApple() || /Android/.test(navigator.userAgent);
+// Safari installs websites on a Mac since version 17. Other browsers there do not name a version so.
+const isMacSafari = () =>
+  Number(
+    /Macintosh.* Version\/(\d+).* Safari/.exec(navigator.userAgent)?.[1],
+  ) >= 17;
 
 function way(): Way {
-  if (!isPhone() || installed || asApp()) return null;
+  if (installed || asApp()) return null;
   if (isApple()) return "iphone";
-  return question ? "ask" : "android";
+  if (question) return "ask";
+  if (/Android/.test(navigator.userAgent)) return "android";
+  return isMacSafari() ? "mac" : null;
 }
 
 function subscribe(listener: () => void) {
@@ -94,7 +100,7 @@ export function useOfflinePages() {
   }, []);
 }
 
-/** Puts the number of unread posts on the app's icon, where the phone can show it. */
+/** Puts the number of unread posts on the app's icon, where the device can show it. */
 export function useIconCount(count: number) {
   useEffect(() => {
     if (!("setAppBadge" in navigator)) return;
@@ -116,53 +122,76 @@ function useInstall() {
       question = null;
       changed();
     },
-    dialog: steps && how && (
-      <Steps iphone={how === "iphone"} close={() => setSteps(false)} />
+    dialog: steps && how && how !== "ask" && (
+      <Steps how={how} close={() => setSteps(false)} />
     ),
   };
 }
 
-function Steps({ iphone, close }: { iphone: boolean; close: () => void }) {
+type Step = [typeof Share, ReactNode];
+const STEPS: Record<Exclude<Way, "ask" | null>, Step[]> = {
+  iphone: [
+    [
+      Share,
+      <>
+        Press <strong>Share</strong> in your browser. It may be behind the
+        button with three dots.
+      </>,
+    ],
+    [
+      SquarePlus,
+      <>
+        Choose <strong>Add to Home Screen</strong>
+      </>,
+    ],
+    [
+      Check,
+      <>
+        Press <strong>Add</strong>, then open Campus from your Home Screen and
+        sign in
+      </>,
+    ],
+  ],
+  android: [
+    [
+      EllipsisVertical,
+      <>
+        Open the <strong>menu</strong> of your browser
+      </>,
+    ],
+    [
+      SquarePlus,
+      <>
+        Choose <strong>Install app</strong> or{" "}
+        <strong>Add to Home screen</strong>
+      </>,
+    ],
+    [Check, <>Open Campus from your Home screen</>],
+  ],
+  mac: [
+    [
+      Share,
+      <>
+        Press <strong>Share</strong> in Safari’s toolbar
+      </>,
+    ],
+    [
+      SquarePlus,
+      <>
+        Choose <strong>Add to Dock</strong>
+      </>,
+    ],
+    [
+      Check,
+      <>
+        Press <strong>Add</strong>, then open Campus from your Dock and sign in
+      </>,
+    ],
+  ],
+};
+
+function Steps({ how, close }: { how: keyof typeof STEPS; close: () => void }) {
   const heading = useId();
-  const steps: [typeof Share, ReactNode][] = iphone
-    ? [
-        [
-          Share,
-          <>
-            Press <strong>Share</strong> in your browser. It may be behind the
-            button with three dots.
-          </>,
-        ],
-        [
-          SquarePlus,
-          <>
-            Choose <strong>Add to Home Screen</strong>
-          </>,
-        ],
-        [
-          Check,
-          <>
-            Press <strong>Add</strong>, then open Campus from your Home Screen
-            and sign in
-          </>,
-        ],
-      ]
-    : [
-        [
-          EllipsisVertical,
-          <>
-            Open the <strong>menu</strong> of your browser
-          </>,
-        ],
-        [
-          SquarePlus,
-          <>
-            Choose <strong>Install app</strong> or{" "}
-            <strong>Add to Home screen</strong>
-          </>,
-        ],
-        [Check, <>Open Campus from your Home screen</>],
-      ];
   return (
     <Dialog heading={heading} onDismiss={close} dismissOnBackdrop sheet>
       <button
@@ -173,9 +202,9 @@ function Steps({ iphone, close }: { iphone: boolean; close: () => void }) {
       >
         <X size={20} />
       </button>
-      <h2 id={heading}>Put Campus on your {iphone ? "iPhone" : "phone"}</h2>
+      <h2 id={heading}>Install Campus</h2>
       <ol className="install-steps">
-        {steps.map(([Icon, text], index) => (
+        {STEPS[how].map(([Icon, text], index) => (
           <li key={index}>
             <Icon size={24} aria-hidden="true" />
             <span>{text}</span>
@@ -186,14 +215,14 @@ function Steps({ iphone, close }: { iphone: boolean; close: () => void }) {
   );
 }
 
-/** In Preferences, on a phone that does not have the app yet. */
+/** In Preferences, on a phone or computer that can install the app and does not have it yet. */
 export function InstallBand() {
   const { how, start, dialog } = useInstall();
   if (!how) return null;
   return (
     <section className="install-band" aria-labelledby="install-heading">
       <div>
-        <h2 id="install-heading">Put Campus on your phone</h2>
+        <h2 id="install-heading">Install Campus</h2>
         <p>Opens like an app, also without internet.</p>
         <button type="button" className="button primary" onClick={start}>
           {how === "ask" ? "Install" : "Show me how"}
@@ -201,15 +230,13 @@ export function InstallBand() {
       </div>
       <Drawing viewBox="28 8 184 108">
         <path d="m48 78 34-54 50-4 58 50-56 40z" fill="#94c4ff" stroke="none" />
-        <g transform="rotate(5 116 64)">
-          <rect x="88" y="16" width="56" height="94" rx="9" fill="white" />
-          <path d="M108 24h16" strokeWidth="3" />
-          <rect x="97" y="36" width="15" height="15" rx="4" fill="#ffc895" />
-          <rect x="120" y="36" width="15" height="15" rx="4" fill="#e5d2ff" />
-          <rect x="97" y="59" width="15" height="15" rx="4" fill="#bee29c" />
-          <rect x="120" y="59" width="15" height="15" rx="4" fill="#0673f9" />
-          <path d="M97 94h38" />
-        </g>
+        <rect x="62" y="24" width="104" height="70" rx="7" fill="white" />
+        <path d="M50 94h128l-6 12H56z" fill="white" />
+        <path d="M104 100h20" strokeWidth="3" />
+        <rect x="75" y="37" width="18" height="18" rx="4" fill="#ffc895" />
+        <rect x="101" y="37" width="18" height="18" rx="4" fill="#e5d2ff" />
+        <rect x="75" y="63" width="18" height="18" rx="4" fill="#bee29c" />
+        <rect x="101" y="63" width="18" height="18" rx="4" fill="#0673f9" />
         <circle cx="162" cy="84" r="17" fill="#1781eb" />
         <path d="M162 75v17m-7-6 7 7 7-7" stroke="white" strokeWidth="3" />
         <path d="M44 48h11m-5-5v10m134-12h11m-5-5v10" />
@@ -227,7 +254,7 @@ export function InstallItem() {
     <>
       <button type="button" className="nav-item" onClick={start}>
         <Download size={19} aria-hidden="true" />
-        Put Campus on your phone
+        Install Campus
       </button>
       {dialog}
     </>

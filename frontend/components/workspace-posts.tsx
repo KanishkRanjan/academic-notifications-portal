@@ -764,7 +764,7 @@ export function OpenedPost({
         ) : (
           <ReasonDialog
             heading="Take down this post"
-            body={`“${post.title}” disappears for everyone, and nobody is told. Emails and phone notifications already sent cannot be called back. You can put the post back later.`}
+            body={`“${post.title}” disappears for everyone, and nobody is told. Emails and device notifications already sent cannot be called back. You can put the post back later.`}
             required
             confirm="Take down"
             close={() => setAsking("")}

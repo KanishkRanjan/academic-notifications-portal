@@ -31,7 +31,7 @@ export const managementSchema = z.object({
   scope_tree: z.array(scopeNodeSchema),
 });
 export type Management = z.infer<typeof managementSchema>;
-/** One page of emails and phone notifications, newest first. */
+/** One page of emails and device notifications, newest first. */
 export const deliveriesSchema = z.object({
   rows: z.array(
     z.object({

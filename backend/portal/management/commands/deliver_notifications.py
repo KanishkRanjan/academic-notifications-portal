@@ -12,7 +12,7 @@ from portal.ses_mail import NO_ANSWER, NOT_SENT
 
 
 class Command(BaseCommand):
-    help = "Deliver due emails and phone notifications. The default email transport writes local files."
+    help = "Deliver due emails and device notifications. The default email transport writes local files."
     stealth_options = ("go_on",)  # `run_jobs` says with it when to stop.
 
     def handle(self, *args, go_on=lambda: True, **kwargs):
@@ -115,14 +115,14 @@ class Command(BaseCommand):
         return False
 
     def notify(self, row, reminding):
-        """Send a phone notification. Returns 1 when a push service accepted it."""
+        """Send a device notification. Returns 1 when a push service accepted it."""
         try:
             if not phones.enabled():
-                row.status, row.error = "skipped", "Phone notifications are not set up on this portal."
+                row.status, row.error = "skipped", "Device notifications are not set up on this portal."
             elif phones.send(row, reminding, self.down):
                 row.status, row.error = "sent", ""
             else:
-                row.status, row.error = "skipped", "No phone is turned on any more."
+                row.status, row.error = "skipped", "No device is turned on any more."
         except phones.Unreachable:
             # Nothing was sent, so it is not a try. The rows after this one get their turn first.
             row.attempts -= 1
