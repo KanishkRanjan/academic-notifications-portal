@@ -13,6 +13,7 @@ import {
   SquarePlus,
   X,
 } from "lucide-react";
+import { followNewest } from "../lib/newest";
 import { Drawing } from "./drawing";
 import { Dialog } from "./interaction";
 
@@ -85,18 +86,19 @@ function subscribe(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
-/** Opens the pages without a connection. Not while developing, where files change all the time. */
+/** Opens the pages without a connection, and moves to a newer version. Not while developing, where files change all the time. */
 export function useOfflinePages() {
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
-    if (process.env.NODE_ENV === "production")
+    if (process.env.NODE_ENV === "production") {
       void navigator.serviceWorker
         .register("/sw.js", { updateViaCache: "none" })
         .catch(() => {});
-    else
-      void navigator.serviceWorker
-        .getRegistrations()
-        .then((all) => all.forEach((one) => void one.unregister()));
+      return followNewest();
+    }
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((all) => all.forEach((one) => void one.unregister()));
   }, []);
 }
 

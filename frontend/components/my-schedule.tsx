@@ -109,7 +109,16 @@ export function MySchedule() {
   );
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    // Staff may have published another timetable since.
+    const back = () => {
+      if (document.visibilityState === "visible")
+        setAttempt((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", back);
+    };
   }, []);
   useEffect(() => {
     let active = true;
