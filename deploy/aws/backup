@@ -1,0 +1,28 @@
+#!/bin/sh
+# Copies the database to the bucket while the portal runs. Run as root, or every night by portal-backup.timer.
+#   deploy/aws/backup BUCKET REGION NAMESPACE
+# The bucket deletes a copy after 30 days. This server may add copies, not delete them.
+set -eu
+umask 077
+cd "$(dirname "$0")/../.."
+bucket=$1 region=$2 metrics=$3
+data=${PORTAL_DATA:-/srv/portal}
+set -a
+# shellcheck disable=SC1091
+. "$data/compose.env"
+set +a
+
+work=$(mktemp -d "$data/backup.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+python3 deploy/snapshot.py backup --running "$work/copy"
+name=$(date -u +%Y-%m-%d-%H%M%S).tar
+tar -C "$work/copy" -cf "$work/$name" database.dump manifest.json
+aws s3 cp --only-show-errors --region "$region" "$work/$name" "s3://$bucket/backups/$name"
+
+# An alarm tells the owner when these stop coming, or when the disk fills up.
+tell() {
+    aws cloudwatch put-metric-data --region "$region" --namespace "$metrics" --metric-name "$1" --unit "$2" --value "$3"
+}
+tell BackupSize Bytes "$(wc -c < "$work/$name" | tr -d ' ')"
+tell DiskUsed Percent "$(df -P "$data" | awk 'NR == 2 { sub("%", "", $5); print $5 }')"
+echo "Copied to backups/$name"

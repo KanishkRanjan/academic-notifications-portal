@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline backup and fresh-target restore for the Compose deployment."""
+"""Backup, and restore into an empty database, for the Compose deployment."""
 
 import argparse
 import hashlib
@@ -51,10 +51,14 @@ def backup(destination):
     print(f"Backup written to {destination}")
 
 
-def restore(source):
+def check(source):
     expected = json.loads((source / "manifest.json").read_text())
     if expected != {name: digest(source / name) for name in FILES}:
         raise SystemExit("Snapshot checksum mismatch. No restore was attempted.")
+
+
+def restore(source):
+    check(source)
     result = database(
         "psql",
         "-U",
@@ -89,11 +93,19 @@ def restore(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["backup", "restore"])
+    parser.add_argument("operation", choices=["backup", "check", "restore"])
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--running",
+        action="store_true",
+        help="Back up while the portal runs. The copy is the database as it was at one moment.",
+    )
     args = parser.parse_args()
     os.umask(0o077)
-    require_offline()
+    if args.operation == "check":
+        return check(args.directory.resolve())
+    if args.operation == "restore" or not args.running:
+        require_offline()
     if args.operation == "backup":
         backup(args.directory.resolve())
     else:

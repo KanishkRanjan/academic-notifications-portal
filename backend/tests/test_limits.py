@@ -171,7 +171,8 @@ class PortalLimitTests(TestCase):
     @override_settings(REQUEST_LIMITS={"visitor": 1})
     def test_a_visitor_who_asks_without_end_is_refused(self):
         client = Client()
-        found = [client.get("/api/public/audiences") for _ in range(11)]
+        with self.assertNoLogs("django.request"):
+            found = [client.get("/api/public/audiences") for _ in range(11)]
         self.assertEqual([r.status_code for r in found], [200] * 10 + [429])
         self.assertEqual(found[-1]["Cache-Control"], "no-store")
 

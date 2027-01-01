@@ -65,7 +65,7 @@ The Next.js development server forwards `/api/` and `/admin/` to Django. Django'
 
 Some administration is currently available through the secured API or commands rather than a finished UI. The complete feature-by-feature distinction is in [STATUS.md](docs/STATUS.md).
 
-Deploy and rehearse recovery using the [operations guide](docs/OPERATIONS.md#production-containers).
+To run Campus on your own Amazon Web Services account, follow [this guide](deploy/aws/README.md): one file to upload and one form to fill in. For another server, deploy and rehearse recovery using the [operations guide](docs/OPERATIONS.md#production-containers).
 
 ## Verification
 

@@ -34,6 +34,18 @@ Phone D2 replaced the shaded headings. Chrome checked the production build as a 
 
 Installing and notifications are no longer only for phones. Preferences says **Install Campus** and **Notifications on this device**, and both also show on computers whose browser can do them. Chrome 1440, 900 and 320 px and imitated Safari 18, Safari 16, Firefox, iPhone and Android browsers were checked as a student against the production build and a fresh synthetic PostgreSQL database: the right install button or steps, nothing where the browser cannot install, and no sideways scroll. In desktop Chrome, turning notifications on reached the portal, survived a reload and turned off again. Not checked: a finished installation, a notification appearing on a computer, real Safari, Firefox, Edge or Windows, and a real phone. Ruff, types, page checks, the migration check and the production build pass. Of 874 Django tests on PostgreSQL, 868 passed, 2 were skipped and 4 failed on 1 January 2027 because of the date; the same 4 fail without this change.
 
+On 1 January 2027 the portal was prepared for a college of 4,000 people. It now limits requests for each person and each address, works out the public lists once for everybody, shows pages visited before at once, and loads the pages for staff only when they are opened. What was checked, all on the owner's Mac against PostgreSQL 18:
+
+- `scripts/load-check` with 4,000 invented students, 500 posts and 1.2 million delivery records, on the code before and after: [the numbers](ARCHITECTURE.md#size-and-limits). Every student's request got status 200, also while one student flooded the portal and was refused 3,517 times. The goal, 95% of answers within a second for 4,000 openings in ten minutes, was met on this computer. It was not measured on a server.
+- 301 complete answers of the API, as a visitor, students and staff on three databases, were the same before and after.
+- The first download of scripts went from 386 KB to 312 KB compressed.
+- Chrome's engine in the desktop app, against the production build: pages open in 9 to 32 ms when visited before, signing out leaves only public content, a form that was refused kept its answers and was then sent, a missing file of a staff page offers **Try again**, and the saved pages could be read with the server stopped.
+- `deploy/aws`: the template passes `cfn-lint`, the scripts pass `shellcheck`. Backup, restore, a restore that fails and a damaged copy were exercised with real `pg_dump` and `pg_restore` and with stand-ins for Docker and AWS. **Nobody has created a real stack with the template.** The same backup and restore, and a flood against the real gateway, are in `deploy/rehearse`, which runs in GitHub's checks and has not run with them yet.
+
+- 902 Django tests in seven groups on separate databases passed but one: `test_jobs.NextJobTests.test_the_next_message`, which checks the plan PostgreSQL chooses. It failed the same way on the code before this change, because it counted only one of the tables it reads. It now counts all of them and passed three times in the group where it failed, and alone. The live contracts, type checks, page checks and the production build passed.
+
+These limits do not stop a flood from thousands of computers.
+
 ## Implemented locally
 
 | Area | Current behavior |

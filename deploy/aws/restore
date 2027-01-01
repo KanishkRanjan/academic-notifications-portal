@@ -1,0 +1,43 @@
+#!/bin/sh
+# Puts one copy of the database in the place of the one that is here. Run as root on the server.
+#   deploy/aws/restore BUCKET REGION NAME
+# NAME is a file under backups/ in the bucket. The portal is away meanwhile. The database that was here stays
+# beside the new one, and comes back by itself when the copy does not work.
+set -eu
+umask 077
+cd "$(dirname "$0")/../.."
+bucket=$1 region=$2 name=$3
+data=${PORTAL_DATA:-/srv/portal}
+set -a
+# shellcheck disable=SC1091
+. "$data/compose.env"
+set +a
+: "${COMPOSE_FILE:=deploy/compose.yml:deploy/compose.public.yml}" "${COMPOSE_PROFILES=scanning}"
+export COMPOSE_FILE COMPOSE_PROFILES
+
+work=$(mktemp -d "$data/restore.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+aws s3 cp --only-show-errors --region "$region" "s3://$bucket/backups/$name" "$work/copy.tar"
+mkdir "$work/copy"
+tar -C "$work/copy" -xf "$work/copy.tar" database.dump manifest.json
+python3 deploy/snapshot.py check "$work/copy"
+
+when=$(date -u +%Y-%m-%d-%H%M%S)
+before=$data/postgres-before-$when
+docker compose stop
+docker compose rm --stop --force db
+mv "$data/postgres" "$before"
+mkdir "$data/postgres"
+chmod 711 "$data/postgres"
+# The last step also refuses a copy whose tables are not the ones of this version.
+if ! docker compose up -d --wait db || ! python3 deploy/snapshot.py restore "$work/copy" ||
+    ! docker compose run --rm -T init; then
+    docker compose rm --stop --force db
+    mv "$data/postgres" "$data/postgres-failed-$when"
+    mv "$before" "$data/postgres"
+    docker compose up -d --wait --wait-timeout 300
+    echo "The copy could not be used. The portal runs with the database it had." >&2
+    exit 1
+fi
+docker compose up -d --wait --wait-timeout 300
+echo "The portal runs with $name. The database from before is in $before. Delete it once all is well."

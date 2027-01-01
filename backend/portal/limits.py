@@ -116,6 +116,8 @@ class LimitMiddleware:
         response = JsonResponse({"detail": f"{reason} Try again in {when}."}, status=429)
         response["Retry-After"] = str(seconds)
         response["Cache-Control"] = "no-store"
+        # Django would write a line for each one, and a flood would push everything else out of the log.
+        response._has_been_logged = True
         return response
 
     def note(self, kind):

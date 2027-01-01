@@ -27,6 +27,8 @@ A page that lists things has these parts, in this order. `/announcements` and `/
 
 **See all** opens the same page with only those items: a link back, the title, how many there are, and plain rows.
 
+**Moving between pages** feels immediate. A page that was open before shows what it had at once and updates quietly, and **Loading…** is only for the first visit.
+
 Other patterns:
 
 - **A student's overview:** `/` greets the student, with the date below. A laptop has two columns without boxes: what needs a response and what is new on the left; today, with the next place to be as a coloured block, and what is coming up on the right. A phone has no lists. It shows four things on one screen: the next place to be as a coloured band that reaches both edges, then one line with a small drawing for the next exam, for what needs a response and for the inbox. Each line opens its page. A post that needs a response is not listed again as new.
